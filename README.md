@@ -71,7 +71,7 @@
 
 ## 支援的 Git 平台
 
-單元測試的發布工具（`publish_unit_test`）依 remote 主機名稱自動選擇平台，並使用該平台的官方 CLI。執行前需自行安裝並登入：
+單元測試與 Javadoc 的發布工具都依 remote 主機名稱自動選擇平台，並使用該平台的官方 CLI。執行前需自行安裝並登入：
 
 | 平台 | CLI | 草稿形式 |
 | --- | --- | --- |
@@ -86,5 +86,3 @@ git config opencode.platform gitlab   # 或 github、azure-devops
 ```
 
 這個設定只存在本機的 `.git/config`，不會被提交。Azure DevOps 官方 CLI 不支援自架的 Azure DevOps Server，因此這裡也不支援。
-
-Javadoc 流程（`/javadoc`）目前仍只支援 GitHub。

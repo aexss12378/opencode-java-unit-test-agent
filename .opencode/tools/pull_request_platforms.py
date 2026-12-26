@@ -1,4 +1,4 @@
-"""各 Git 平台建立 Draft PR 的共用介面。
+"""各 Git 平台建立與驗證 Draft PR 的共用介面。
 
 GitHub 使用 gh、GitLab 使用 glab、Azure DevOps 使用 az（azure-devops 擴充）。
 登入資訊一律由各平台 CLI 自行管理，這裡不讀取也不傳遞權杖。
@@ -11,6 +11,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -20,6 +21,8 @@ from urllib.parse import quote, unquote, urlsplit
 
 PLATFORM_CONFIG_KEY = "opencode.platform"
 CLI_TIMEOUT_SECONDS = 180
+VERIFY_ATTEMPTS = 5
+VERIFY_DELAY_SECONDS = 2
 AZURE_DESCRIPTION_LIMIT = 4_000
 AZURE_TRUNCATION_NOTICE = "\n\n（內容超過 Azure DevOps 的 4000 字元上限，其餘已省略）"
 
@@ -64,10 +67,29 @@ class PullRequestPublisher(ABC):
     ) -> str:
         """建立 Draft PR 並回傳網址。"""
 
+    @abstractmethod
+    def _pull_request(self, *, worktree: Path, url: str) -> tuple[bool, str | None]:
+        """回傳是否為 Draft，以及平台目前記錄的來源提交 SHA。"""
+
     def check_ready(self, worktree: Path) -> None:
         """在提交與推送之前確認 CLI 可用，避免留下沒有 PR 的遠端分支。"""
         if shutil.which(self.executable) is None:
             raise PlatformError(f"找不到必要指令：{self.executable}")
+
+    def verify(self, *, worktree: Path, url: str, expected_sha: str) -> dict[str, Any]:
+        """驗證 PR 是 Draft，而且來源提交與本機一致。"""
+        for attempt in range(VERIFY_ATTEMPTS):
+            is_draft, head_sha = self._pull_request(worktree=worktree, url=url)
+            if not is_draft:
+                raise PlatformError("建立的 PR 不是 Draft")
+            if head_sha:
+                break
+            # 平台可能在 PR 建立後才非同步填入來源提交。
+            if attempt + 1 < VERIFY_ATTEMPTS:
+                time.sleep(VERIFY_DELAY_SECONDS)
+        if head_sha != expected_sha:
+            raise PlatformError("Draft PR 的提交 SHA 與本機不一致")
+        return {"url": url, "isDraft": True, "headRefOid": head_sha}
 
     def _output(
         self,
@@ -125,6 +147,15 @@ class GitHubPublisher(PullRequestPublisher):
         )
         return last_url(output, "gh pr create 沒有回傳 PR URL")
 
+    def _pull_request(self, *, worktree: Path, url: str) -> tuple[bool, str | None]:
+        value = self._json(
+            ["gh", "pr", "view", url, "--json", "url,isDraft,headRefOid"],
+            worktree=worktree,
+            env=self._env,
+            message="無法驗證 GitHub Draft PR",
+        )
+        return value.get("isDraft") is True, value.get("headRefOid")
+
 
 class GitLabPublisher(PullRequestPublisher):
     name = "gitlab"
@@ -147,6 +178,15 @@ class GitLabPublisher(PullRequestPublisher):
             message="無法建立 GitLab Draft MR",
         )
         return last_url(output, "glab mr create 沒有回傳 MR URL")
+
+    def _pull_request(self, *, worktree: Path, url: str) -> tuple[bool, str | None]:
+        value = self._json(
+            ["glab", "mr", "view", url, "--output", "json"],
+            worktree=worktree,
+            env=self._env,
+            message="無法驗證 GitLab Draft MR",
+        )
+        return value.get("draft") is True, value.get("sha")
 
 
 @dataclass(frozen=True)
@@ -208,6 +248,22 @@ class AzureDevOpsPublisher(PullRequestPublisher):
         if not isinstance(number, int):
             raise PlatformError("az repos pr create 沒有回傳 PR 編號")
         return self._repository.pull_request_url(number)
+
+    def _pull_request(self, *, worktree: Path, url: str) -> tuple[bool, str | None]:
+        value = self._json(
+            [
+                "az", "repos", "pr", "show",
+                "--id", url.rsplit("/", 1)[-1],
+                "--detect", "false",
+                f"--organization={self._repository.organization_url}",
+                "--only-show-errors",
+                "--output", "json",
+            ],
+            worktree=worktree,
+            message="無法驗證 Azure DevOps Draft PR",
+        )
+        commit = value.get("lastMergeSourceCommit") or {}
+        return value.get("isDraft") is True, commit.get("commitId")
 
 
 def azure_description(body: str) -> str:
