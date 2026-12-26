@@ -20,12 +20,13 @@
 
 | 檔案 | 工作 | 目前設定 |
 | --- | --- | --- |
-| `.claude/agents/unit-test-orchestrator.md` | 決定要測什麼、列出規則、查證理由 | `inherit` |
 | `.claude/agents/unit-test.md` | 寫一個類別的測試 | `haiku` |
 | `.claude/agents/unit-test-spec.md` | 找出規格漏洞並提問 | `inherit` |
 | `.claude/agents/unit-test-why.md` | 起草規則為什麼改 | `inherit` |
 | `.claude/agents/javadoc-orchestrator.md` | 分派檔案 | `inherit` |
 | `.claude/agents/javadoc-worker.md` | 寫一個檔案的 Javadoc | `haiku` |
+
+`/unit-test` 由主對話決定要測什麼、列出規則、查證理由，用的是主對話目前的模型，執行前用 `/model` 切換。
 
 下列環境變數要在開啟 Claude Code 前設定：
 
@@ -43,10 +44,12 @@
 ## 單元測試流程
 
 1. **盤點**：程式掃描 `src/main/java`，每個類別只留一行摘要和參考分數，不呼叫模型。純介面、只有資料的類別、設定類別與 Spring Data repository 會先排除。
-2. **決定**：協調代理決定哪些要測、先後順序，以及哪些不測和理由。漏掉任何一個候選，工具就不接受。
+2. **決定**：協調代理（執行 `/unit-test` 的主對話）決定哪些要測、先後順序，以及哪些不測和理由。漏掉任何一個候選，工具就不接受。
 3. **列規則**：每個類別一張任務單，列出要測的規則和出處。工具會核對出處存在，並替規則編號。
-4. **寫測試**：一批最多 10 個類別，每個類別由一個子代理在獨立的 Git worktree 處理。子代理只能修改 `unit-test-worktrees/*/src/test/**`，也不能執行 shell，由 `.claude/hooks/unit_test_guard.py` 強制限制。
+4. **寫測試**：一批最多 10 個類別，每個類別由一個子代理在獨立的 Git worktree 處理。子代理只能修改 `unit-test-worktrees/*/src/test/**`，也不能執行 shell，由 `.claude/hooks/unit_test_guard.py` 強制限制。只派這一層，子代理不能再派子代理。
 5. **發布**：依功能分組，整組重跑一次測試再開 Draft PR。沒通過的類別不會收進 PR，但會列出原因。PR 的目標是執行指令時所在分支的 upstream。
+
+協調用的工具只有主對話能呼叫，任何代理都不能用編輯工具改 `.git` 裡的驗證與確認紀錄。主對話執行 `/unit-test` 時不能使用 shell，其他權限和平常一樣；它若自己改了測試檔，內容就和驗證紀錄不符，提交與發布工具會拒絕。
 
 - 已有同名測試，或測試還在未合併分支的類別，預設不重做。直接指定類別，或指定只做改過的類別時不受此限。
 - 同一個類別派出兩次都沒有回報，就列為停止。原始碼改過後會重新判斷。

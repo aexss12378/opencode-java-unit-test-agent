@@ -1,4 +1,4 @@
-"""限制 /unit-test、/unit-test-spec 與 /unit-test-why 代理的檔案與工具範圍；其他代理只擋專用的工具。
+"""限制 unit-test 與提問用子代理的檔案與工具範圍，並讓協調工具只能由主對話使用。
 
 子代理 frontmatter 的 permissionMode 會被主對話的 acceptEdits、auto 等模式蓋過，
 所以路徑限制必須放在這裡。任何例外都以非零結束，由 settings.json 轉成拒絕。
@@ -13,27 +13,27 @@ from typing import Any
 from agent_guard import relative_path, run, secret_file
 
 WORKER = "unit-test"
-ORCHESTRATOR = "unit-test-orchestrator"
-SPEC_WRITER = "unit-test-spec"
-REASON_WRITER = "unit-test-why"
 MCP_PREFIX = "mcp__unit-test__"
-ORCHESTRATOR_TOOLS = {
+# 協調由主對話負責，只派一層子代理；子代理都不能使用。
+COORDINATION_TOOLS = {
     f"{MCP_PREFIX}rank_unit_test_targets",
     f"{MCP_PREFIX}plan_unit_tests",
     f"{MCP_PREFIX}read_unit_test_specs",
     f"{MCP_PREFIX}prepare_unit_test_workspaces",
+    f"{MCP_PREFIX}review_unit_test_survivors",
+    f"{MCP_PREFIX}publish_unit_test",
 }
-# 只有指定的代理能呼叫，其他代理與主對話一律拒絕。
-RESTRICTED_TOOLS = {
-    f"{MCP_PREFIX}read_unit_test_brief": WORKER,
-    f"{MCP_PREFIX}read_unit_test_context": WORKER,
-    f"{MCP_PREFIX}validate_unit_test": WORKER,
-    f"{MCP_PREFIX}submit_unit_test": WORKER,
-    f"{MCP_PREFIX}review_unit_test_survivors": ORCHESTRATOR,
-    f"{MCP_PREFIX}publish_unit_test": ORCHESTRATOR,
-    f"{MCP_PREFIX}ask_spec_question": SPEC_WRITER,
-    f"{MCP_PREFIX}find_rule_changes": REASON_WRITER,
-    f"{MCP_PREFIX}record_rule_change": REASON_WRITER,
+WORKER_TOOLS = {
+    f"{MCP_PREFIX}read_unit_test_brief",
+    f"{MCP_PREFIX}read_unit_test_context",
+    f"{MCP_PREFIX}validate_unit_test",
+    f"{MCP_PREFIX}submit_unit_test",
+}
+# 只能讀檔與提問；檔案由工具依工程師的回答寫入。
+ASKING_TOOLS = {
+    f"{MCP_PREFIX}ask_spec_question": "unit-test-spec",
+    f"{MCP_PREFIX}find_rule_changes": "unit-test-why",
+    f"{MCP_PREFIX}record_rule_change": "unit-test-why",
 }
 SOURCE_PATH = re.compile(r"(?:.+/)?src/main/java/.+")
 TEST_PATH = re.compile(r"unit-test-worktrees/[^/]+/src/test/.+")
@@ -57,33 +57,45 @@ def decide_read(
 def decide(data: dict[str, Any], root: Path) -> tuple[str, str] | None:
     tool = data["tool_name"]
     agent = data.get("agent_type")
-    if tool in RESTRICTED_TOOLS:
-        if agent == RESTRICTED_TOOLS[tool]:
-            return "allow", ""
-        return "deny", f"只有 {RESTRICTED_TOOLS[tool]} 代理可以使用 {tool}。"
-    if agent not in (WORKER, ORCHESTRATOR, SPEC_WRITER, REASON_WRITER):
-        return None
-
     arguments = data["tool_input"]
     cwd = Path(data["cwd"])
-    if agent == WORKER and tool == "Read":
+    if tool in WORKER_TOOLS:
+        if agent == WORKER:
+            return "allow", ""
+        return "deny", f"只有 {WORKER} 子代理可以使用 {tool}。"
+    if tool in ASKING_TOOLS:
+        if agent == ASKING_TOOLS[tool]:
+            return "allow", ""
+        return "deny", f"只有 {ASKING_TOOLS[tool]} 子代理可以使用 {tool}。"
+    if tool in COORDINATION_TOOLS:
+        # agent_id 只出現在子代理；主對話交給 /unit-test 的 allowed-tools 決定要不要詢問。
+        if agent == WORKER or "agent_id" in data:
+            return "deny", f"只有主對話可以使用 {tool}。"
+        return None
+    if agent in ASKING_TOOLS.values():
+        if tool in ("Read", "Glob", "Grep"):
+            return decide_read(tool, arguments, root, cwd)
+        return "deny", f"{agent} 不得使用 {tool}。"
+    if agent != WORKER:
+        # 驗證與確認紀錄放在 .git，任何代理都不能直接改寫。
+        if tool in ("Edit", "Write"):
+            path = relative_path(root, cwd, arguments["file_path"])
+            if path and PurePath(path).parts[:1] == (".git",):
+                return "deny", "不得直接修改 .git 裡的紀錄。"
+        return None
+
+    if tool == "Read":
         path = relative_path(root, cwd, arguments["file_path"])
         if path and SOURCE_PATH.fullmatch(path):
             return "deny", "正式原始碼請改用 read_unit_test_context 讀取。"
     if tool in ("Read", "Glob", "Grep"):
         return decide_read(tool, arguments, root, cwd)
-    if agent == WORKER and tool in ("Edit", "Write"):
+    if tool in ("Edit", "Write"):
         path = relative_path(root, cwd, arguments["file_path"])
         if path and TEST_PATH.fullmatch(path):
             return "allow", ""
         return "deny", "只能修改 unit-test-worktrees/*/src/test/** 的測試檔。"
-    if agent == ORCHESTRATOR:
-        if tool in ORCHESTRATOR_TOOLS:
-            return "allow", ""
-        # 子代理 tools 欄位的 Agent(類型) 限制不生效，所以在這裡檢查。
-        if tool == "Agent" and arguments.get("subagent_type") == WORKER:
-            return "allow", ""
-    return "deny", f"{agent} 不得使用 {tool}。"
+    return "deny", f"{WORKER} 不得使用 {tool}。"
 
 
 if __name__ == "__main__":
