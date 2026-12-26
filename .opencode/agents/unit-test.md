@@ -11,6 +11,7 @@ permission:
     "*.env": deny
     "*.env.*": deny
     "*.env.example": allow
+    "*src/main/java/*": deny
   glob: allow
   grep: allow
   list: allow
@@ -27,6 +28,7 @@ permission:
   question: deny
   rank_unit_test_targets: deny
   prepare_unit_test_workspaces: deny
+  read_unit_test_context: allow
   validate_unit_test: allow
   publish_unit_test: allow
 ---
@@ -43,7 +45,9 @@ permission:
 
 ## 案例規則
 
-1. 先讀取指定型別、直接相依類別與全部外部規格檔案。
+1. 先呼叫 `read_unit_test_context`，傳入啟動提示詞的 `target_class` 與 `worktree`，取得指定型別全文與相依類別；再讀取全部外部規格檔案。
+   - 正式原始碼只能用這個工具讀，內建讀檔會被拒絕。
+   - 相依類別只列出測試會用到的部分，其他方法只留簽名，較長的內容標成 `/* 省略 N 行 */`。預期結果會受省略內容影響時，再呼叫一次並加上 `omitted`（`類別全名#方法名稱` 或 `類別全名`）；不受影響就不要讀，也不得猜測被省略的行為。
 2. 有外部規格時以規格為準；沒有時依指定型別目前可觀察行為建立測試。
 3. 在寫測試前，為每個案例獨立確定：`id`、`scenario`、`expected`、`evidence`。案例編號使用 `UT-001` 起的格式，並寫在對應測試方法旁。`scenario` 寫出實際輸入值，`expected` 寫出實際預期值，不得只寫「超過上限」或「正確取位」。`evidence` 填寫外部規格位置；沒有外部規格時標示 `目前實作：` 與對應方法或行為。
 4. 既有測試只能最後用於去重，不能作為預期結果依據。有正式規格時，不得因目前實作、編譯結果或測試失敗而改寫預期結果迎合實作。
@@ -126,13 +130,16 @@ permission:
 3. 驗證失敗時只可修改同一測試檔後重驗：
    - 每次結果的 `attempts` 列出已用次數 `used`、上限 `maximum` 與剩餘次數 `remaining`。`remaining` 為 `0` 且未通過，或回傳 `attempt-limit-reached` 時，停止並回報最後一次的失敗原因，不得再呼叫 `validate_unit_test`。
    - `validation-timeout`：停止重試並回報 Maven 驗證逾時；不得把它當成測試失敗、編譯錯誤或驗證工具錯誤。
-   - `test-failed`：依 `surefire_failures` 中的測試方法、斷言訊息、例外類型、測試位置、可選的 `target_source`、`system_out` 與 `system_err` 修正；不得自行要求或展開完整 XML、完整堆疊或 Maven 主控台。門檻或取位案例失敗時，先依規格重新手算：算錯才改預期值；沒算錯就是規格與實作衝突，不得改成實作的結果，也不得刪除案例來通過驗證。
+   - `test-failed`：依 `surefire_failures` 中的測試方法、斷言訊息、例外類型、測試位置、可選的 `target_source`、`system_out` 與 `system_err` 修正；`same_cause_tests` 是同一個原因造成的其他失敗，修好原因即可；不得自行要求或展開完整 XML、完整堆疊或 Maven 主控台。門檻或取位案例失敗時，先依規格重新手算：算錯才改預期值；沒算錯就是規格與實作衝突，不得改成實作的結果，也不得刪除案例來通過驗證。
    - `maven-failed`：依 `maven_errors` 修正 Maven 驗證失敗；不得自行把它縮小解讀成 Java 編譯錯誤。
+   - `environment-failed`：下載或網路問題，工具已自動重試。停止並原樣回報訊息，不要修改測試。
    - `validation-tool-failed`：停止重試並回報；不得把它當成測試失敗或自行猜測原因。
    - `candidate-not-executed`：修正測試發現或跳過問題。
    - `test-case-not-executed`：`missing_test_cases` 的編號沒有標在任何實際執行的測試方法旁。為每個編號補上真正的測試，並把編號寫在該方法的 `@DisplayName` 或緊鄰方法的註解中。
+   - `weak-tests`：`weak_tests` 列出沒有真正驗證行為的測試。依 `problem` 改成驗證規格要求的具體結果。
+   - `test-cases-removed`：先前驗證過的案例不得刪除。補回 `removed_test_cases`；案例寫錯時，修正同一編號的內容。
    - 覆蓋率不足：可依外部規格或目前可觀察行為補案例；JaCoCo 行號本身不是行為依據。
-   - `mutation-survived`：驗證工具故意改壞受測類別，但測試仍全部通過。`mutation_survivors` 逐項列出行號 `line`、原本寫法 `original`、改壞後寫法 `mutated` 與補強方向 `hint`。逐項新增或加強案例，使測試在改壞後會失敗。預期結果仍須依外部規格決定，不得只因 `original` 是目前寫法就當成正確。`mutation_survivors` 最多列 10 項，總數見 `validation.mutation.survived`。
+   - `mutation-survived`：驗證工具故意改壞受測類別，但測試仍全部通過。`mutation_survivors` 逐項列出行號 `line`、原本寫法 `original`、改壞後寫法 `mutated` 與補強方向 `hint`。逐項新增或加強案例，使測試在改壞後會失敗。預期結果仍須依外部規格決定，不得只因 `original` 是目前寫法就當成正確。最多列 10 項，總數見 `validation.mutation.survived`。
    - 連續兩次驗證後 `validation.mutation.survived` 都沒有減少，或剩餘項目改壞後的可觀察行為與原本相同、規格也沒有定義時，停止並逐項回報，不得為了通過而寫入沒有依據的斷言。
    - `unexpected-file-changes`：工作樹出現唯一測試檔以外的變更。停止並原樣回報 `unexpected_files`，不得自行還原或覆寫那些檔案。
    - `java-environment-failed`：本機缺少專案需要的 JDK，或無法判斷 Java 版本。停止並原樣回報 `message`，不得修改 `pom.xml` 或測試來繞過。

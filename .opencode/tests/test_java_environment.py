@@ -227,7 +227,7 @@ public class FeeTest {
 }
 """
 STRONG = "assertEquals(15, new Fee().total(10)); assertEquals(5, new Fee().total(0)); assertEquals(0, new Fee().total(-5));"
-WEAK = "new Fee().total(10);"
+WEAK = "assertEquals(true, new Fee().total(10) > 0);"
 
 
 @unittest.skipUnless(

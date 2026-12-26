@@ -81,6 +81,17 @@ def test_reads_stay_inside_project(project: Path, agent: str) -> None:
     assert decision(project, agent, "Grep", pattern="x", path="/etc") == "deny"
 
 
+def test_worker_reads_production_source_only_through_context_tool(project: Path) -> None:
+    for path in (
+        f"{WORKTREE}/src/main/java/com/example/OrderId.java",
+        "src/main/java/com/example/OrderId.java",
+    ):
+        assert decision(project, "unit-test", "Read", file_path=path) == "deny"
+        assert decision(project, "unit-test-orchestrator", "Read", file_path=path) == "allow"
+    for path in (TEST_FILE, f"{WORKTREE}/pom.xml", "src/main/resources/application.yml"):
+        assert decision(project, "unit-test", "Read", file_path=path) == "allow"
+
+
 def test_each_agent_only_gets_its_own_tools(project: Path) -> None:
     prepare = "mcp__unit-test__prepare_unit_test_workspaces"
     orchestrator = "unit-test-orchestrator"
@@ -95,7 +106,7 @@ def test_each_agent_only_gets_its_own_tools(project: Path) -> None:
     assert decision(project, "unit-test", "Agent", subagent_type="unit-test") == "deny"
     for agent in ("unit-test", orchestrator):
         assert decision(project, agent, "Bash", command="ls") == "deny"
-    for tool in ("validate_unit_test", "publish_unit_test"):
+    for tool in ("read_unit_test_context", "validate_unit_test", "publish_unit_test"):
         name = f"mcp__unit-test__{tool}"
         assert decision(project, "unit-test", name) == "allow"
         for agent in (orchestrator, "Explore", None):
