@@ -326,6 +326,35 @@ def strip_javadocs(source: bytes, path: str) -> bytes:
     return result
 
 
+def blocked_declarations(
+    conflicts: list[Any], declarations: list[Declaration], path: str
+) -> list[dict[str, Any]]:
+    """核對子代理回報的規格衝突，確認每一項都指向檔案中實際存在的宣告。"""
+    identities = {(item.line, item.name) for item in declarations}
+    report = []
+    for conflict in conflicts:
+        if not isinstance(conflict, dict):
+            raise ValidationError(f"{path} 的衝突宣告格式不正確")
+        line, name, reason = (
+            conflict.get("line"),
+            conflict.get("name"),
+            conflict.get("reason"),
+        )
+        if (
+            not isinstance(line, int)
+            or not isinstance(name, str)
+            or not isinstance(reason, str)
+            or not reason.strip()
+        ):
+            raise ValidationError(f"{path} 的衝突宣告缺少 line、name 或 reason")
+        if (line, name) not in identities:
+            raise ValidationError(f"{path} 找不到第 {line} 行宣告 {name}")
+        report.append(
+            {"path": path, "line": line, "name": name, "reason": reason.strip()}
+        )
+    return report
+
+
 def validate(repo: Path, payload: dict[str, Any]) -> dict[str, Any]:
     worktree_name, results = payload.get("worktree"), payload.get("file_results")
     if not isinstance(worktree_name, str) or not isinstance(results, list):
@@ -344,14 +373,18 @@ def validate(repo: Path, payload: dict[str, Any]) -> dict[str, Any]:
             raise ValidationError("file_results 含未知或重複路徑")
         if status not in ("completed", "failed"):
             raise ValidationError("檔案狀態只能是 completed 或 failed")
+        blocked = item.get("blocked_declarations", [])
+        if not isinstance(blocked, list):
+            raise ValidationError("blocked_declarations 必須是陣列")
         outcomes[path] = {
             "status": status,
             "message": str(item.get("message", "")),
+            "blocked": blocked,
         }
     if set(outcomes) != expected:
         raise ValidationError(f"尚未回報所有檔案：{sorted(expected - set(outcomes))[:10]}")
 
-    failed, completed = [], set()
+    failed, blocked_report, completed = [], [], set()
 
     def reject_file(path: str, reason: str) -> None:
         git(
@@ -372,11 +405,14 @@ def validate(repo: Path, payload: dict[str, Any]) -> dict[str, Any]:
         try:
             source = (worktree / path).read_bytes()
             declarations = scan(source, path)
+            file_blocked = blocked_declarations(outcome["blocked"], declarations, path)
+            blocked_identities = {(item["line"], item["name"]) for item in file_blocked}
             missing = [
                 item
                 for item in declarations
                 if item.required
                 and not item.has_javadoc
+                and (item.line, item.name) not in blocked_identities
             ]
             if missing:
                 raise ValidationError(
@@ -391,6 +427,7 @@ def validate(repo: Path, payload: dict[str, Any]) -> dict[str, Any]:
             reject_file(path, f"檔案驗證失敗：{error}")
             continue
         completed.add(path)
+        blocked_report.extend(file_blocked)
 
     changed = [
         line
@@ -443,6 +480,7 @@ def validate(repo: Path, payload: dict[str, Any]) -> dict[str, Any]:
     validation = {
         "changed_files": changed,
         "failed_files": failed,
+        "blocked_declarations": blocked_report,
         "commands": commands,
     }
     state["status"] = "validated"

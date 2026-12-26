@@ -21,7 +21,7 @@ sys.path.insert(0, str(TOOLS))
 
 from apply_javadocs import ApplyError, apply, scan as apply_scan, without_javadocs
 from prepare_javadoc_workspace import java_files, prepare
-from publish_javadocs import GitHubPublisher, publish
+from publish_javadocs import GitHubPublisher, pr_body, publish
 from validate_javadocs import (
     ValidationError,
     maven_environment,
@@ -146,24 +146,21 @@ class JavadocToolsTest(unittest.TestCase):
                 )
             self.assertEqual(source_path.read_bytes(), before)
 
-    def test_maven_environment_derives_java_home_from_path(self) -> None:
+    def test_maven_environment_requires_valid_java_home(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             home = Path(temporary) / "jdk"
             (home / "bin").mkdir(parents=True)
-            for name in ("java", "javac"):
-                executable = home / "bin" / name
-                executable.write_text("#!/bin/sh\n", encoding="utf-8")
-                executable.chmod(0o755)
-            with (
-                patch.dict(os.environ, {"PATH": str(home / "bin")}, clear=True),
-                patch(
-                    "validate_javadocs.shutil.which",
-                    side_effect=lambda name: str(home / "bin" / name),
-                ),
-            ):
-                self.assertEqual(
-                    Path(maven_environment()["JAVA_HOME"]).resolve(), home.resolve()
-                )
+            with patch.dict(os.environ, {}, clear=True):
+                with self.assertRaisesRegex(ValidationError, "JAVA_HOME 未設定"):
+                    maven_environment()
+            with patch.dict(os.environ, {"JAVA_HOME": str(home)}, clear=True):
+                with self.assertRaisesRegex(ValidationError, "JDK 無效"):
+                    maven_environment()
+                for name in ("java", "javac"):
+                    executable = home / "bin" / name
+                    executable.write_text("#!/bin/sh\n", encoding="utf-8")
+                    executable.chmod(0o755)
+                self.assertEqual(maven_environment()["JAVA_HOME"], str(home))
 
     def test_writer_delegates_control_flow_to_orchestrator(self) -> None:
         writer = (TOOLS.parent / "agents/javadoc-writer.md").read_text(
@@ -340,7 +337,40 @@ class JavadocToolsTest(unittest.TestCase):
                 ],
             },
         )
-        self.assertEqual(len(validation["blocked_declarations"]), len(declarations))
+        self.assertEqual(validation["failed_files"], [])
+        self.assertEqual(
+            validation["blocked_declarations"],
+            [{"path": path, **item} for item in blocked],
+        )
+        self.assertIn("fixture conflict", pr_body({"validation": validation}))
+
+    def test_unreported_or_unknown_conflict_fails_the_file(self) -> None:
+        for conflicts, reason in (
+            ([], "仍有必要宣告缺少 Javadoc"),
+            ([{"line": 9999, "name": "Sample", "reason": "x"}], "找不到第 9999 行宣告"),
+            ([{"line": 3, "name": "Sample", "reason": " "}], "缺少 line、name 或 reason"),
+        ):
+            with self.subTest(reason=reason):
+                temporary, repo = self.make_repo()
+                self.addCleanup(temporary.cleanup)
+                prepared = prepare(
+                    repo, {"target_path": "src/main/java/example/Sample.java"}
+                )
+                validation = validate(
+                    repo,
+                    {
+                        "worktree": prepared["worktree"],
+                        "file_results": [
+                            {
+                                "path": prepared["files"][0]["path"],
+                                "status": "completed",
+                                "blocked_declarations": conflicts,
+                            }
+                        ],
+                    },
+                )
+                self.assertEqual(validation["blocked_declarations"], [])
+                self.assertIn(reason, validation["failed_files"][0]["reason"])
 
 
 if __name__ == "__main__":
