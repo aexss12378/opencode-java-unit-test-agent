@@ -18,6 +18,9 @@ STATUS_TEXT = {
     "coverage-below-threshold": "行覆蓋率不足",
     "mutation-survived": "突變測試有改法沒抓到",
     "mutation-timeout": "突變測試逾時",
+    "weak-tests": "有測試沒有真正驗證行為",
+    "test-cases-removed": "刪掉了先前的案例",
+    "environment-failed": "下載或網路問題",
     "unexpected-file-changes": "改到測試檔以外的檔案",
     "validation-passed": "通過",
 }

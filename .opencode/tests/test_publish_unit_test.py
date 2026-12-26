@@ -11,6 +11,7 @@ from pathlib import Path
 TOOLS = Path(__file__).resolve().parents[1] / "tools"
 sys.path.insert(0, str(TOOLS))
 
+from submit_unit_test import declaration_line
 from unit_test_groups import group_by_feature
 from unit_test_pr_body import ClassReport, plain, pull_request_body
 from unit_test_worktree import append_validation, content_hash, submission_file
@@ -464,13 +465,17 @@ class SubmitAndPublishTest(unittest.TestCase):
         self.prepare(name)
         self.validated(name)
         rule = {"rule": "r", "spec": "docs/rules.md:1", "tests": ["works"]}
+        app = "src/main/java/shop/App.java"
+        code = {"behavior": "b", "tests": ["works"]}
         for changes, expected in (
             ({"rules": []}, "沒有列在 rules 或 assumptions：works"),
             ({"rules": [{**rule, "tests": ["works", "imagined"]}]}, "沒有執行過這個測試方法：imagined"),
             ({"rules": [{**rule, "spec": "docs/none.md:1"}]}, "找不到檔案"),
             ({"rules": [{**rule, "spec": "docs/rules.md:3"}]}, "行號超出範圍"),
             ({"rules": [{**rule, "spec": "docs/../../../README:1"}]}, "找不到檔案"),
-            ({"rules": [{**rule, "spec": "src/main/java/shop/App.java:1"}]}, "請改放 assumptions"),
+            ({"rules": [{**rule, "spec": "src/main/java/shop/App.java#X"}]}, "請改放 assumptions"),
+            ({"rules": [], "assumptions": [{**code, "code": f"{app}:1"}]}, "不要填行號"),
+            ({"rules": [], "assumptions": [{**code, "code": f"{app}#none"}]}, "沒有這個名稱"),
             ({"outcome": "blocked"}, "blocked_reason"),
         ):
             with self.subTest(expected=expected):
@@ -506,6 +511,28 @@ class SubmitAndPublishTest(unittest.TestCase):
                 self.passed("shop.checkout.Checkout")
                 self.publish("gh")
                 self.assertEqual("超過本次名額 3 個" in self.bodies()[-1], shown)
+
+
+class DeclarationLineTest(unittest.TestCase):
+    def test_declaration_is_preferred_over_calls_and_comments(self) -> None:
+        lines = """
+        /** total(x) 的說明 */
+        public final class Order {
+            private int rate = 3;
+            int first() {
+                check(1);
+                return total(1);
+            }
+            public Map<String, List<Integer>> total(
+                    int amount) {
+            }
+            void check(int value) {
+            }
+        }
+        """.splitlines()
+        for name, expected in {"Order": 3, "total": 9, "check": 12, "rate": 4, "gone": None}.items():
+            with self.subTest(name=name):
+                self.assertEqual(declaration_line(lines, name), expected)
 
 
 class GroupingTest(unittest.TestCase):

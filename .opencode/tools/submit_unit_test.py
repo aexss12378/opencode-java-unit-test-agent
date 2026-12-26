@@ -30,7 +30,8 @@ from validate_unit_test import (
 )
 
 MAXIMUM_REPORTED_PROBLEMS = 10
-LOCATION = re.compile(r"([^:]+):(\d+)(?:-(\d+))?")
+LOCATION = re.compile(r"([^:#]+)(?::(\d+)(?:-(\d+))?|#([\w$]+))")
+COMMENT_LINE = re.compile(r"\s*(?:\*|//|/\*)")
 
 
 class ValidationRequiredError(RequestError):
@@ -72,18 +73,47 @@ def passed_validation(worktree: Path, target_class: str, test_sha256: str) -> di
     return latest
 
 
+def declaration_line(lines: list[str], name: str) -> int | None:
+    """找出方法或型別的宣告行；找不到宣告時回傳第一次出現的行。"""
+    word = re.escape(name)
+    declaration = re.compile(
+        rf"(?:\b(?:class|record|enum|interface)\s+{word}\b"
+        rf"|^\s*(?!return\b|new\b|throw\b|else\b)[\w$@<>\[\],.? ]*(?<![.\w$]){word}\s*\([^;]*$)"
+    )
+    for pattern in (declaration, re.compile(rf"(?<![\w$]){word}(?![\w$])")):
+        for number, line in enumerate(lines, start=1):
+            if not COMMENT_LINE.match(line) and pattern.search(line):
+                return number
+    return None
+
+
+def resolve_location(worktree: Path, location: str) -> str:
+    """把 `檔案#方法` 換成行號；子代理看到的程式內容沒有行號，由工具查才不會猜錯。"""
+    match = LOCATION.fullmatch(location)
+    if match is None or match[4] is None:
+        return location
+    path = worktree / match[1]
+    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    return f"{match[1]}:{declaration_line(lines, match[4])}"
+
+
 def location_problem(worktree: Path, location: str) -> str | None:
     match = LOCATION.fullmatch(location)
     if match is None:
-        return f"位置格式必須是 `相對路徑:行號` 或 `相對路徑:起-迄`：{location}"
+        return f"位置格式必須是 `相對路徑:行號`，Java 程式用 `相對路徑#方法名稱`：{location}"
+    if match[1].endswith(".java") and match[4] is None:
+        return f"Java 程式不要填行號，請改用 `相對路徑#方法名稱`：{location}"
     path = (worktree / match[1]).resolve()
     if not path.is_relative_to(worktree) or not path.is_file():
         return f"找不到檔案：{location}"
+    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    if match[4] is not None:
+        found = declaration_line(lines, match[4])
+        return None if found else f"檔案裡沒有這個名稱：{location}"
     start = int(match[2])
     end = int(match[3] or start)
-    lines = len(path.read_text(encoding="utf-8", errors="replace").splitlines())
-    if not 1 <= start <= end <= lines:
-        return f"行號超出範圍（檔案共 {lines} 行）：{location}"
+    if not 1 <= start <= end <= len(lines):
+        return f"行號超出範圍（檔案共 {len(lines)} 行）：{location}"
     return None
 
 
@@ -162,9 +192,17 @@ def submit(target: Target, data: dict[str, Any]) -> dict[str, Any]:
 
     record = {
         "outcome": data["outcome"],
-        "decisions": data["decisions"],
-        "rules": data["rules"],
-        "assumptions": data["assumptions"],
+        "decisions": [
+            {**item, "locations": [resolve_location(target.worktree, p) for p in item["locations"]]}
+            for item in data["decisions"]
+        ],
+        # 停止的類別沒有收進 PR，規則與推測沒有核對過，不記錄。
+        "rules": data["rules"] if data["outcome"] == "passed" else [],
+        "assumptions": [
+            {**item, "code": resolve_location(target.worktree, item["code"])}
+            for item in data["assumptions"]
+            if data["outcome"] == "passed"
+        ],
         "untested": data["untested"],
         "blocked_reason": data.get("blocked_reason"),
     }

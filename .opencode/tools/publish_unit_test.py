@@ -38,6 +38,7 @@ from validate_unit_test import (
     cancelled,
     candidate_path,
     clear_maven_outputs,
+    environment_problem,
     install_signal_handlers,
     run_command,
     run_maven,
@@ -154,6 +155,9 @@ def run_group_tests(
             if line is not None:
                 failures[item.target_class] = "無法編譯：" + line.partition(path)[2].lstrip(":")
         if not failures:
+            problem = environment_problem(maven["output"])
+            if problem is not None:
+                raise RequestError(f"下載或網路問題，無法重跑整組測試：{problem}")
             raise RequestError(f"整組測試失敗，無法判斷是哪個類別造成：{errors[-1_000:]}")
     return tests, {
         name: f"和同組其他測試放在一起時，{reason}"[:MAXIMUM_REASON_LENGTH]

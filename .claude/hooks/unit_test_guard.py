@@ -1,4 +1,4 @@
-"""限制 /unit-test 兩個代理的檔案與工具範圍；其他代理只擋驗證、提交與發布工具。
+"""限制 /unit-test 兩個代理的檔案與工具範圍；其他代理只擋專用的工具。
 
 子代理 frontmatter 的 permissionMode 會被主對話的 acceptEdits、auto 等模式蓋過，
 所以路徑限制必須放在這裡。任何例外都以非零結束，由 settings.json 轉成拒絕。
@@ -22,10 +22,12 @@ ORCHESTRATOR_TOOLS = {
 }
 # 只有指定的代理能呼叫，其他代理與主對話一律拒絕。
 RESTRICTED_TOOLS = {
+    f"{MCP_PREFIX}read_unit_test_context": WORKER,
     f"{MCP_PREFIX}validate_unit_test": WORKER,
     f"{MCP_PREFIX}submit_unit_test": WORKER,
     f"{MCP_PREFIX}publish_unit_test": ORCHESTRATOR,
 }
+SOURCE_PATH = re.compile(r"(?:.+/)?src/main/java/.+")
 TEST_PATH = re.compile(r"unit-test-worktrees/[^/]+/src/test/.+")
 
 
@@ -66,6 +68,10 @@ def decide(data: dict[str, Any], root: Path) -> tuple[str, str] | None:
 
     arguments = data["tool_input"]
     cwd = Path(data["cwd"])
+    if agent == WORKER and tool == "Read":
+        path = relative_path(root, cwd, arguments["file_path"])
+        if path and SOURCE_PATH.fullmatch(path):
+            return "deny", "正式原始碼請改用 read_unit_test_context 讀取。"
     if tool in ("Read", "Glob", "Grep"):
         return decide_read(tool, arguments, root, cwd)
     if agent == WORKER and tool in ("Edit", "Write"):

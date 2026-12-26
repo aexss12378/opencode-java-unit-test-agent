@@ -97,11 +97,23 @@ PR 說明依序列出：要工程師決定的事、測了哪些規則（附規�
 
 **這不是沙箱。** 測試程式仍以你的帳號執行，讀得到你有權限的檔案（包括 `~/.m2/settings.xml` 與 `gh` 等工具的登入檔），也能連上網路。proxy 網址或 `MAVEN_OPTS` 裡如果寫了密碼，同樣讀得到。需要隔離時，請在沒有憑證的容器或虛擬機器內執行。
 
+子代理用 `read_unit_test_context` 讀正式原始碼，不能直接開檔。這個工具以 tree-sitter 解析 Java：受測類別和它的父類別給全文；相依類別保留建構子、欄位、列舉值、註記，以及受測類別會執行到的方法，其他公開方法只留簽名。被省略的內容可用同一個工具補讀。要比較精簡的效果時，開啟 OpenCode 或 Claude Code 前設定環境變數 `UNIT_TEST_CONTEXT=full`，同一批類別就會全部給全文（預設是 `compact`）。每次讀取的模式、大小與補讀內容（`omitted`）都有紀錄：
+
+```bash
+cat "$(git -C unit-test-worktrees/<名稱> rev-parse --absolute-git-dir)/opencode-unit-test-context.jsonl"
+```
+
 有些改法不影響實際行為，任何測試都抓不到。遇到這種情況子代理會停止並回報，該類別不會收進 Draft PR，由工程師決定如何處理。
 
 發布工具會核對驗證紀錄：最新一次驗證必須通過，而且測試檔之後沒有改過，否則不會提交；合併成 PR 前會再核對一次。每個案例編號也必須標在實際執行過的測試方法旁。
 
-每個工作樹最多驗證 10 次，由驗證工具計數，達到上限後不再執行 Maven，子代理會停止並回報。開啟 OpenCode 或 Claude Code 前設定環境變數 `UNIT_TEST_MAX_ATTEMPTS` 可調整上限。每次驗證的輪數、狀態、耗時、覆蓋率與突變測試結果都記錄在該工作樹的 Git 目錄，可用下列指令查看；移除工作樹時會一併刪除：
+每個工作樹最多驗證 10 次，由驗證工具計數，達到上限後不再執行 Maven，子代理會停止並回報。開啟 OpenCode 或 Claude Code 前設定環境變數 `UNIT_TEST_MAX_ATTEMPTS` 可調整上限。每次驗證的輪數、狀態、耗時、覆蓋率與突變測試結果都記錄在該工作樹的 Git 目錄，移除工作樹時會一併刪除。
+
+驗證工具也會擋下幾種偷懶做法：跳過測試（`@Disabled` 等）、刪掉先前驗證過的案例、沒有斷言、斷言永遠成立、只檢查非 null，以及攔截斷言錯誤。工具只看得出斷言有沒有作用，看不出預期值是否符合規格，這點仍需人工審查。
+
+回傳給 AI 的內容預設經過精簡：去除 Maven 固定說明文字與重複錯誤、合併同一原因的失敗，並限制長度，省略時會註明數量。設定 `UNIT_TEST_FEEDBACK=full` 可改回完整內容。下載或網路問題由工具自動重試 2 次，不計入修正次數。
+
+不論哪種模式，每次驗證的完整結果、當時的測試檔與 Surefire 報告都存在同一個 Git 目錄的 `opencode-unit-test-output/<序號>/`，Maven 失敗時另存 `maven.log`。查看紀錄：
 
 ```bash
 cat "$(git -C unit-test-worktrees/<名稱> rev-parse --absolute-git-dir)/opencode-unit-test-validations.jsonl"

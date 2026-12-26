@@ -58,9 +58,9 @@ class TestCase(Input):
 Location = Annotated[
     str,
     Field(
-        pattern=r"^[^:`\s][^:`]*:[0-9]+(-[0-9]+)?$",
+        pattern=r"^[^:#`\s][^:#`]*(:[0-9]+(-[0-9]+)?|#[A-Za-z_$][\w$]*)$",
         max_length=300,
-        description="專案內的相對路徑加行號，例如 docs/rules.md:12 或 docs/rules.md:12-15",
+        description="規格寫相對路徑加行號，例如 docs/rules.md:12 或 docs/rules.md:12-15；Java 程式寫相對路徑加方法名稱，例如 src/main/java/example/Foo.java#total",
     ),
 ]
 ShortText = Annotated[str, Field(min_length=1, max_length=200)]
@@ -191,6 +191,26 @@ async def prepare_unit_test_workspaces(
         "prepare_unit_test_workspaces.py",
         {"targets": [target.model_dump() for target in targets]},
     )
+
+
+@server.tool(structured_output=False)
+async def read_unit_test_context(
+    target_class: TargetClass,
+    worktree: Worktree,
+    omitted: Annotated[
+        str,
+        Field(
+            max_length=500,
+            description="選填。要補讀的內容：`類別全名#方法名稱` 或 `類別全名`",
+        ),
+    ] = "",
+) -> str:
+    """讀取受測類別全文，以及相依類別中寫測試會用到的部分；加上 omitted 可補讀被省略的內容。"""
+    result = await run_backend(
+        "read_unit_test_context.py",
+        {"target_class": target_class, "worktree": worktree, "omitted": omitted},
+    )
+    return json.loads(result).get("context", result)
 
 
 @server.tool(structured_output=False)

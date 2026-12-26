@@ -9,8 +9,8 @@ const location = () =>
     .string()
     .trim()
     .max(300)
-    .regex(/^[^:`\s][^:`]*:[0-9]+(-[0-9]+)?$/)
-    .describe("專案內的相對路徑加行號，例如 docs/rules.md:12 或 docs/rules.md:12-15")
+    .regex(/^[^:#`\s][^:#`]*(:[0-9]+(-[0-9]+)?|#[A-Za-z_$][\w$]*)$/)
+    .describe("規格寫相對路徑加行號，例如 docs/rules.md:12 或 docs/rules.md:12-15；Java 程式寫相對路徑加方法名稱，例如 src/main/java/example/Foo.java#total")
 
 const testNames = () =>
   tool.schema
