@@ -1,8 +1,12 @@
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["mcp==2.4.1"]
+# dependencies = [
+#   "mcp==2.4.1",
+#   "tree-sitter==0.26.0",
+#   "tree-sitter-java==0.23.5",
+# ]
 # ///
-"""把單元測試的準備、驗證與發布工具包成 MCP，供 OpenCode 以外的 harness 使用。"""
+"""把單元測試的排序、準備、驗證與發布工具包成 MCP，供 OpenCode 以外的 harness 使用。"""
 
 from __future__ import annotations
 
@@ -114,6 +118,31 @@ async def stop_backend(
 
 
 server = MCPServer("unit-test")
+
+
+@server.tool(structured_output=False)
+async def rank_unit_test_targets(
+    scope: Annotated[
+        list[Annotated[str, Field(min_length=1)]] | None,
+        Field(
+            max_length=50,
+            description="只處理這些類別或套件；可用簡單名稱或完整名稱。省略代表整個專案",
+        ),
+    ] = None,
+    changed_since: Annotated[
+        str | None,
+        Field(description="只處理從這個 Git 分支、標籤或提交之後改過的類別"),
+    ] = None,
+    limit: Annotated[
+        int | None,
+        Field(ge=1, le=50, description="最多處理幾個，預設 5；直接指定的類別不受限制"),
+    ] = None,
+) -> str:
+    """掃描正式 Java 型別，依判斷、拒絕、計算等程式內容排出最值得先測的型別，並列出略過的數量與理由；不呼叫模型、不修改專案。"""
+    return await run_backend(
+        "rank_unit_test_targets.py",
+        {"scope": scope, "changed_since": changed_since, "limit": limit},
+    )
 
 
 @server.tool(structured_output=False)

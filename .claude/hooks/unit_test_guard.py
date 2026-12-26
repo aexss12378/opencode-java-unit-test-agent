@@ -16,7 +16,10 @@ from typing import Any
 WORKER = "unit-test"
 ORCHESTRATOR = "unit-test-orchestrator"
 MCP_PREFIX = "mcp__unit-test__"
-PREPARE_TOOL = f"{MCP_PREFIX}prepare_unit_test_workspaces"
+ORCHESTRATOR_TOOLS = {
+    f"{MCP_PREFIX}rank_unit_test_targets",
+    f"{MCP_PREFIX}prepare_unit_test_workspaces",
+}
 WORKER_TOOLS = {
     f"{MCP_PREFIX}validate_unit_test",
     f"{MCP_PREFIX}publish_unit_test",
@@ -69,7 +72,7 @@ def decide(data: dict[str, Any], root: Path) -> tuple[str, str] | None:
             return "allow", ""
         return "deny", "只能修改 unit-test-worktrees/*/src/test/** 的測試檔。"
     if agent == ORCHESTRATOR:
-        if tool == PREPARE_TOOL:
+        if tool in ORCHESTRATOR_TOOLS:
             return "allow", ""
         # 子代理 tools 欄位的 Agent(類型) 限制不生效，所以在這裡檢查。
         if tool == "Agent" and arguments.get("subagent_type") == WORKER:

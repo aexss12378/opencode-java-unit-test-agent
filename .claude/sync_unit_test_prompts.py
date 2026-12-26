@@ -20,10 +20,10 @@ tools: Read, Glob, Grep, Edit, Write, mcp__unit-test__validate_unit_test, mcp__u
 """
 ORCHESTRATOR_HEADER = """---
 name: unit-test-orchestrator
-description: 只由 /unit-test 指令啟動。盤點全部正式 Java 型別，準備獨立工作樹，並平行派給 unit-test 子代理。
+description: 只由 /unit-test 指令啟動。用工具挑出最值得先測的 Java 型別，準備獨立工作樹，並平行派給 unit-test 子代理。
 model: inherit
 permissionMode: dontAsk
-tools: Read, Glob, Grep, Agent, mcp__unit-test__prepare_unit_test_workspaces
+tools: Read, Glob, Grep, Agent, mcp__unit-test__rank_unit_test_targets, mcp__unit-test__prepare_unit_test_workspaces
 ---
 """
 
