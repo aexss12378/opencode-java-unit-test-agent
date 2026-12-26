@@ -29,15 +29,15 @@ WORKFLOW = ROOT / ".github/workflows/tests.yml"
 README = (ROOT / "README.md").read_text("utf-8")
 STATUSES = get_args(ValidationStatus)
 
-# 連續讀取第 257 行以後的節點位置；有問題的 tree-sitter 會讓整個 Python 當掉。
-READ_FAR_POSITIONS = """
-import gc, tree_sitter, tree_sitter_java
+# 有問題的 tree-sitter 讀取第 257 行以後的位置會少算一次參考，之後 Python 可能在任何地方當掉。
+# 當掉的時機不固定，所以直接比對參考次數；在子行程執行，當掉時也不會影響其他測試。
+READ_FAR_POSITION = """
+import sys, types, tree_sitter, tree_sitter_java
 parser = tree_sitter.Parser(tree_sitter.Language(tree_sitter_java.language()))
 root = parser.parse(b"\\n" * 1000 + b"class Example {}").root_node
-for _ in range(5000):
-    assert root.children[0].start_point.row == 1000
-    assert root.children[0].end_point.column == 16
-gc.collect()
+point = root.children[0].start_point
+normal = types.SimpleNamespace(row=int("1000"))
+sys.exit(sys.getrefcount(point.row) != sys.getrefcount(normal.row))
 """
 
 
@@ -89,7 +89,7 @@ def test_dependency_versions_match_the_ones_tested_in_ci() -> None:
 
 
 def test_tree_sitter_reads_positions_after_line_256() -> None:
-    result = subprocess.run([sys.executable, "-c", READ_FAR_POSITIONS], check=False)
+    result = subprocess.run([sys.executable, "-c", READ_FAR_POSITION], check=False)
     assert result.returncode == 0, "這一版 tree-sitter 讀取行號會讓 Python 當掉"
 
 
