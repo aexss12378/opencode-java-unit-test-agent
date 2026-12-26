@@ -75,6 +75,8 @@
 cat "$(git -C unit-test-worktrees/<名稱> rev-parse --absolute-git-dir)/opencode-unit-test-validations.jsonl"
 ```
 
+驗證時的調整只寫在用完就刪的暫存 pom，不會修改專案的 `pom.xml`：專案沒有啟用 JaCoCo 時自動補上；專案有 Groovy 測試（GMavenPlus）時略過不編譯。專案的 `.gitignore` 沒有排除 `unit-test-worktrees/` 時，準備工具會改寫本機的 `.git/info/exclude`，不會動到 `.gitignore`。
+
 有外部規格時以規格為準；沒有時依目前可觀察行為建立測試，但不得宣稱已驗證商業規則。外部規格彼此矛盾或與實作衝突時停止該 Service 並回報。流程不會自行合併 PR，所有工作樹都會保留供工程師檢查。
 
 ## 以 Claude Code 建立單元測試

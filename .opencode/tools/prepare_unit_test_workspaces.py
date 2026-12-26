@@ -136,17 +136,36 @@ def remove_worktree(repo: Path, worktree: Path) -> None:
         shutil.rmtree(worktree, ignore_errors=True)
 
 
+def worktrees_ignored(repo: Path) -> bool:
+    result = run_command(
+        ["git", "-C", str(repo), "check-ignore", "-q", f"{WORKTREE_DIRECTORY}/example"],
+        cwd=repo,
+    )
+    if result.returncode not in (0, 1):
+        raise command_failure(result, "無法檢查 Git 排除設定")
+    return result.returncode == 0
+
+
+def ignore_worktrees(repo: Path) -> None:
+    """專案沒有排除工作樹目錄時，寫入只存在本機的 info/exclude，不改專案的 .gitignore。"""
+    if worktrees_ignored(repo):
+        return
+    exclude = repo / git(repo, "rev-parse", "--git-path", "info/exclude")
+    exclude.parent.mkdir(parents=True, exist_ok=True)
+    content = exclude.read_text(encoding="utf-8") if exclude.is_file() else ""
+    separator = "\n" if content and not content.endswith("\n") else ""
+    with exclude.open("a", encoding="utf-8") as stream:
+        stream.write(f"{separator}/{WORKTREE_DIRECTORY}/\n")
+    if not worktrees_ignored(repo):
+        raise RequestError(f"專案的 Git 設定不允許排除 {WORKTREE_DIRECTORY}/")
+
+
 def prepare(repo: Path, targets: list[str]) -> dict[str, Any]:
     status = git(repo, "status", "--porcelain=v1", "--untracked-files=all")
     if status:
         preview = "；".join(status.splitlines()[:5])
         raise RequestError(f"建立工作樹前，主工作目錄必須乾淨：{preview}")
-    ignored = run_command(
-        ["git", "-C", str(repo), "check-ignore", "-q", f"{WORKTREE_DIRECTORY}/example"],
-        cwd=repo,
-    )
-    if ignored.returncode != 0:
-        raise RequestError(f".gitignore 必須排除 {WORKTREE_DIRECTORY}/")
+    ignore_worktrees(repo)
 
     root = repo / WORKTREE_DIRECTORY
     planned = [

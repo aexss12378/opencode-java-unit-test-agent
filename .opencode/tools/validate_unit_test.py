@@ -31,6 +31,16 @@ MAVEN_TIMEOUT_SECONDS = 600
 MAXIMUM_ATTEMPTS_VARIABLE = "UNIT_TEST_MAX_ATTEMPTS"
 DEFAULT_MAXIMUM_ATTEMPTS = 10
 MINIMUM_LINE_COVERAGE_PERCENT = 80
+# 只在專案沒有指定 JaCoCo 版本時使用。
+DEFAULT_JACOCO_VERSION = "0.8.15"
+JACOCO_REPORT_GOAL = "org.jacoco:jacoco-maven-plugin:report"
+GROOVY_TEST_GOALS = {
+    "addTestSources",
+    "addTestStubSources",
+    "compileTests",
+    "generateTestStubs",
+    "removeTestStubs",
+}
 MUTATION_TIMEOUT_SECONDS = 1_200
 MUTATION_WORKERS = min(4, os.cpu_count() or 1)
 JAVA_TOOLS = Path(__file__).resolve().parent / "java"
@@ -210,21 +220,27 @@ def validation_pom(project: Path, candidate_class: str) -> Path:
     if plugins is None:
         plugins = ET.SubElement(build, tag("plugins"))
 
-    compiler = None
-    for plugin in plugins.findall(tag("plugin")):
-        artifact = plugin.find(tag("artifactId"))
-        group = plugin.find(tag("groupId"))
-        if (
-            artifact is not None
-            and artifact.text == "maven-compiler-plugin"
-            and (group is None or group.text in (None, "org.apache.maven.plugins"))
-        ):
-            compiler = plugin
-            break
+    def find_plugin(container: ET.Element | None, group_id: str, artifact_id: str) -> ET.Element | None:
+        if container is None:
+            return None
+        for plugin in container.findall(tag("plugin")):
+            group = plugin.findtext(tag("groupId")) or "org.apache.maven.plugins"
+            artifact = plugin.findtext(tag("artifactId")) or ""
+            if (group.strip(), artifact.strip()) == (group_id, artifact_id):
+                return plugin
+        return None
+
+    def add_plugin(group_id: str, artifact_id: str) -> ET.Element:
+        plugin = ET.SubElement(plugins, tag("plugin"))
+        ET.SubElement(plugin, tag("groupId")).text = group_id
+        ET.SubElement(plugin, tag("artifactId")).text = artifact_id
+        return plugin
+
+    compiler = find_plugin(
+        plugins, "org.apache.maven.plugins", "maven-compiler-plugin"
+    )
     if compiler is None:
-        compiler = ET.SubElement(plugins, tag("plugin"))
-        ET.SubElement(compiler, tag("groupId")).text = "org.apache.maven.plugins"
-        ET.SubElement(compiler, tag("artifactId")).text = "maven-compiler-plugin"
+        compiler = add_plugin("org.apache.maven.plugins", "maven-compiler-plugin")
 
     configuration = compiler.find(tag("configuration"))
     if configuration is None:
@@ -235,6 +251,42 @@ def validation_pom(project: Path, candidate_class: str) -> Path:
     ET.SubElement(includes, tag("testInclude")).text = (
         candidate_class.replace(".", "/") + ".java"
     )
+
+    # 覆蓋率需要 JaCoCo agent；專案沒有啟用時，只在暫存 pom 補上。
+    jacoco = find_plugin(plugins, "org.jacoco", "jacoco-maven-plugin")
+    if jacoco is None:
+        jacoco = add_plugin("org.jacoco", "jacoco-maven-plugin")
+        managed = find_plugin(
+            build.find(f"{tag('pluginManagement')}/{tag('plugins')}"),
+            "org.jacoco",
+            "jacoco-maven-plugin",
+        )
+        if managed is None or managed.find(tag("version")) is None:
+            ET.SubElement(jacoco, tag("version")).text = DEFAULT_JACOCO_VERSION
+    if not any(
+        (goal.text or "").strip() == "prepare-agent" for goal in jacoco.iter(tag("goal"))
+    ):
+        executions = jacoco.find(tag("executions"))
+        if executions is None:
+            executions = ET.SubElement(jacoco, tag("executions"))
+        execution = ET.SubElement(executions, tag("execution"))
+        ET.SubElement(execution, tag("id")).text = "opencode-prepare-agent"
+        goals = ET.SubElement(execution, tag("goals"))
+        ET.SubElement(goals, tag("goal")).text = "prepare-agent"
+
+    # 隔離後只編譯候選測試；既有 Groovy 測試依賴的 Java 輔助類別不在其中，不能一起編譯。
+    groovy = find_plugin(plugins, "org.codehaus.gmavenplus", "gmavenplus-plugin")
+    executions = groovy.find(tag("executions")) if groovy is not None else None
+    if executions is not None:
+        for execution in executions.findall(tag("execution")):
+            goals = execution.find(tag("goals"))
+            if goals is None:
+                continue
+            for goal in goals.findall(tag("goal")):
+                if (goal.text or "").strip() in GROOVY_TEST_GOALS:
+                    goals.remove(goal)
+            if len(goals) == 0:
+                executions.remove(execution)
 
     descriptor, raw_path = tempfile.mkstemp(
         prefix=".opencode-validation-", suffix=".xml", dir=project
@@ -262,11 +314,11 @@ def run_maven(project: Path, candidate_class: str) -> dict[str, Any]:
             [
                 str(project / "mvnw"),
                 "-B",
-                "-ntp",
                 "-f",
                 str(pom),
                 f"-Dtest={candidate_class}",
                 "test",
+                JACOCO_REPORT_GOAL,
             ],
             cwd=project,
             timeout=MAVEN_TIMEOUT_SECONDS,
@@ -277,8 +329,8 @@ def run_maven(project: Path, candidate_class: str) -> dict[str, Any]:
     output_lines = result.stdout.splitlines() + result.stderr.splitlines()
     return {
         "command": (
-            "./mvnw -B -ntp -f <isolated-test-pom> "
-            f"-Dtest={candidate_class} test"
+            "./mvnw -B -f <isolated-test-pom> "
+            f"-Dtest={candidate_class} test {JACOCO_REPORT_GOAL}"
         ),
         "exit_code": result.returncode,
         "timed_out": result.returncode == 124,
