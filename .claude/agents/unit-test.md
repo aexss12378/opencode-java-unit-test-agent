@@ -126,7 +126,7 @@ tools: Read, Glob, Grep, Edit, Write, mcp__unit-test__read_unit_test_brief, mcp_
    - `candidate-not-executed`：修正測試發現或跳過問題。
    - `test-case-not-executed`：`missing_test_cases` 的編號沒有標在任何實際執行的測試方法旁。為每個編號補上真正的測試，並把編號寫在該方法的 `@DisplayName` 或緊鄰方法的註解中。
    - `rules-not-covered`：還沒執行測試，也不計次。為 `missing_rules` 的每條規則補案例並標上 `rule_ids`；`unknown_rule_ids` 是任務單沒有的編號，改成正確編號。
-   - `combinations-not-covered`：工具記錄了測試實際傳給受測方法的參數。`missing_combinations` 的 `missing` 列出還沒測的組合，`A × B、C` 代表 `A × B` 和 `A × C`。用參數化測試補齊，預期結果依規格決定。
+   - `combinations-not-covered`：工具記錄了測試實際傳給受測方法的參數。`missing_combinations` 的 `missing` 列出還沒測的組合，`A × B、C` 代表 `A × B` 和 `A × C`。用參數化測試補齊，預期結果依規格決定。編號 `S-` 開頭的是物件狀態：`info.kind = RARE` 代表該方法從沒收到過 `info.kind` 是 `RARE` 的物件，`this` 是受測物件自己。優先在既有的重要案例換成這種物件再測一次並斷言確切結果，不得只呼叫而不斷言。
    - `brief-changed`、`cancelled`：停止並原樣回報。
    - `validation-failed`：`message` 指出測試檔或案例編號的問題時修正後重驗；其他情況停止並原樣回報。
    - `test-cases-removed`：先前驗證過的案例不得刪除。補回 `removed_test_cases`；案例寫錯時，修正同一編號的內容。

@@ -690,13 +690,20 @@ def target_source(target: Target) -> str:
 def recorded_combinations(
     target: Target, report_name: str, source_encoding: str = "UTF-8"
 ) -> list[dict[str, Any]]:
-    """重跑候選測試，取得受測方法實際收到的 enum 與 boolean 參數。"""
+    """重跑候選測試，取得受測方法實際收到的 enum 與 boolean 參數，以及物件的狀態。"""
     java_home, classpath, runner = maven_test_environment(target.project, report_name)
     with tempfile.TemporaryDirectory(prefix="opencode-combinations-") as work:
         result = run_java_tool(
             java_home,
             "CombinationChecker",
-            [target_source(target), target.candidate_class, classpath, work, str(runner)],
+            [
+                target_source(target),
+                target.candidate_class,
+                classpath,
+                work,
+                str(runner),
+                str(JAVA_TOOLS / "Recorder.java"),
+            ],
             cwd=target.worktree,
             timeout=MAVEN_TIMEOUT_SECONDS,
             source_encoding=source_encoding,
@@ -924,7 +931,7 @@ def validate(target: Target, data: dict[str, Any]) -> ValidationResult:
     elif untested:
         return failure(
             "combinations-not-covered",
-            "可列舉的組合沒有測完。工具記錄了測試實際傳給受測方法的參數，請補測 missing_combinations。",
+            "可列舉的組合或物件狀態沒有測完。工具記錄了測試實際傳給受測方法的值，請補測 missing_combinations。",
             target,
             validation=validation,
             missing_combinations=untested,
