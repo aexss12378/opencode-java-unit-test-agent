@@ -90,6 +90,12 @@ cat "$(git rev-parse --git-common-dir)/opencode-unit-test-ranking.md"
 
 **這不是沙箱。** 測試程式仍以你的帳號執行，讀得到你有權限的檔案（包括 `~/.m2/settings.xml` 與 `gh` 等工具的登入檔），也能連上網路。proxy 網址或 `MAVEN_OPTS` 裡如果寫了密碼，同樣讀得到。需要隔離時，請在沒有憑證的容器或虛擬機器內執行。
 
+子代理用 `read_unit_test_context` 讀正式原始碼，不能直接開檔。這個工具以 tree-sitter 解析 Java：受測類別和它的父類別給全文；相依類別保留建構子、欄位、列舉值、註記，以及受測類別會執行到的方法，其他公開方法只留簽名。被省略的內容可用同一個工具補讀。要比較精簡的效果時，開啟 OpenCode 或 Claude Code 前設定環境變數 `UNIT_TEST_CONTEXT=full`，同一批類別就會全部給全文（預設是 `compact`）。每次讀取的模式、大小與補讀內容（`omitted`）都有紀錄：
+
+```bash
+cat "$(git -C unit-test-worktrees/<名稱> rev-parse --absolute-git-dir)/opencode-unit-test-context.jsonl"
+```
+
 有些改法不影響實際行為，任何測試都抓不到。遇到這種情況子代理會停止並回報，不會建立 Draft PR，由工程師決定如何處理。
 
 發布工具會核對驗證紀錄：最新一次驗證必須通過，而且測試檔之後沒有改過，否則不會提交、推送或建立 PR。每個案例編號也必須標在實際執行過的測試方法旁。

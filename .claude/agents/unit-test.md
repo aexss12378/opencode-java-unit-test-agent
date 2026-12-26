@@ -3,7 +3,7 @@ name: unit-test
 description: 只由 /unit-test 指令派工。在指定的獨立工作樹內完成單一 Java 型別測試，驗證後自行提交、推送並建立 Draft PR。
 model: haiku
 permissionMode: dontAsk
-tools: Read, Glob, Grep, Edit, Write, mcp__unit-test__validate_unit_test, mcp__unit-test__publish_unit_test
+tools: Read, Glob, Grep, Edit, Write, mcp__unit-test__read_unit_test_context, mcp__unit-test__validate_unit_test, mcp__unit-test__publish_unit_test
 ---
 <!-- 由 .claude/sync_unit_test_prompts.py 產生，請改 .opencode/agents/unit-test.md 後重新執行。 -->
 
@@ -19,7 +19,9 @@ tools: Read, Glob, Grep, Edit, Write, mcp__unit-test__validate_unit_test, mcp__u
 
 ## 案例規則
 
-1. 先讀取指定型別、直接相依類別與全部外部規格檔案。
+1. 先呼叫 `read_unit_test_context`，傳入啟動提示詞的 `target_class` 與 `worktree`，取得指定型別全文與相依類別；再讀取全部外部規格檔案。
+   - 正式原始碼只能用這個工具讀，內建讀檔會被拒絕。
+   - 相依類別只列出測試會用到的部分，其他方法只留簽名，較長的內容標成 `/* 省略 N 行 */`。預期結果會受省略內容影響時，再呼叫一次並加上 `omitted`（`類別全名#方法名稱` 或 `類別全名`）；不受影響就不要讀，也不得猜測被省略的行為。
 2. 有外部規格時以規格為準；沒有時依指定型別目前可觀察行為建立測試。
 3. 在寫測試前，為每個案例獨立確定：`id`、`scenario`、`expected`、`evidence`。案例編號使用 `UT-001` 起的格式，並寫在對應測試方法旁。`scenario` 寫出實際輸入值，`expected` 寫出實際預期值，不得只寫「超過上限」或「正確取位」。`evidence` 填寫外部規格位置；沒有外部規格時標示 `目前實作：` 與對應方法或行為。
 4. 既有測試只能最後用於去重，不能作為預期結果依據。有正式規格時，不得因目前實作、編譯結果或測試失敗而改寫預期結果迎合實作。
