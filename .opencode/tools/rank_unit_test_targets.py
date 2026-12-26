@@ -5,7 +5,9 @@
 #   "tree-sitter-java==0.23.5",
 # ]
 # ///
-"""不呼叫模型，依程式內容排出最值得先寫單元測試的正式 Java 型別。
+"""不呼叫模型，盤點正式 Java 型別並列出還沒決定要不要測的候選。
+
+分數只是給協調代理的參考，要測哪些、先後順序由協調代理決定。
 
 分數來自程式裡的判斷、拒絕、計算與狀態改變。註解、匯入與套件名稱只用來辨識
 框架轉接層並降低權重，不會因為名稱叫 Service 就加分。被越多型別使用的規則，
@@ -27,13 +29,30 @@ from typing import Any
 
 import tree_sitter_java
 from tree_sitter import Language, Node, Parser
+from unit_test_plan import (
+    BLOCKED,
+    EXCLUDED,
+    ON_BRANCH,
+    PENDING,
+    SKIPPED,
+    TESTED,
+    UNDECIDED,
+    State,
+    classify,
+    pending,
+    preview,
+    read_plan,
+    unpublished_runs,
+    write_inventory,
+    write_plan,
+    write_report,
+)
+from unit_test_worktree import WorktreeError, content_hash
 
 SOURCE_ROOT = PurePosixPath("src/main/java")
-REPORT_NAME = "opencode-unit-test-ranking"
 BRANCH_PREFIX = "opencode/unit-test"
-DEFAULT_LIMIT = 5
-MAX_TARGETS = 50
-NEXT_PREVIEW = 10
+# 一次列出的上限；其餘在這批決定後再盤點，避免清單太長而看漏。
+MAX_SHOWN = 100
 
 # 每種程式內容的分數；空值檢查最容易寫，也最不像商業規則，所以最低。
 WEIGHTS = {
@@ -138,9 +157,8 @@ EXCLUDED_NO_TYPE = "檔案內沒有同名型別或無法解析"
 EXCLUDED_SHARED_FILE = "寫在其他型別的檔案裡，驗證工具不支援，請先拆成獨立檔案"
 
 
-SKIPPED_LIMIT = "超過本次名額"
-SKIPPED_TESTED = "已有同名測試"
-SKIPPED_BRANCH = "測試已在未合併的分支"
+UNSUPPORTED = {EXCLUDED_NO_TYPE, EXCLUDED_SHARED_FILE}
+DOUBTFUL = {EXCLUDED_NO_LOGIC, EXCLUDED_WEB, EXCLUDED_DATABASE}
 
 
 class RequestError(RuntimeError):
@@ -352,18 +370,18 @@ def analyze(
     if simple_name not in declarations:
         return [JavaType(name, source, excluded=EXCLUDED_NO_TYPE)]
     main_type = JavaType(name, source)
-    classify(main_type, declarations.pop(simple_name), root, content)
+    classify_type(main_type, declarations.pop(simple_name), root, content)
     types = [main_type]
     for other, declaration in declarations.items():
         java_type = JavaType(f"{package}.{other}" if package else other, source)
-        classify(java_type, declaration, root, content)
+        classify_type(java_type, declaration, root, content)
         if not java_type.excluded:
             java_type.excluded = EXCLUDED_SHARED_FILE
             types.append(java_type)
     return types
 
 
-def classify(
+def classify_type(
     java_type: JavaType, declaration: Node, root: Node, content: bytes
 ) -> None:
     name = java_type.name
@@ -540,121 +558,108 @@ def match_scope(
 
 
 def rank(repo: Path, request: dict[str, Any]) -> dict[str, Any]:
-    limit = request.get("limit") or DEFAULT_LIMIT
-    if not 1 <= limit <= MAX_TARGETS:
-        raise RequestError(f"limit 必須介於 1 到 {MAX_TARGETS}")
     types = scan(repo)
     mark_test_branches(repo, types)
     types.sort(key=lambda t: (-t.score, t.name))
 
     scope = request.get("scope") or []
     named, pool = match_scope(types, scope) if scope else ([], types)
-    unsupported = [
-        t.name for t in named if t.excluded in (EXCLUDED_NO_TYPE, EXCLUDED_SHARED_FILE)
-    ]
+    unsupported = [t.name for t in named if t.excluded in UNSUPPORTED]
     if unsupported:
         raise RequestError(f"驗證工具只支援有同名檔案的型別：{'、'.join(unsupported)}")
-    if len(named) > MAX_TARGETS:
-        raise RequestError(f"一次最多指定 {MAX_TARGETS} 個類別")
     changed_since = request.get("changed_since")
     if changed_since:
         changed = changed_sources(repo, changed_since)
         pool = [t for t in pool if t.source.as_posix() in changed]
 
-    candidates = [t for t in pool if not t.excluded]
-    # 程式有改動時，舊測試可能已經不夠，所以不因為有測試就略過。
-    ready = [
-        t for t in candidates if changed_since or not (t.has_test or t.test_branch)
-    ]
-    chosen = named + ready[: min(limit, MAX_TARGETS - len(named))]
-    rest = [t for t in ready if t not in chosen]
-    tested = [t for t in candidates if t not in ready]
-    excluded = [t for t in pool if t.excluded]
-
-    result = {
-        "status": "ranked",
-        "scanned": len(types),
-        "in_scope": len(named) + len(pool),
-        "selected": [describe(t) for t in chosen],
-        "skipped": {
-            "lower_priority": {
-                "count": len(rest),
-                "next": [t.simple_name for t in rest[:NEXT_PREVIEW]],
-            },
-            "already_tested": {
-                "count": len(tested),
-                "classes": [t.simple_name for t in tested[:NEXT_PREVIEW]],
-            },
-            "excluded": dict(Counter(t.excluded for t in excluded).most_common()),
+    plan = read_plan(repo)
+    requested = {t.name for t in named}
+    in_scope = requested | {t.name for t in pool}
+    inventory: dict[str, Any] = {
+        "head": git(repo, "rev-parse", "HEAD"),
+        "types": {
+            t.name: {
+                "source_sha256": content_hash(repo / t.source),
+                "signals": t.reason,
+                "excluded": t.excluded,
+                "unsupported": t.excluded in UNSUPPORTED,
+                "has_test": t.has_test,
+                "test_branch": t.test_branch,
+                "in_scope": t.name in in_scope,
+                "requested": t.name in requested,
+                # 程式有改動時，舊測試可能已經不夠，所以有測試也要重新決定。
+                "redo": bool(changed_since),
+            }
+            for t in types
         },
     }
-    # 工作樹共用同一個 Git 目錄；寫在這裡不會弄髒工作目錄，準備工具才能執行。
-    report = (repo / git(repo, "rev-parse", "--git-common-dir")).resolve() / REPORT_NAME
-    markdown = report.with_suffix(".md")
-    markdown.write_text(render_report(chosen, rest, tested, excluded), encoding="utf-8")
-    skipped = (
-        [(t, SKIPPED_LIMIT) for t in rest]
-        + [(t, SKIPPED_TESTED if t.has_test else SKIPPED_BRANCH) for t in tested]
-        + [(t, t.excluded) for t in excluded]
-    )
-    # 給準備與發布工具讀取，讓 PR 說明能列出略過的型別，不必經過模型。
-    report.with_suffix(".json").write_text(
-        json.dumps(
-            {
-                "head": git(repo, "rev-parse", "HEAD"),
-                "skipped": [
-                    {"target_class": t.name, "reason": reason} for t, reason in skipped
-                ],
-            },
-            ensure_ascii=False,
-            indent=2,
-        ),
-        encoding="utf-8",
-    )
-    result["report"] = str(markdown)
-    return result
+    # 工程師再次直接指定時要重新決定；正在排隊的維持原計畫。
+    before = classify(repo, inventory, plan)
+    for name in requested & plan.keys():
+        if before[name].status != PENDING:
+            del plan[name]
+    write_plan(repo, plan)
+    states = classify(repo, inventory, plan)
 
+    undecided = [t for t in types if (states.get(t.name) or ("",))[0] == UNDECIDED]
+    shown = undecided[:MAX_SHOWN]
+    inventory["shown"] = [t.name for t in shown]
+    write_inventory(repo, inventory)
 
-def describe(java_type: JavaType) -> dict[str, Any]:
-    description: dict[str, Any] = {
-        "target_class": java_type.name,
-        "score": java_type.score,
-        "reason": java_type.reason or java_type.excluded,
-        "spec_hints": sorted(java_type.specs),
+    groups: dict[str, list[str]] = {}
+    for t in shown:
+        groups.setdefault(t.name.rpartition(".")[0], []).append(describe(t))
+    covered = [n for n, state in states.items() if state.status in (TESTED, ON_BRANCH)]
+    return {
+        "status": "ranked",
+        "scanned": len(types),
+        "in_scope": len(in_scope),
+        "to_decide": groups,
+        "to_decide_later": len(undecided) - len(shown),
+        "planned": preview(pending(states, plan)),
+        "blocked": {
+            name: state.detail
+            for name, state in states.items()
+            if state.status == BLOCKED
+        },
+        "unpublished_runs": unpublished_runs(repo),
+        "already_tested": preview(covered),
+        "skipped_before": sum(state.status == SKIPPED for state in states.values()),
+        "excluded": excluded_groups(types, states),
+        # 工作樹共用同一個 Git 目錄；寫在那裡不會弄髒工作目錄，準備工具才能執行。
+        "report": write_report(repo, inventory, plan, states),
     }
-    if java_type.has_test:
-        description["existing_test"] = java_type.test_file.as_posix()
-    if java_type.test_branch:
-        description["unmerged_test_branch"] = java_type.test_branch
-    return description
 
 
-def render_report(
-    chosen: list[JavaType],
-    rest: list[JavaType],
-    tested: list[JavaType],
-    excluded: list[JavaType],
-) -> str:
-    lines = ["# 單元測試優先順序", ""]
-    for title, group in (
-        ("本次處理", chosen),
-        ("排序較後，這次沒做", rest),
-        ("已有測試或測試分支", tested),
-    ):
-        lines += [f"## {title}（{len(group)}）", ""]
-        lines += [
-            f"- {t.score:g} 分 `{t.name}`：{t.reason or t.excluded}"
-            + (f"；已有 {t.test_file.name}" if t.has_test else "")
-            + (f"；未合併分支 {t.test_branch}" if t.test_branch else "")
-            for t in group
-        ]
-        lines.append("")
-    lines += [f"## 排除（{len(excluded)}）", ""]
-    lines += [
-        f"- `{t.name}`：{t.excluded}"
-        for t in sorted(excluded, key=lambda t: (t.excluded, t.name))
+def describe(java_type: JavaType) -> str:
+    """一個型別一行，讓協調代理不必打開原始碼就能先判斷。"""
+    parts = [
+        java_type.simple_name,
+        f"{java_type.score:g} 分",
+        java_type.reason or java_type.excluded or "",
     ]
-    return "\n".join(lines) + "\n"
+    if java_type.specs:
+        parts.append("規格提到：" + "、".join(sorted(java_type.specs)))
+    if java_type.has_test:
+        parts.append("已有測試")
+    if java_type.test_branch:
+        parts.append(f"測試在未合併分支 {java_type.test_branch}")
+    return "｜".join(parts)
+
+
+def excluded_groups(
+    types: list[JavaType], states: dict[str, State]
+) -> dict[str, dict[str, Any]]:
+    """程式排除的數量與理由；可能誤判的理由附上名稱，協調代理可以改列為要測。"""
+    groups: dict[str, list[str]] = {}
+    for t in types:
+        if t.name in states and states[t.name].status == EXCLUDED:
+            groups.setdefault(t.excluded or "", []).append(t.simple_name)
+    return {
+        reason: {"count": len(names)}
+        | ({"classes": names[:MAX_SHOWN]} if reason in DOUBTFUL else {})
+        for reason, names in sorted(groups.items(), key=lambda item: -len(item[1]))
+    }
 
 
 def main() -> int:
@@ -664,7 +669,7 @@ def main() -> int:
     try:
         result = rank(Path(args.repo).resolve(), json.load(sys.stdin))
         successful = True
-    except (RequestError, OSError) as exc:
+    except (RequestError, WorktreeError, OSError) as exc:
         result = {"status": "ranking-failed", "message": str(exc)}
         successful = False
     except Exception as exc:  # noqa: BLE001 - CLI 邊界需回傳結構化錯誤

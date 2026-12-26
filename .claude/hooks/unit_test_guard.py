@@ -18,10 +18,12 @@ ORCHESTRATOR = "unit-test-orchestrator"
 MCP_PREFIX = "mcp__unit-test__"
 ORCHESTRATOR_TOOLS = {
     f"{MCP_PREFIX}rank_unit_test_targets",
+    f"{MCP_PREFIX}plan_unit_tests",
     f"{MCP_PREFIX}prepare_unit_test_workspaces",
 }
 # 只有指定的代理能呼叫，其他代理與主對話一律拒絕。
 RESTRICTED_TOOLS = {
+    f"{MCP_PREFIX}read_unit_test_brief": WORKER,
     f"{MCP_PREFIX}read_unit_test_context": WORKER,
     f"{MCP_PREFIX}validate_unit_test": WORKER,
     f"{MCP_PREFIX}submit_unit_test": WORKER,

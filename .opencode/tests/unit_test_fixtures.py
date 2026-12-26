@@ -1,0 +1,67 @@
+"""測試共用：不經過盤點與模型，直接把型別排進計畫並產生任務單。"""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+
+from plan_unit_tests import plan_tests
+from unit_test_plan import write_inventory
+from unit_test_worktree import content_hash
+
+
+def inventory_item(repo: Path, name: str, **changes: Any) -> dict[str, Any]:
+    source = repo.joinpath("src/main/java", *name.split(".")).with_suffix(".java")
+    return {
+        "source_sha256": content_hash(source),
+        "signals": "判斷 1",
+        "excluded": None,
+        "unsupported": False,
+        "has_test": False,
+        "test_branch": None,
+        "in_scope": True,
+        "requested": False,
+        "redo": False,
+        **changes,
+    }
+
+
+def save_inventory(repo: Path, types: dict[str, dict[str, Any]]) -> None:
+    head = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    shown = [name for name, item in types.items() if not item["excluded"]]
+    write_inventory(repo, {"head": head, "types": types, "shown": shown})
+
+
+def plan_classes(repo: Path, *names: str) -> None:
+    save_inventory(repo, {name: inventory_item(repo, name) for name in names})
+    plan_tests(repo, {"targets": list(names), "skipped": []})
+
+
+def source_path(name: str) -> str:
+    return f"src/main/java/{name.replace('.', '/')}.java"
+
+
+def brief(name: str, *, count: int = 1, **changes: Any) -> dict[str, Any]:
+    """每條規則都指到受測類別的 run 方法。"""
+    return {
+        "specs": [],
+        "rules": [
+            {"rule": f"規則 {number}", "source": f"{source_path(name)}#run"}
+            for number in range(1, count + 1)
+        ],
+        "unclear": [],
+        **changes,
+    }
+
+
+def workspace_targets(*names: str) -> dict[str, Any]:
+    return {"targets": [{"target_class": name, "brief": brief(name)} for name in names]}

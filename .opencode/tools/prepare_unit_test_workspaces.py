@@ -11,16 +11,28 @@ import shutil
 import subprocess
 import sys
 import uuid
-from collections import Counter
 from pathlib import Path
 from typing import Any
 
 from java_environment import JavaEnvironmentError, resolve_java
-from unit_test_worktree import WorktreeError, git_directory, run_file, write_record
+from submit_unit_test import is_specification, location_problem
+from unit_test_brief import build_brief, write_brief
+from unit_test_plan import (
+    PlanError,
+    classify,
+    pending,
+    preview,
+    read_inventory,
+    read_plan,
+    skipped_reasons,
+    write_plan,
+    write_report,
+)
+from unit_test_worktree import WorktreeError, read_record, run_file, write_record
 
 GIT_TIMEOUT_SECONDS = 120
 WORKTREE_DIRECTORY = "unit-test-worktrees"
-RANKING_NAME = "opencode-unit-test-ranking.json"
+MAXIMUM_PROBLEMS = 10
 
 _ACTIVE_PROCESS: subprocess.Popen[str] | None = None
 _CANCEL_REQUESTED = False
@@ -120,13 +132,6 @@ def repo_root(value: str) -> Path:
     return repo
 
 
-def read_targets() -> list[str]:
-    targets = [target["target_class"] for target in json.load(sys.stdin)["targets"]]
-    if len(targets) != len(set(targets)):
-        raise RequestError("target_class 不得重複")
-    return targets
-
-
 def worktree_path(repo: Path, target_class: str) -> tuple[Path, str]:
     simple_name = target_class.rsplit(".", 1)[-1]
     slug = re.sub(r"[^a-z0-9]+", "-", simple_name.lower()).strip("-") or "test"
@@ -166,18 +171,6 @@ def ignore_worktrees(repo: Path) -> None:
         stream.write(f"{separator}/{WORKTREE_DIRECTORY}/\n")
     if not worktrees_ignored(repo):
         raise RequestError(f"專案的 Git 設定不允許排除 {WORKTREE_DIRECTORY}/")
-
-
-def skipped_reasons(repo: Path, head: str) -> dict[str, int]:
-    """讀取排序工具留下的略過清單；不是針對目前提交產生的清單不採用。"""
-    path = git_directory(repo, "--git-common-dir") / RANKING_NAME
-    try:
-        ranking = json.loads(path.read_text(encoding="utf-8"))
-    except (FileNotFoundError, json.JSONDecodeError):
-        return {}
-    if ranking.get("head") != head:
-        return {}
-    return dict(Counter(item["reason"] for item in ranking["skipped"]))
 
 
 def prepare(repo: Path, targets: list[str]) -> dict[str, Any]:
@@ -235,11 +228,69 @@ def prepare(repo: Path, targets: list[str]) -> dict[str, Any]:
         {
             "base_commit": head,
             "worktrees": worktrees,
-            "skipped": skipped_reasons(repo, head),
+            "skipped": {},
             "pull_requests": [],
+            "finished": False,
         },
     )
     return {"run_id": run_id, "java": java.summary(), "worktrees": worktrees}
+
+
+def build_briefs(repo: Path, targets: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """先檢查全部任務單，有問題就一次列出，還沒建立任何工作樹。"""
+    include_rules = os.environ.get("UNIT_TEST_BRIEF", "").strip().lower() != "off"
+    briefs = {}
+    problems: list[str] = []
+    for target in targets:
+        name = target["target_class"]
+        briefs[name], found = build_brief(
+            repo,
+            name,
+            target["brief"],
+            is_specification,
+            location_problem,
+            include_rules=include_rules,
+        )
+        problems += found
+    if problems:
+        rest = len(problems) - MAXIMUM_PROBLEMS
+        suffix = f"；另有 {rest} 個問題" if rest > 0 else ""
+        raise RequestError("任務單有誤：" + "；".join(problems[:MAXIMUM_PROBLEMS]) + suffix)
+    return briefs
+
+
+def prepare_batch(repo: Path, targets: list[dict[str, Any]]) -> dict[str, Any]:
+    """只準備計畫中還沒做的型別，附上任務單，並記錄進度讓中斷後能繼續。"""
+    names = [target["target_class"] for target in targets]
+    if len(names) != len(set(names)):
+        raise RequestError("target_class 不得重複")
+    inventory = read_inventory(repo, git(repo, "rev-parse", "HEAD"))
+    plan = read_plan(repo)
+    waiting = pending(classify(repo, inventory, plan), plan)
+    unplanned = [name for name in names if name not in waiting]
+    if unplanned:
+        raise RequestError(
+            f"不在計畫的待辦清單，請先用 plan_unit_tests 排入：{'、'.join(unplanned)}"
+        )
+    briefs = build_briefs(repo, targets)
+
+    result = prepare(repo, names)
+    for item in result["worktrees"]:
+        name = item["target_class"]
+        write_brief(repo / item["worktree"], briefs[name])
+        plan[name].update(
+            starts=plan[name]["starts"] + 1,
+            run_id=result["run_id"],
+            worktree=item["worktree"],
+        )
+    write_plan(repo, plan)
+    states = classify(repo, inventory, plan)
+    path = run_file(repo, result["run_id"])
+    write_record(path, {**read_record(path), "skipped": skipped_reasons(states, names)})
+    write_report(repo, inventory, plan, states)
+    # 這批剛派出，不算在剩下的數量；沒有回報的會在下次盤點時再出現。
+    result["remaining"] = preview([name for name in waiting if name not in names])
+    return result
 
 
 def main() -> int:
@@ -249,9 +300,9 @@ def main() -> int:
     parser.add_argument("--repo", default=".")
     args = parser.parse_args()
     try:
-        result = prepare(repo_root(args.repo), read_targets())
+        result = prepare_batch(repo_root(args.repo), json.load(sys.stdin)["targets"])
         successful = True
-    except (RequestError, JavaEnvironmentError, WorktreeError, OSError, UnicodeError) as exc:
+    except (RequestError, JavaEnvironmentError, PlanError, WorktreeError, OSError, UnicodeError) as exc:
         result = {
             "status": "cancelled" if _CANCEL_REQUESTED else "preparation-failed",
             "message": str(exc),

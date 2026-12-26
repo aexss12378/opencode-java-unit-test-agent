@@ -2,19 +2,22 @@ import path from "node:path"
 
 type BackendResult = { status?: string; [key: string]: unknown }
 
-/** 執行 .opencode/tools 的 Python 工具並回傳 JSON；取消時會通知 Python 自行收尾。 */
+/**
+ * 執行 .opencode/tools 的 Python 工具並回傳 JSON；取消時會通知 Python 自行收尾。
+ * 工具檔頭有宣告相依套件（例如 tree-sitter）時，inlineDependencies 要傳 true。
+ */
 export async function runBackend(
   script: string,
   projectRoot: string,
   input: unknown,
   abort: AbortSignal,
+  inlineDependencies = false,
 ): Promise<BackendResult> {
   const child = Bun.spawn(
     [
       "uv",
       "run",
-      "--no-project",
-      "python",
+      ...(inlineDependencies ? ["--script"] : ["--no-project", "python"]),
       path.join(import.meta.dir, "../tools", script),
       "--repo",
       projectRoot,
