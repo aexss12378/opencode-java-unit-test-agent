@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import os
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -9,10 +12,47 @@ from unittest.mock import patch
 TOOLS = Path(__file__).resolve().parents[1] / "tools"
 sys.path.insert(0, str(TOOLS))
 
-from validate_unit_test import Target, surefire_failures, validate
+from validate_unit_test import (
+    MUTATION_HINTS,
+    MUTATION_TOOLS,
+    RequestError,
+    Target,
+    run_mutation_tests,
+    surefire_failures,
+    test_runtime,
+    unexpected_changes,
+    validate,
+)
+
+CASES = {
+    "test_cases": [
+        {"id": "UT-001", "scenario": "s", "expected": "e", "evidence": "目前實作：x"}
+    ]
+}
+
+
+def foo_target(root: Path) -> Target:
+    return Target(
+        root,
+        "unit-test-worktrees/foo",
+        "example.Foo",
+        "example.FooTest",
+        "src/test/java/example/FooTest.java",
+    )
+
+
+def write(path: Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8")
 
 
 class ValidateUnitTestDiagnosticsTest(unittest.TestCase):
+    def setUp(self) -> None:
+        # 這組測試只看 Maven 失敗診斷，暫存目錄不是 Git 工作樹。
+        patcher = patch("validate_unit_test.unexpected_changes", return_value=[])
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def write_report(self, root: Path) -> None:
         report_directory = root / "target/surefire-reports"
         report_directory.mkdir(parents=True)
@@ -145,6 +185,251 @@ class ValidateUnitTestDiagnosticsTest(unittest.TestCase):
             self.assertNotIn("diagnostic_field", result)
             self.assertNotIn("surefire_failures", result)
             self.assertNotIn("maven_errors", result)
+
+
+class UnexpectedChangesTest(unittest.TestCase):
+    def test_only_the_candidate_test_file_may_change(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            target = foo_target(root)
+            source = root / "src/main/java/example/Foo.java"
+            write(source, "class Foo {}\n")
+            git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com"]
+            for arguments in (
+                ["init", "--quiet"],
+                ["add", "--all"],
+                ["-c", "commit.gpgSign=false", "commit", "--quiet", "-m", "base"],
+            ):
+                subprocess.run([*git, *arguments], cwd=root, check=True)
+
+            write(root / target.test_file, "// UT-001\n")
+            self.assertEqual(unexpected_changes(target), [])
+
+            write(source, "class Foo { int changed; }\n")
+            write(root / "src/test/java/example/額外Test.java", "")
+            with patch("validate_unit_test.run_maven") as maven:
+                result = validate(target, CASES)
+
+            self.assertEqual(result["status"], "unexpected-file-changes")
+            self.assertEqual(
+                sorted(result["unexpected_files"]),
+                ["src/main/java/example/Foo.java", "src/test/java/example/額外Test.java"],
+            )
+            maven.assert_not_called()
+
+
+class MutationStatusTest(unittest.TestCase):
+    def validate_with(self, mutation: object) -> dict[str, object]:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            target = foo_target(root)
+            write(root / target.test_file, "// UT-001\n")
+            behavior = (
+                {"side_effect": mutation}
+                if isinstance(mutation, Exception)
+                else {"return_value": mutation}
+            )
+            with (
+                patch("validate_unit_test.unexpected_changes", return_value=[]),
+                patch(
+                    "validate_unit_test.run_maven",
+                    return_value={"command": "mvn test", "exit_code": 0, "timed_out": False, "maven_errors": ""},
+                ),
+                patch(
+                    "validate_unit_test.test_summary",
+                    return_value={"tests": 1, "skipped": 0, "reports": ["TEST-example.FooTest.xml"]},
+                ),
+                patch("validate_unit_test.coverage_summary", return_value={"passed": True}),
+                patch("validate_unit_test.run_mutation_tests", **behavior),
+            ):
+                return validate(target, CASES)
+
+    def test_survivors_block_validation(self) -> None:
+        survivor = {"line": 3, "operator": "界線值", "original": "a > b", "mutated": "a >= b", "hint": "h"}
+        result = self.validate_with(
+            {"exit_code": 0, "total": 5, "detected": 4, "timed_out": 0, "survived": 1, "survivors": [survivor]}
+        )
+        self.assertEqual(result["status"], "mutation-survived")
+        self.assertEqual(result["mutation_survivors"], [survivor])
+        self.assertEqual(result["validation"]["mutation"]["survived"], 1)
+
+    def test_all_detected_passes(self) -> None:
+        result = self.validate_with(
+            {"exit_code": 0, "total": 5, "detected": 5, "timed_out": 0, "survived": 0, "survivors": []}
+        )
+        self.assertEqual(result["status"], "validation-passed")
+
+    def test_tool_problems_never_pass(self) -> None:
+        self.assertEqual(self.validate_with({"exit_code": 124})["status"], "mutation-timeout")
+        self.assertEqual(self.validate_with({"exit_code": 130})["status"], "cancelled")
+        self.assertEqual(
+            self.validate_with(RequestError("x"))["status"], "mutation-tool-failed"
+        )
+
+
+def junit_jars() -> list[Path]:
+    """從本機 Maven 儲存庫找出同一組 JUnit；尚未執行過 Maven 時回傳空清單。"""
+    repository = Path.home() / ".m2/repository"
+    platform = repository / "org/junit/platform"
+    for launcher in sorted(platform.glob("junit-platform-launcher/*/*.jar"), reverse=True):
+        version = launcher.parent.name
+        jupiter = "5" + version[1:]
+        jars = [
+            platform / f"junit-platform-engine/{version}/junit-platform-engine-{version}.jar",
+            platform / f"junit-platform-commons/{version}/junit-platform-commons-{version}.jar",
+            *(
+                repository / f"org/junit/jupiter/{name}/{jupiter}/{name}-{jupiter}.jar"
+                for name in ("junit-jupiter-api", "junit-jupiter-engine")
+            ),
+            *sorted(repository.glob("org/opentest4j/opentest4j/*/*.jar"))[-1:],
+            *sorted(repository.glob("org/apiguardian/apiguardian-api/*/*.jar"))[-1:],
+        ]
+        if len(jars) == 6 and all(jar.is_file() for jar in jars):
+            return jars
+    return []
+
+
+FOO = """package example;
+
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+
+public final class Foo {
+    public interface Port { void release(String id); void save(String id); }
+
+    private final Port port;
+
+    public Foo(Port port) { this.port = port; }
+
+    public BigDecimal fee(BigDecimal amount, boolean declined, String id) {
+        if (amount.signum() < 0) {
+            throw new IllegalArgumentException("negative");
+        }
+        if (declined) {
+            port.release(id);
+        }
+        port.save(id);
+        return amount.setScale(2, RoundingMode.HALF_UP);
+    }
+}
+"""
+
+FOO_TEST = """package example;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+
+class FooTest {
+    private final List<String> calls = new ArrayList<>();
+    private final Foo foo = new Foo(new Foo.Port() {
+        public void release(String id) { calls.add("release"); }
+        public void save(String id) { calls.add(SAVED); }
+    });
+
+    @Test
+    void rejectsNegative() {
+        assertThrows(IllegalArgumentException.class, () -> foo.fee(new BigDecimal("-0.01"), false, "A"));
+    }
+
+    @Test
+    void declined() {
+        foo.fee(BigDecimal.ONE, true, "A");
+        assertEquals("release", calls.get(0));
+    }
+
+    @Test
+    void accepted() {
+        assertEquals(new BigDecimal("FEE"), foo.fee(new BigDecimal("RAW"), false, "A"));
+        EXTRA
+    }
+}
+"""
+
+
+@unittest.skipUnless(shutil.which("javac") and junit_jars(), "需要 JDK 與本機 Maven 儲存庫的 JUnit 5")
+class MutationToolTest(unittest.TestCase):
+    def mutate(self, test_source: str) -> dict[str, object]:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            target = foo_target(root)
+            source = root / "src/main/java/example/Foo.java"
+            write(source, FOO)
+            write(root / target.test_file, test_source)
+            classes = root / "target/classes"
+            jars = [str(jar) for jar in junit_jars()]
+            subprocess.run(
+                ["javac", "-cp", os.pathsep.join(jars), "-d", str(classes), str(source), str(root / target.test_file)],
+                check=True,
+                capture_output=True,
+            )
+            java_home = Path(shutil.which("javac") or "").resolve().parents[1]
+            classpath = os.pathsep.join([str(classes), *jars])
+            write(
+                root / "target/surefire-reports/TEST-example.FooTest.xml",
+                f'<testsuite><properties><property name="java.home" value="{java_home}"/>'
+                f'<property name="surefire.test.class.path" value="{classpath}"/></properties></testsuite>',
+            )
+            result = run_mutation_tests(target, "TEST-example.FooTest.xml")
+            self.assertEqual(source.read_text(encoding="utf-8"), FOO)
+            return result
+
+    def test_weak_tests_are_reported_with_the_missing_behavior(self) -> None:
+        weak = (
+            FOO_TEST.replace("SAVED", '"save"').replace("FEE", "5.00").replace("RAW", "5.00025").replace("EXTRA", "")
+        )
+        result = self.mutate(weak)
+        found = {(item["operator"], item["line"]) for item in result["survivors"]}
+        self.assertEqual(
+            found,
+            {
+                ("界線值", 14),
+                ("忽略條件", 17),
+                ("無條件執行", 18),
+                ("傳入參數", 18),
+                ("移除呼叫", 20),
+                ("傳入參數", 20),
+                ("取位方式", 21),
+            },
+        )
+        self.assertEqual(result["detected"] + result["survived"], result["total"])
+
+    def test_strong_tests_detect_every_change(self) -> None:
+        strong = (
+            FOO_TEST.replace('calls.add("release")', 'calls.add("release " + id)')
+            .replace('assertEquals("release", calls.get(0))', 'assertEquals(List.of("release A", "save A"), calls)')
+            .replace("SAVED", '"save " + id')
+            .replace("FEE", "1.01")
+            .replace("RAW", "1.005")
+            .replace(
+                "EXTRA",
+                'assertEquals(List.of("save A"), calls);'
+                ' assertEquals(new BigDecimal("0.00"), foo.fee(BigDecimal.ZERO, false, "A"));',
+            )
+        )
+        result = self.mutate(strong)
+        self.assertEqual(result["survivors"], [])
+        self.assertGreater(result["total"], 0)
+
+    def test_every_operator_has_a_hint(self) -> None:
+        source = (MUTATION_TOOLS / "MutationTester.java").read_text(encoding="utf-8")
+        for operator in MUTATION_HINTS:
+            self.assertIn(f'"{operator}"', source)
+
+    def test_non_junit_platform_project_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            write(
+                root / "target/surefire-reports/r.xml",
+                '<testsuite><properties><property name="java.home" value="/jdk"/>'
+                '<property name="surefire.test.class.path" value="/m2/junit-4.13.2.jar"/></properties></testsuite>',
+            )
+            with self.assertRaisesRegex(RequestError, "JUnit 5"):
+                test_runtime(root, "r.xml")
 
 
 if __name__ == "__main__":
