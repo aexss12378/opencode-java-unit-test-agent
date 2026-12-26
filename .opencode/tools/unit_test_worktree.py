@@ -15,6 +15,7 @@ from typing import Any
 
 WORKTREE_DIRECTORY = "unit-test-worktrees"
 VALIDATION_LOG_NAME = "opencode-unit-test-validations.jsonl"
+BRIEF_NAME = "opencode-unit-test-brief.json"
 SUBMISSION_NAME = "opencode-unit-test-submission.json"
 RUN_DIRECTORY = "opencode-unit-test-runs"
 GIT_TIMEOUT_SECONDS = 120
@@ -88,6 +89,11 @@ def read_record(path: Path) -> dict[str, Any] | None:
 def write_record(path: Path, record: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+
+
+def brief_file(worktree: Path) -> Path:
+    """協調代理寫的任務單；放在 Git 目錄，子代理改不到。"""
+    return git_directory(worktree) / BRIEF_NAME
 
 
 def submission_file(worktree: Path) -> Path:

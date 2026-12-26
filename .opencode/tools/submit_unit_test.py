@@ -15,9 +15,11 @@ from unit_test_worktree import (
     content_hash,
     read_record,
     read_validations,
+    brief_file,
     submission_file,
     write_record,
 )
+from unit_test_rules import brief_rules
 from validate_unit_test import (
     RequestError,
     Target,
@@ -121,12 +123,32 @@ def is_specification(location: str) -> bool:
     return location.startswith(("README", "docs/", "src/main/resources/"))
 
 
-def report_problems(target: Target, data: dict[str, Any]) -> list[str]:
+def brief_entries(
+    worktree: Path, rule_tests: dict[str, list[str]]
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """任務單的規則已由驗證工具對應到測試，直接填入說明，不需要子代理重抄。"""
+    rules: list[dict[str, Any]] = []
+    assumptions: list[dict[str, Any]] = []
+    for rule_id, rule in brief_rules(read_record(brief_file(worktree))).items():
+        tests = rule_tests.get(rule_id)
+        if not tests:
+            continue
+        if rule["basis"] == "spec":
+            rules.append({"rule": rule["rule"], "spec": rule["source"], "tests": tests})
+        else:
+            assumptions.append({"behavior": rule["rule"], "code": rule["source"], "tests": tests})
+    return rules, assumptions
+
+
+def report_problems(
+    target: Target, data: dict[str, Any], rule_tests: dict[str, list[str]]
+) -> list[str]:
     """檢查子代理提供的說明能否對應到真實的檔案、行號與已執行的測試。"""
     locations = [place for item in data["decisions"] for place in item["locations"]]
     if data["outcome"] == "blocked":
         problems = [] if data.get("blocked_reason") else ["blocked 必須填寫 blocked_reason"]
         listed: set[str] = set()
+        linked: set[str] = set()
         executed: set[str] = set()
     else:
         entries = data["rules"] + data["assumptions"]
@@ -137,6 +159,7 @@ def report_problems(target: Target, data: dict[str, Any]) -> list[str]:
             for item in data["rules"]
             if not is_specification(item["spec"])
         ]
+        linked = {name for names in rule_tests.values() for name in names}
         listed = {name for item in entries for name in item["tests"]}
         reports = summarize_tests(target.worktree, target.candidate_class)["reports"]
         executed = executed_methods(target.worktree, reports)
@@ -145,7 +168,8 @@ def report_problems(target: Target, data: dict[str, Any]) -> list[str]:
     )
     problems += [f"沒有執行過這個測試方法：{name}" for name in sorted(listed - executed)]
     problems += [
-        f"測試方法沒有列在 rules 或 assumptions：{name}" for name in sorted(executed - listed)
+        f"測試方法沒有對應任務單規則，也沒有列在 rules 或 assumptions：{name}"
+        for name in sorted(executed - listed - linked)
     ]
     return problems
 
@@ -177,11 +201,13 @@ def submit(target: Target, data: dict[str, Any]) -> dict[str, Any]:
         raise RequestError("這個類別已經提交過，不需要再次呼叫")
 
     test_sha256 = None
+    rule_tests: dict[str, list[str]] = {}
     if data["outcome"] == "passed":
         test_file = target.worktree / target.test_file
         test_sha256 = content_hash(test_file) if test_file.is_file() else ""
-        passed_validation(target.worktree, target.target_class, test_sha256)
-    problems = report_problems(target, data)
+        latest = passed_validation(target.worktree, target.target_class, test_sha256)
+        rule_tests = latest["rule_tests"]
+    problems = report_problems(target, data, rule_tests)
     if problems:
         return {
             "status": "invalid-report",
@@ -190,6 +216,7 @@ def submit(target: Target, data: dict[str, Any]) -> dict[str, Any]:
             "problem_count": len(problems),
         }
 
+    rules, assumptions = brief_entries(target.worktree, rule_tests)
     record = {
         "outcome": data["outcome"],
         "decisions": [
@@ -197,10 +224,10 @@ def submit(target: Target, data: dict[str, Any]) -> dict[str, Any]:
             for item in data["decisions"]
         ],
         # 停止的類別沒有收進 PR，規則與推測沒有核對過，不記錄。
-        "rules": data["rules"] if data["outcome"] == "passed" else [],
+        "rules": rules + data["rules"] if data["outcome"] == "passed" else [],
         "assumptions": [
             {**item, "code": resolve_location(target.worktree, item["code"])}
-            for item in data["assumptions"]
+            for item in assumptions + data["assumptions"]
             if data["outcome"] == "passed"
         ],
         "untested": data["untested"],

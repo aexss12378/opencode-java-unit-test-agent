@@ -27,10 +27,19 @@ from java_environment import (
     resolve_java,
 )
 from unit_test_feedback import CONCISE, FeedbackError, concise_result, feedback_mode
+from unit_test_rules import (
+    check_combinations,
+    described_issues,
+    rule_problems,
+    rule_tests,
+)
 from unit_test_worktree import (
     GIT_TIMEOUT_SECONDS,
     WorktreeError,
     append_validation,
+    brief_file,
+    content_hash,
+    read_record,
     read_validations,
     resolve_worktree,
     validation_log,
@@ -51,7 +60,13 @@ DEFAULT_MAXIMUM_ATTEMPTS = 10
 OUTPUT_DIRECTORY = "opencode-unit-test-output"
 MAVEN_OUTPUT_TAIL = 2_000
 # 下載或網路問題不是候選測試的錯，由工具自行等待後重試，不算進修正次數。
-UNCOUNTED_STATUSES = {"cancelled", "environment-failed", "java-environment-failed"}
+UNCOUNTED_STATUSES = {
+    "cancelled",
+    "environment-failed",
+    "java-environment-failed",
+    # 只核對編號，還沒執行測試。
+    "rules-not-covered",
+}
 ASSERTION_PROBLEMS = {
     "missing": "沒有任何斷言，受測程式寫錯也會通過。請驗證具體的值、例外或互動。",
     "constant": "斷言只比較常數或同一個變數，永遠成立。請比較受測程式的實際結果。",
@@ -670,6 +685,8 @@ def run_java_tool(
                 "UTF-8",
                 "-cp",
                 classpath,
+                "-sourcepath",
+                str(JAVA_TOOLS),
                 "-d",
                 output,
                 str(JAVA_TOOLS / f"{name}.java"),
@@ -701,10 +718,8 @@ def executed_methods(project: Path, reports: list[str]) -> set[str]:
     return names
 
 
-def unexecuted_cases(
-    target: Target, data: dict[str, Any], reports: list[str]
-) -> list[str]:
-    """找出只寫在檔案某處、沒有標在任何已執行測試方法旁的案例編號。"""
+def executed_case_methods(target: Target, reports: list[str]) -> dict[str, list[str]]:
+    """每個案例編號標在哪些已執行的測試方法旁；只寫在檔案其他地方的編號不算。"""
     java_home, _, _ = maven_test_environment(target.worktree, reports[0])
     result = run_java_tool(
         java_home,
@@ -716,12 +731,12 @@ def unexecuted_cases(
     if result.returncode != 0:
         raise RequestError(f"無法解析候選測試的案例編號：{result.stderr.strip()[-2_000:]}")
     executed = executed_methods(target.worktree, reports)
-    located = {
-        case_id
-        for case_id, method in (line.split("\t") for line in result.stdout.splitlines())
-        if method in executed
-    }
-    return [case["id"] for case in data["test_cases"] if case["id"] not in located]
+    located: dict[str, list[str]] = {}
+    for line in result.stdout.splitlines():
+        case_id, method = line.split("\t")
+        if method in executed and method not in located.setdefault(case_id, []):
+            located[case_id].append(method)
+    return {case_id: methods for case_id, methods in located.items() if methods}
 
 
 def check_assertions(target: Target, reports: list[str]) -> tuple[int, list[dict[str, Any]]]:
@@ -749,15 +764,39 @@ def check_assertions(target: Target, reports: list[str]) -> tuple[int, list[dict
     return assertions, weak
 
 
+def target_source(target: Target) -> str:
+    return f"{PurePosixPath('src/main/java', *target.target_class.split('.'))}.java"
+
+
+def recorded_combinations(target: Target, report_name: str) -> list[dict[str, Any]]:
+    """重跑候選測試，取得受測方法實際收到的 enum 與 boolean 參數。"""
+    java_home, classpath, runner = maven_test_environment(target.worktree, report_name)
+    with tempfile.TemporaryDirectory(prefix="opencode-combinations-") as work:
+        result = run_java_tool(
+            java_home,
+            "CombinationChecker",
+            [target_source(target), target.candidate_class, classpath, work, str(runner)],
+            cwd=target.worktree,
+            timeout=MAVEN_TIMEOUT_SECONDS,
+        )
+    try:
+        report = json.loads(result.stdout)
+    except json.JSONDecodeError as exc:
+        detail = result.stderr.strip()[-2_000:]
+        raise RequestError(f"組合核對沒有回傳有效結果：{detail}") from exc
+    if "error" in report:
+        raise RequestError(report["error"])
+    return report["methods"]
+
+
 def run_mutation_tests(target: Target, report_name: str) -> dict[str, Any]:
     java_home, classpath, runner = maven_test_environment(target.worktree, report_name)
-    source = PurePosixPath("src/main/java", *target.target_class.split("."))
     with tempfile.TemporaryDirectory(prefix="opencode-mutation-") as work:
         result = run_java_tool(
             java_home,
             "MutationTester",
             [
-                f"{source}.java",
+                target_source(target),
                 target.target_class,
                 target.candidate_class,
                 classpath,
@@ -888,9 +927,10 @@ def validate(target: Target, data: dict[str, Any]) -> dict[str, Any]:
             validation,
         )
     try:
-        missing = unexecuted_cases(target, data, summary["reports"])
+        case_methods = executed_case_methods(target, summary["reports"])
     except RequestError as exc:
         return failure("validation-tool-failed", str(exc), target, validation)
+    missing = [case["id"] for case in data["test_cases"] if case["id"] not in case_methods]
     if missing:
         return failure(
             "test-case-not-executed",
@@ -899,6 +939,8 @@ def validate(target: Target, data: dict[str, Any]) -> dict[str, Any]:
             validation,
             missing_test_cases=missing,
         )
+    brief = data.get("brief")
+    validation["rule_tests"] = rule_tests(brief, data, case_methods)
     try:
         validation["assertions"], weak = check_assertions(target, summary["reports"])
     except RequestError as exc:
@@ -922,6 +964,25 @@ def validate(target: Target, data: dict[str, Any]) -> dict[str, Any]:
             f"目標類別行覆蓋率為 {coverage['percent']:.2f}%，低於 {coverage['minimum_percent']}% 門檻。",
             target,
             validation,
+        )
+
+    try:
+        validation["combinations"], untested = check_combinations(
+            brief,
+            recorded_combinations(target, summary["reports"][0]),
+            data.get("rule_issues", []),
+        )
+    except RequestError as exc:
+        if cancelled():
+            return failure("cancelled", "單元測試工作已取消。", target, validation)
+        return failure("validation-tool-failed", str(exc), target, validation)
+    if untested:
+        return failure(
+            "combinations-not-covered",
+            "可列舉的組合沒有測完。工具記錄了測試實際傳給受測方法的參數，請補測 missing_combinations。",
+            target,
+            validation,
+            missing_combinations=untested,
         )
 
     try:
@@ -994,19 +1055,23 @@ def archive_attempt(
 def attempt_record(
     attempt: int,
     target: Target,
-    case_ids: list[str],
+    data: dict[str, Any],
     test_sha256: str | None,
     result: dict[str, Any],
     seconds: float,
 ) -> dict[str, Any]:
     validation = result.get("validation", {})
+    combinations = validation.get("combinations", {})
     record: dict[str, Any] = {
         "attempt": attempt,
         "finished_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "seconds": round(seconds, 1),
         "target_class": target.target_class,
         "test_sha256": test_sha256,
-        "case_ids": case_ids,
+        "case_ids": [case["id"] for case in data["test_cases"]],
+        "expected": {case["id"]: case["expected"] for case in data["test_cases"]},
+        "brief_sha256": data["brief_sha256"],
+        "rule_issues": described_issues(data["brief"], data, combinations),
         "feedback_mode": feedback_mode(),
         "status": result["status"],
     }
@@ -1016,6 +1081,10 @@ def attempt_record(
         record["tests"] = validation["candidate_tests"]["tests"]
     if "coverage" in validation:
         record["line_coverage_percent"] = validation["coverage"]["percent"]
+    if "rule_tests" in validation:
+        record["rule_tests"] = validation["rule_tests"]
+    if combinations:
+        record["combinations"] = combinations
     if "mutation" in validation:
         record["mutation"] = validation["mutation"]
     if "assertions" in validation:
@@ -1044,13 +1113,36 @@ def validate_attempt(target: Target, data: dict[str, Any]) -> dict[str, Any]:
     test_content = test_file.read_bytes() if test_file.is_file() else None
     started = time.monotonic()
     removed = removed_cases(previous, data)
+    brief_path = brief_file(target.worktree)
+    brief = read_record(brief_path)
+    data = {
+        **data,
+        "brief": brief,
+        "brief_sha256": None if brief is None else content_hash(brief_path),
+    }
+    missing_rules, unknown_rules = rule_problems(brief, data)
     try:
-        if removed:
+        if previous and previous[0]["brief_sha256"] != data["brief_sha256"]:
+            result = failure(
+                "brief-changed",
+                "任務單在第一次驗證後被改過，無法信任核對結果；請停止並回報。",
+                target,
+            )
+        elif removed:
             result = failure(
                 "test-cases-removed",
                 "先前驗證過的案例不得刪除，請補回並修正其內容：" + ", ".join(removed),
                 target,
                 removed_test_cases=removed,
+            )
+        elif missing_rules or unknown_rules:
+            result = failure(
+                "rules-not-covered",
+                "還沒執行測試：missing_rules 的規則沒有任何案例以 rule_ids 對應；"
+                "unknown_rule_ids 不在任務單內。確實有誤或做不到的規則才寫進 rule_issues。",
+                target,
+                missing_rules=missing_rules,
+                unknown_rule_ids=unknown_rules,
             )
         else:
             result = validate(target, data)
@@ -1064,7 +1156,7 @@ def validate_attempt(target: Target, data: dict[str, Any]) -> dict[str, Any]:
         attempt_record(
             used,
             target,
-            [case["id"] for case in data["test_cases"]],
+            data,
             None if test_content is None else hashlib.sha256(test_content).hexdigest(),
             result,
             time.monotonic() - started,

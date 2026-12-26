@@ -7,7 +7,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 TOOLS = Path(__file__).resolve().parents[1] / "tools"
@@ -26,16 +28,19 @@ from validate_unit_test import (
     run_mutation_tests,
     surefire_failures,
     maven_test_environment,
-    unexecuted_cases,
+    recorded_combinations,
+    executed_case_methods,
     unexpected_changes,
     validate,
     validate_attempt,
 )
 from unit_test_worktree import (
     WorktreeError,
+    brief_file,
     read_validations,
     resolve_worktree,
     validation_log,
+    write_record,
 )
 
 JAVA = JavaEnvironment(Path("/jdk"), 17, 17, {})
@@ -256,7 +261,8 @@ class MutationStatusTest(unittest.TestCase):
                     "validate_unit_test.test_summary",
                     return_value={"tests": 1, "skipped": 0, "reports": ["TEST-example.FooTest.xml"]},
                 ),
-                patch("validate_unit_test.unexecuted_cases", return_value=[]),
+                patch("validate_unit_test.executed_case_methods", return_value={"UT-001": ["works"]}),
+                patch("validate_unit_test.recorded_combinations", return_value=[]),
                 patch("validate_unit_test.check_assertions", return_value=(1, [])),
                 patch("validate_unit_test.coverage_summary", return_value={"passed": True}),
                 patch("validate_unit_test.run_mutation_tests", **behavior),
@@ -344,6 +350,36 @@ class AttemptLimitTest(unittest.TestCase):
         result, calls = self.attempt({"status": "validation-passed"})
         self.assertEqual((result["status"], calls), ("test-cases-removed", 0))
         self.assertEqual(result["removed_test_cases"], ["UT-002"])
+
+    def test_every_brief_rule_needs_a_test_or_a_reason(self) -> None:
+        rules = [
+            {"id": f"R-0{n}", "rule": f"規則 {n}", "source": "docs/a.md:1", "basis": "spec", "combinations": []}
+            for n in (1, 2, 3)
+        ]
+        write_record(brief_file(self.target.worktree), {"rules": rules})
+        issue = {"rule_id": "R-02", "kind": "incorrect", "reason": "規格寫的是另一個數字"}
+
+        def attempt(rule_ids: list[str]) -> dict[str, object]:
+            data = {
+                "test_cases": [{**CASES["test_cases"][0], "rule_ids": rule_ids}],
+                "rule_issues": [issue],
+            }
+            with patch("validate_unit_test.validate", return_value={"status": "validation-passed"}):
+                return validate_attempt(self.target, data)
+
+        result = attempt(["R-01", "R-09"])
+        self.assertEqual(result["status"], "rules-not-covered")
+        self.assertEqual(
+            result["missing_rules"], [{"rule_id": "R-03", "rule": "規則 3", "source": "docs/a.md:1"}]
+        )
+        self.assertEqual(result["unknown_rule_ids"], ["R-09"])
+        self.assertEqual(result["attempts"]["used"], 0)
+
+        self.assertEqual(attempt(["R-01", "R-03"])["status"], "validation-passed")
+        self.assertEqual(self.records()[-1]["rule_issues"], [{**issue, "rule": "規則 2"}])
+
+        write_record(brief_file(self.target.worktree), {"rules": rules[:1]})
+        self.assertEqual(attempt(["R-01"])["status"], "brief-changed")
 
     def test_complete_output_is_archived_outside_the_worktree(self) -> None:
         write(self.target.worktree / self.target.test_file, "// UT-001\n")
@@ -553,10 +589,9 @@ class CaseLocationTest(unittest.TestCase):
                 '</properties><testcase name="commented"/><testcase name="named(int)[1]"/>'
                 '<testcase name="inside"/></testsuite>',
             )
-            cases = {"test_cases": [{"id": f"UT-00{number}"} for number in range(1, 9)]}
             self.assertEqual(
-                unexecuted_cases(target, cases, ["r.xml"]),
-                ["UT-001", "UT-002", "UT-005", "UT-007", "UT-008"],
+                executed_case_methods(target, ["r.xml"]),
+                {"UT-003": ["commented"], "UT-004": ["named"], "UT-006": ["inside"]},
             )
 
 
@@ -647,6 +682,9 @@ class FooTest {
 @unittest.skipUnless(shutil.which("javac") and junit_jars(), "需要 JDK 與本機 Maven 儲存庫的 JUnit 5")
 class MutationToolTest(unittest.TestCase):
     def mutate(self, test_source: str) -> dict[str, object]:
+        return self.run_tool(run_mutation_tests, test_source)
+
+    def run_tool(self, tool: Callable[[Target, str], Any], test_source: str) -> Any:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             target = foo_target(root)
@@ -667,7 +705,7 @@ class MutationToolTest(unittest.TestCase):
                 f'<testsuite><properties><property name="java.home" value="{java_home}"/>'
                 f'<property name="surefire.test.class.path" value="{classpath}"/></properties></testsuite>',
             )
-            result = run_mutation_tests(target, "TEST-example.FooTest.xml")
+            result = tool(target, "TEST-example.FooTest.xml")
             self.assertEqual(source.read_text(encoding="utf-8"), FOO)
             return result
 
@@ -742,6 +780,54 @@ class FooTest {
         self.assertIn(
             (5, "略過呼叫", "checked(value)", "value"),
             [(x["line"], x["operator"], x["original"], x["mutated"]) for x in survivors],
+        )
+
+    def test_only_arguments_that_reached_the_target_are_recorded(self) -> None:
+        source = """package example;
+
+public final class Foo {
+    public enum State { OPEN, CLOSED }
+
+    public String next(State state, String note, boolean late) {
+        return describe(state, late);
+    }
+
+    private String describe(State state, boolean late) { return state + ":" + late; }
+
+    public int size(String text) { return text.length(); }
+}
+"""
+        test = """package example;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+import org.junit.jupiter.api.Test;
+
+class FooTest {
+    @Test
+    void open() {
+        // Foo.State.CLOSED 只寫在註解裡，不算測過。
+        assertEquals("OPEN:false", new Foo().next(Foo.State.OPEN, "a", false));
+        assertEquals("OPEN:false", new Foo().next(Foo.State.OPEN, "b", false));
+        assertEquals("null:true", new Foo().next(null, "b", true));
+        assertEquals("OPEN:true", new Foo().next(Foo.State.OPEN, "a", true));
+    }
+}
+"""
+        with patch.dict(globals(), {"FOO": source}):
+            methods = self.run_tool(recorded_combinations, test)
+        self.assertEqual(
+            methods,
+            [
+                {
+                    "method": "next",
+                    "line": 6,
+                    "parameters": ["state", "late"],
+                    "types": ["example.Foo.State", "boolean"],
+                    "constants": [["OPEN", "CLOSED"], ["false", "true"]],
+                    "observed": [["OPEN", "false"], ["OPEN", "true"]],
+                }
+            ],
         )
 
     def test_every_operator_has_a_hint(self) -> None:

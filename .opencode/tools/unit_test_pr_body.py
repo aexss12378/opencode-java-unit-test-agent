@@ -7,8 +7,11 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from pull_request_platforms import description_length
+from unit_test_rules import expected_changes
 
 MAXIMUM_LISTED_SURVIVORS = 3
+MAXIMUM_LISTED_CHANGES = 5
+ISSUE_TEXT = {"incorrect": "AI 認為有誤", "cannot-test": "AI 說測不到"}
 STATUS_TEXT = {
     "test-failed": "測試失敗",
     "maven-failed": "Maven 編譯或執行失敗",
@@ -16,6 +19,9 @@ STATUS_TEXT = {
     "candidate-not-executed": "測試沒有全部執行",
     "test-case-not-executed": "有案例沒有對應的測試",
     "coverage-below-threshold": "行覆蓋率不足",
+    "rules-not-covered": "任務單有規則沒有測試",
+    "combinations-not-covered": "可列舉的組合沒有測完",
+    "brief-changed": "任務單被改過",
     "mutation-survived": "突變測試有改法沒抓到",
     "mutation-timeout": "突變測試逾時",
     "weak-tests": "有測試沒有真正驗證行為",
@@ -42,6 +48,10 @@ class ClassReport:
     @property
     def decisions(self) -> list[dict[str, Any]]:
         return self.submission["decisions"] if self.submission else []
+
+    @property
+    def rule_issues(self) -> list[dict[str, str]]:
+        return self.latest.get("rule_issues", [])
 
     @property
     def latest(self) -> dict[str, Any]:
@@ -71,13 +81,47 @@ def validation_status(report: ClassReport) -> str:
     return f"驗證 {len(report.validations)} 次，最後結果：{STATUS_TEXT.get(status, status)}"
 
 
-def decision_lines(reports: list[ClassReport]) -> list[str]:
+def rule_issue_lines(reports: list[ClassReport]) -> list[str]:
     return [
+        f"- **{report.name}** 的規則「{plain(issue['rule'] or issue['rule_id'])}」："
+        f"{ISSUE_TEXT[issue['kind']]}，理由是「{plain(issue['reason'])}」"
+        for report in reports
+        for issue in report.rule_issues
+    ]
+
+
+def expected_change_lines(reports: list[ClassReport]) -> list[str]:
+    lines: list[str] = []
+    for report in reports:
+        changes = expected_changes(report.validations)
+        lines += [
+            f"- **{report.name}** {change['id']}：測試失敗後，AI 把預期結果從"
+            f"「{plain(change['before'])}」改成「{plain(change['after'])}」，請確認符合規格"
+            for change in changes[:MAXIMUM_LISTED_CHANGES]
+        ]
+        if len(changes) > MAXIMUM_LISTED_CHANGES:
+            lines.append(f"- {report.name} 另有 {len(changes) - MAXIMUM_LISTED_CHANGES} 個預期結果改過")
+    return lines
+
+
+def unchecked_combination_lines(included: list[ClassReport]) -> list[str]:
+    return [
+        f"- {report.name}：{plain(item['name'])} 的組合沒有由工具核對（{plain(item['reason'])}）"
+        for report in included
+        for item in report.latest.get("combinations", {}).get("unchecked", [])
+    ]
+
+
+def decision_lines(reports: list[ClassReport]) -> list[str]:
+    lines = [
         f"- **{report.name}**{'（沒有收進這個 PR）' if report.excluded_reason else ''}："
         f"{plain(decision['summary'])}（{places(decision['locations'])}）"
         for report in reports
         for decision in report.decisions
-    ] or ["無"]
+    ]
+    lines += rule_issue_lines(reports)
+    lines += expected_change_lines(reports)
+    return lines or ["無"]
 
 
 def table_lines(
@@ -107,12 +151,13 @@ def count_lines(included: list[ClassReport], key: str) -> list[str]:
 
 
 def untested_lines(reports: list[ClassReport]) -> list[str]:
-    return [
+    lines = [
         f"- {report.name}：{plain(item['behavior'])}（{plain(item['reason'])}）"
         for report in reports
         if report.submission
         for item in report.submission["untested"]
-    ] or ["無"]
+    ]
+    return lines + unchecked_combination_lines(reports) or ["無"]
 
 
 def mutation_lines(included: list[ClassReport], excluded: list[ClassReport]) -> list[str]:
