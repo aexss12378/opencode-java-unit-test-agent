@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "unit-test": {
+      "command": "uv",
+      "args": ["run", "--script", "${CLAUDE_PROJECT_DIR:-.}/.opencode/tools/unit_test_mcp.py"],
+      "timeout": 3600000,
+      "alwaysLoad": true
+    }
+  }
+}
