@@ -201,3 +201,37 @@ def test_a_broken_tool_is_not_a_pass(tmp_path: Path) -> None:
     broken = {**style_tool(), "classpath": "/missing.jar"}
     with pytest.raises(StyleError, match="Checkstyle 執行失敗"):
         check_style(tmp_path, ["Sample.java"], broken, run_command)
+
+
+def test_comments_outside_declarations_do_not_block(tmp_path: Path) -> None:
+    source = """/**
+ * Licensed to someone.
+ *
+ * See the license.
+ */
+package example;
+
+/** Orders. */
+public class Sample {
+  /**
+   * Runs.
+   */
+  public void run() {
+    /**
+     * inner note
+     *
+     * more
+     */
+  }
+
+  public void missing() {}
+}
+"""
+    declarations = scan(source.encode(), "Sample.java")
+    (tmp_path / "Sample.java").write_text(source)
+    found = check_style(tmp_path, ["Sample.java"], style_tool(), run_command)["Sample.java"]
+    # Checkstyle 會檢查這些註解，但代理只能改宣告的 Javadoc。
+    assert any(item["line"] == 3 for item in found)
+    text = style_problems(source.encode(), declarations, set(), found)
+    assert text.count("\n") == 0
+    assert "missing@" in text

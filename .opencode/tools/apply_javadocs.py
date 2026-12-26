@@ -140,6 +140,7 @@ def apply(repo: Path, payload: dict[str, Any]) -> dict[str, Any]:
 
     declarations = scan(source, path)
     replacements = []
+    hidden: list[str] = []
     identities = set()
     for change in changes:
         if not isinstance(change, dict):
@@ -153,8 +154,17 @@ def apply(repo: Path, payload: dict[str, Any]) -> dict[str, Any]:
         matches = [item for item in declarations if item.line == line and item.name == name]
         if len(matches) != 1:
             raise JavadocError(f"無法唯一找到第 {line} 行的宣告 {name}")
+        if not matches[0].visible and not matches[0].has_javadoc:
+            hidden.append(f"{name}@{line}")
+            continue
         check_encoding(body, codec)
         replacements.append((matches[0], body))
+
+    if hidden:
+        raise JavadocError(
+            "私人或套件可見、原本沒有 Javadoc 的宣告不用寫，整批都沒有寫入。"
+            f"請移除後重送：{'、'.join(hidden)}"
+        )
 
     updated = replace_javadocs(source, replacements)
     current = scan(updated, path)

@@ -209,6 +209,7 @@ PIT 預設會略過靜態初始化，連寫成靜態常數的 lambda 規則也�
 寫法照業界規範，沒有另外訂一套：哪些要寫、格式與標籤順序照 [Google Java Style 第 7 節](https://google.github.io/styleguide/javaguide.html#s7-javadoc)；Google 沒有規定的 `@param`、`@return`、`@throws` 是否必填，照 [Oracle 的 Javadoc 指南](https://www.oracle.com/technical-resources/articles/java/javadoc-tool.html)。
 
 - 可以不寫的只有兩種：直接傳回欄位或直接存進欄位的 getter、setter，以及標了 `@Override` 的方法。由工具看程式內容判斷，`getTotal()` 這種有計算的方法不能略過。
+- 私人或套件可見、原本沒有 Javadoc 的宣告不會新增，由寫入工具擋下。檔案開頭的授權聲明等不屬於任何宣告的註解不檢查。
 - 檢查規則在 `.opencode/tools/javadoc/checkstyle.xml`，全部使用 Checkstyle 內建的檢查。Checkstyle 由專案自己的 Maven 下載（第一次約 20 MB），不會加進專案的 `pom.xml`。
 - 只支援 `/** */`，不支援 Java 23 起的 `///` Markdown 寫法。
 
@@ -229,6 +230,8 @@ PIT 預設會略過靜態初始化，連寫成靜態常數的 lambda 規則也�
 - **順序**：被呼叫的先寫，呼叫它的看得到寫好的說明；互相呼叫時先放行其中一份。型別的總說明最後寫。
 - **寫回**：子代理只交文字，工具逐份檢查，全部有結果後才寫回檔案。有幾份沒完成時，那幾份的宣告保持原樣並列在 PR，其餘照常更新。
 - **仍然被壓縮時**：`PreCompact` hook 會記下來，子代理要重新讀過原始碼，寫入工具才會放行。
+
+2026-12-26 用 Haiku 5.5 比較過一次：拿 Hadoop 一個 8,021 行的檔案，去掉原有 Javadoc，整份讀和切開讀各寫一次，再由 Opus 5.6 在不知道做法的情況下評 36 個方法。切開讀較好的有 15 個，整份讀較好的有 2 個，其餘差不多；漏寫重要行為分別是 3 處和 18 處。只測一個檔案、各跑一次，不能推論到所有專案。
 
 單一方法就超過上限時不會切開，由子代理用 `Read` 分段讀。關係只看同一個檔案，以名稱和參數數量比對；散在很多份的規則仍可能看漏。
 

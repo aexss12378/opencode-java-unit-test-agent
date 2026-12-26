@@ -19,7 +19,7 @@ from typing import Any
 
 from java_environment import JavaEnvironmentError
 from javadoc_builds import BuildError, verify_builds
-from javadoc_declarations import Declaration, scan, strip_javadocs
+from javadoc_declarations import Declaration, detached_javadoc_lines, scan, strip_javadocs
 from javadoc_records import (
     BlockedDeclaration,
     FailedFile,
@@ -133,7 +133,11 @@ def style_problems(
         for index, item in enumerate(declarations)
     )
     problems: dict[str, list[str]] = {}
+    detached = detached_javadoc_lines(source, declarations)
     for violation in violations:
+        # 同一行也可能有漏寫 Javadoc 的宣告，那種問題仍要回報。
+        if violation["line"] in detached and not violation["check"].startswith("Missing"):
+            continue
         owners = [index for line, index in starts if line <= violation["line"]]
         if not owners:
             problems.setdefault(violation["message"], []).append(f"第 {violation['line']} 行")

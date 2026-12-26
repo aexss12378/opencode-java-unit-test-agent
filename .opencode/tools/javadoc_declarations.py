@@ -187,6 +187,22 @@ def scan(source: bytes, path: str) -> list[Declaration]:
     return declarations
 
 
+def detached_javadoc_lines(source: bytes, declarations: list[Declaration]) -> set[int]:
+    """不屬於任何宣告的 `/** */` 所在的行，例如檔案開頭的授權聲明；代理沒有辦法修改這些註解。"""
+    attached = {item.javadoc_start for item in declarations}
+    root = Parser(Language(tree_sitter_java.language())).parse(source).root_node
+    lines: set[int] = set()
+    for node in walk(root):
+        if (
+            node.type == "block_comment"
+            and source.startswith(b"/**", node.start_byte)
+            and node.start_byte not in attached
+        ):
+            first = source.count(b"\n", 0, node.start_byte) + 1
+            lines.update(range(first, first + source.count(b"\n", node.start_byte, node.end_byte) + 1))
+    return lines
+
+
 def strip_javadocs(source: bytes, path: str) -> bytes:
     result = source
     ranges = {
