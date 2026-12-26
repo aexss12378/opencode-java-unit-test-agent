@@ -6,3 +6,4 @@ javadoc-worktrees/
 .opencode/package-lock.json
 .opencode/bun.lock
 .opencode/.gitignore
+__pycache__/

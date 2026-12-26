@@ -21,7 +21,8 @@ sys.path.insert(0, str(TOOLS))
 
 from apply_javadocs import ApplyError, apply, scan as apply_scan, without_javadocs
 from prepare_javadoc_workspace import java_files, prepare
-from publish_javadocs import GitHubPublisher, pr_body, publish
+from publish_javadocs import pr_body, publish
+from pull_request_platforms import GitHubPublisher
 from validate_javadocs import (
     ValidationError,
     maven_environment,
@@ -255,6 +256,7 @@ class JavadocToolsTest(unittest.TestCase):
         )
         self.assertEqual(validation["changed_files"], [path])
         with (
+            patch.object(GitHubPublisher, "check_ready"),
             patch.object(
                 GitHubPublisher,
                 "create_draft",

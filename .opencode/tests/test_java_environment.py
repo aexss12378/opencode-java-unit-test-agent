@@ -125,9 +125,9 @@ class ResolveJavaTest(unittest.TestCase):
 EXPRESSIONS = {
     8: "java.util.function.IntSupplier fee = () -> base + 5; return fee.getAsInt();",
     11: "var fee = base + 5; return fee;",
-    17: "record Fee(int value) {} return new Fee(base + 5).value();",
+    17: "record Sum(int value) {} return new Sum(base + 5).value();",
     21: "Object fee = base + 5; return switch (fee) { case Integer value when value >= 0 -> value; default -> -1; };",
-    25: "class Fee { final int value; Fee(int raw) { int sum = raw + 5; super(); value = sum; } } return new Fee(base).value;",
+    25: "class Sum { final int value; Sum(int raw) { int sum = raw + 5; super(); value = sum; } } return new Sum(base).value;",
 }
 # 11、25 刻意使用無法分析該版 JDK 的 JaCoCo。
 JACOCO = {8: "0.8.2", 11: "0.8.2", 17: "0.8.8", 21: "0.8.11", 25: "0.8.11"}

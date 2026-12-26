@@ -18,10 +18,10 @@ async function runBackend(root: string, input: unknown, abort: AbortSignal) {
 }
 
 export default tool({
-  description: "將驗證通過的 Javadoc-only 變更建立單一提交、推送，並透過可替換介面建立 Draft PR。目前實作 GitHub；不會轉為 Ready 或合併。",
+  description: "將驗證通過的 Javadoc-only 變更建立單一提交、推送，並透過可替換介面建立 Draft PR。支援 GitHub、GitLab 與 Azure DevOps，預設依 origin 判斷；不會轉為 Ready 或合併。",
   args: {
     worktree: tool.schema.string().regex(/^javadoc-worktrees\/[0-9a-f-]{36}$/),
-    publisher: tool.schema.enum(["github"]).default("github"),
+    publisher: tool.schema.enum(["auto", "github", "gitlab", "azure-devops"]).default("auto"),
   },
   async execute(args, context) { return JSON.stringify(await runBackend(context.worktree, args, context.abort)) },
 })
