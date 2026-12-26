@@ -460,6 +460,7 @@ public final class MutationTester {
         @Override
         public Void visitMethodInvocation(MethodInvocationTree tree, Void unused) {
             swapOppositeMethod(tree);
+            skipCall(tree);
             corruptArguments(tree.getArguments());
             return super.visitMethodInvocation(tree, unused);
         }
@@ -543,6 +544,21 @@ public final class MutationTester {
             int start = end - select.getIdentifier().length();
             add(tree, "相反運算", select.getIdentifier().toString(), opposite,
                     source.substring(0, start) + opposite + source.substring(end));
+        }
+
+        /** 不執行呼叫，直接使用型別相同的參數，模擬遺漏檢查或轉換。 */
+        private void skipCall(MethodInvocationTree tree) {
+            Element method = trees.getElement(getCurrentPath());
+            if (method == null || ownerName(method).startsWith("java.")) {
+                return;
+            }
+            TypeMirror result = typeOf(tree);
+            for (ExpressionTree argument : tree.getArguments()) {
+                TypeMirror type = typeOf(argument);
+                if (type != null && result != null && task.getTypes().isSameType(type, result)) {
+                    replace(tree, text(argument), "略過呼叫");
+                }
+            }
         }
 
         private void corruptArguments(List<? extends ExpressionTree> arguments) {
