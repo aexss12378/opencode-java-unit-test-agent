@@ -68,7 +68,9 @@ def test_worker_cannot_edit_through_symlink(project: Path) -> None:
     assert decision(project, "unit-test", "Write", file_path=path) == "deny"
 
 
-@pytest.mark.parametrize("agent", ["unit-test", "unit-test-orchestrator"])
+@pytest.mark.parametrize(
+    "agent", ["unit-test", "unit-test-orchestrator", "unit-test-spec"]
+)
 def test_reads_stay_inside_project(project: Path, agent: str) -> None:
     assert decision(project, agent, "Read", file_path="docs/rules.md") == "allow"
     assert decision(project, agent, "Read", file_path=".env.example") == "allow"
@@ -114,10 +116,22 @@ def test_each_agent_only_gets_its_own_tools(project: Path) -> None:
         "submit_unit_test": "unit-test",
         "review_unit_test_survivors": orchestrator,
         "publish_unit_test": orchestrator,
+        "ask_spec_question": "unit-test-spec",
     }.items():
-        for agent in ("unit-test", orchestrator, "Explore", None):
+        for agent in ("unit-test", orchestrator, "unit-test-spec", "Explore", None):
             expected = "allow" if agent == owner else "deny"
             assert decision(project, agent, f"mcp__unit-test__{tool}") == expected
+
+
+def test_spec_agent_can_only_read_and_ask(project: Path) -> None:
+    agent = "unit-test-spec"
+    assert decision(project, agent, "Read", file_path="docs/rules.md") == "allow"
+    assert decision(project, agent, "Read", file_path=".env") == "deny"
+    # 規格只能由工具依工程師的回答寫入，AI 自己不能改。
+    for tool in ("Edit", "Write"):
+        assert decision(project, agent, tool, file_path="docs/rules.md") == "deny"
+    assert decision(project, agent, "Bash", command="ls") == "deny"
+    assert decision(project, agent, "Agent", subagent_type="unit-test") == "deny"
 
 
 def test_other_agents_keep_normal_permissions(project: Path) -> None:

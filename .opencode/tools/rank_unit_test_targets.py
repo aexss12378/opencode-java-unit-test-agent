@@ -482,7 +482,11 @@ def scan(repo: Path) -> list[JavaType]:
 
 def read_specs(repo: Path) -> dict[str, set[str]]:
     """回傳規格檔路徑與其中出現的字詞，用來找出點名某個型別的規格。"""
-    paths = [*repo.glob("README*"), *repo.glob("docs/**/*")]
+    paths = [
+        *repo.glob("README*"),
+        *repo.glob("docs/**/*"),
+        *repo.glob("openspec/specs/**/*"),
+    ]
     return {
         path.relative_to(repo).as_posix(): set(
             re.findall(r"[A-Za-z_]\w*", path.read_text("utf-8", "replace"), re.ASCII)

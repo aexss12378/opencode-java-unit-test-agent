@@ -1,4 +1,4 @@
-"""限制 /unit-test 兩個代理的檔案與工具範圍；其他代理只擋專用的工具。
+"""限制 /unit-test 與 /unit-test-spec 代理的檔案與工具範圍；其他代理只擋專用的工具。
 
 子代理 frontmatter 的 permissionMode 會被主對話的 acceptEdits、auto 等模式蓋過，
 所以路徑限制必須放在這裡。任何例外都以非零結束，由 settings.json 轉成拒絕。
@@ -15,6 +15,7 @@ from typing import Any
 
 WORKER = "unit-test"
 ORCHESTRATOR = "unit-test-orchestrator"
+SPEC_WRITER = "unit-test-spec"
 MCP_PREFIX = "mcp__unit-test__"
 ORCHESTRATOR_TOOLS = {
     f"{MCP_PREFIX}rank_unit_test_targets",
@@ -29,6 +30,7 @@ RESTRICTED_TOOLS = {
     f"{MCP_PREFIX}submit_unit_test": WORKER,
     f"{MCP_PREFIX}review_unit_test_survivors": ORCHESTRATOR,
     f"{MCP_PREFIX}publish_unit_test": ORCHESTRATOR,
+    f"{MCP_PREFIX}ask_spec_question": SPEC_WRITER,
 }
 SOURCE_PATH = re.compile(r"(?:.+/)?src/main/java/.+")
 TEST_PATH = re.compile(r"unit-test-worktrees/[^/]+/src/test/.+")
@@ -66,7 +68,7 @@ def decide(data: dict[str, Any], root: Path) -> tuple[str, str] | None:
         if agent == RESTRICTED_TOOLS[tool]:
             return "allow", ""
         return "deny", f"只有 {RESTRICTED_TOOLS[tool]} 代理可以使用 {tool}。"
-    if agent not in (WORKER, ORCHESTRATOR):
+    if agent not in (WORKER, ORCHESTRATOR, SPEC_WRITER):
         return None
 
     arguments = data["tool_input"]

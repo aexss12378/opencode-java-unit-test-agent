@@ -68,7 +68,7 @@ permission:
 
 從 `remaining` 或 `planned` 的 `next` 依序取，一批最多 10 個；工程師有指定數量時，總數不得超過。每批依序執行：
 
-1. 讀這批型別的原始碼與適用規格。外部規格只接受專案根目錄 `README*`、`docs/**` 或 `src/main/resources/**`；用檔名與 Grep 搜尋業務用語，只讀相關的檔案。
+1. 讀這批型別的原始碼與適用規格。外部規格只接受專案根目錄 `README*`、`docs/**`、`openspec/specs/**` 或 `src/main/resources/**`；用檔名與 Grep 搜尋業務用語，只讀相關的檔案。`openspec/specs/**` 裡工程師確認過的情境和其他規格不同時，以工程師確認的為準；每個情境都要排進它所屬型別的任務單，漏掉時準備工具會拒絕。
 2. 為每個型別寫任務單，格式見下一節，再呼叫一次 `prepare_unit_test_workspaces`。任務單有誤時依 `message` 修正後重新呼叫；其他失敗不得自行執行 Git 修復，列出原因後結束。
 3. 對回傳的每個 `worktrees` 項目恰好呼叫一次內建 Task，`subagent_type` 必須是 `unit-test`。提示詞只放該項目的 `target_class` 與 `worktree`；任務單由子代理用工具讀取，不要重複貼上。同一批在同一輪回覆中全部送出。
 4. 等待這批全部結束，依「確認沒抓到的改法」一節逐項判斷。沒有判斷完，發布工具會拒絕。

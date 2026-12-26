@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal, cast
@@ -14,6 +15,10 @@ from unit_test_worktree import brief_file, read_record, write_record
 
 BATCH_SIZE = 5
 SOURCE_ROOT = "src/main/java"
+SPEC_ROOT = "openspec/specs/"
+SCENARIO = "#### Scenario: "
+# /unit-test-spec 寫入的情境，最後一行記錄這條規則屬於哪支程式。
+CONFIRMED_CODE = re.compile(r"<!-- ([^#\s]+\.java)#[\w$]+ -->")
 
 
 def read_brief(worktree: Path) -> Brief | None:
@@ -22,6 +27,32 @@ def read_brief(worktree: Path) -> Brief | None:
 
 def write_brief(worktree: Path, brief: Brief) -> None:
     write_record(brief_file(worktree), brief)
+
+
+def uncovered_confirmed_rules(
+    repo: Path, target_class: str, sources: list[str]
+) -> list[str]:
+    """工程師回答過的規則一定要排進任務單，不能靠協調代理記得。"""
+    cited = set()
+    for source in sources:
+        path, _, lines = source.partition(":")
+        if lines:
+            first, _, last = lines.partition("-")
+            cited |= {(path, n) for n in range(int(first), int(last or first) + 1)}
+    source_file = f"{SOURCE_ROOT}/{target_class.replace('.', '/')}.java"
+    missing = []
+    for file in sorted((repo / SPEC_ROOT).rglob("spec.md")):
+        name = file.relative_to(repo).as_posix()
+        start = 1
+        text = file.read_text(encoding="utf-8", errors="replace")
+        for number, line in enumerate(text.splitlines(), start=1):
+            if line.startswith(SCENARIO):
+                start = number
+            match = CONFIRMED_CODE.fullmatch(line.strip())
+            if match and match[1] == source_file:
+                if not cited & {(name, n) for n in range(start, number + 1)}:
+                    missing.append(f"{name}:{start}-{number}")
+    return missing
 
 
 def type_exists(repo: Path, name: str) -> bool:
@@ -84,6 +115,14 @@ def build_brief(
         )
     if not rules:
         problems.append("rules 至少要有一條")
+    if not problems and (
+        missing := uncovered_confirmed_rules(
+            repo, target_class, [item["source"] for item in request["rules"]]
+        )
+    ):
+        problems.append(
+            f"工程師確認過的規則沒有排進 rules，請各加一條並以下列位置為 source：{'、'.join(missing)}"
+        )
     brief: Brief = {
         "version": 1,
         "target_class": target_class,

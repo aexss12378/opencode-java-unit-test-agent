@@ -138,7 +138,9 @@ def location_problem(worktree: Path, location: str) -> str | None:
 
 
 def is_specification(location: str) -> bool:
-    return location.startswith(("README", "docs/", "src/main/resources/"))
+    return location.startswith(
+        ("README", "docs/", "openspec/specs/", "src/main/resources/")
+    )
 
 
 def brief_entries(
@@ -173,7 +175,7 @@ def report_problems(
         locations += [item["spec"] for item in data["rules"]]
         locations += [item["code"] for item in data["assumptions"]]
         problems = [
-            f"規格位置必須在 README*、docs/ 或 src/main/resources/，沒有規格的行為請改放 assumptions：{item['spec']}"
+            f"規格位置必須在 README*、docs/、openspec/specs/ 或 src/main/resources/，沒有規格的行為請改放 assumptions：{item['spec']}"
             for item in data["rules"]
             if not is_specification(item["spec"])
         ]

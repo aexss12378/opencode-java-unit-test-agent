@@ -15,10 +15,21 @@ import json
 import os
 import sys
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, cast
 
 from mcp.server import MCPServer
-from pydantic import BaseModel, ConfigDict, Field
+from mcp.server.elicitation import AcceptedElicitation, ElicitationResult
+from mcp.server.mcpserver import Elicit, Resolve
+from mcp.server.mcpserver.exceptions import ToolError
+from pydantic import BaseModel, ConfigDict, Field, create_model
+
+from unit_test_spec import (
+    SpecQuestion,
+    choices,
+    question_problems,
+    question_text,
+    save_answer,
+)
 
 TOOLS = Path(__file__).resolve().parent
 # 後端收到 SIGTERM 後會先停掉 Maven 或 Git，再輸出結果；逾時才強制結束。
@@ -166,6 +177,31 @@ class Brief(Input):
 class WorkspaceTarget(Input):
     target_class: TargetClass
     brief: Brief
+
+
+class Question(Input):
+    capability: str = Field(
+        pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$",
+        max_length=60,
+        description="功能的英文代號，例如 book-hold；答案寫進 openspec/specs/<代號>/spec.md，已有的功能沿用原代號",
+    )
+    topic: ShortText = Field(description="這條規則的主題，不要透露答案，例如：逾期限制")
+    given: ShortText = Field(description="前提，寫出實際數值，例如：讀者有 2 本書逾期")
+    when: ShortText = Field(description="動作，例如：他再預約一本書")
+    outcomes: list[ShortText] = Field(
+        min_length=2,
+        description="可能的結果，要能直接當成測試的預期結果，例如：預約成功",
+    )
+    current: ShortText = Field(description="程式現在的結果，必須是 outcomes 其中一個")
+    code: Location
+    gap: ShortText = Field(
+        description="規格現在怎麼寫、缺了什麼，例如：只寫「逾期太多不能預約」，沒寫幾本算太多"
+    )
+
+
+class SpecAnswer(BaseModel):
+    answer: str
+    own: str = Field(default="", title="自己寫的結果（選「我自己寫」才需要填）")
 
 
 def project_root() -> Path:
@@ -393,6 +429,34 @@ async def publish_unit_test(
 ) -> str:
     """全部子代理結束後呼叫一次：把通過驗證的提交依功能合併，整組重跑測試，再各建立一個 Draft PR；不會轉為 Ready 或合併。"""
     return await run_backend("publish_unit_test.py", {"run_id": run_id})
+
+
+def ask_engineer(question: Question, remaining: int) -> Elicit[SpecAnswer]:
+    item = cast(SpecQuestion, question.model_dump())
+    if problems := question_problems(project_root(), item):
+        raise ToolError(f"題目有誤，還沒有問工程師：{'；'.join(problems)}")
+    # 表單只接受列出的選項，其他回答一律視為無效。
+    options: Any = Literal[tuple(choices(item))]
+    form = create_model(
+        "SpecAnswerForm",
+        __base__=SpecAnswer,
+        answer=(options, Field(title="結果")),
+    )
+    return Elicit(question_text(item, remaining), form)
+
+
+@server.tool(structured_output=False)
+async def ask_spec_question(
+    question: Question,
+    remaining: Annotated[int, Field(ge=0, description="這題之後還打算問幾題")],
+    reply: Annotated[ElicitationResult[SpecAnswer], Resolve(ask_engineer)],
+) -> str:
+    """請工程師決定一個規格沒寫清楚的情境，並把回答直接寫進 OpenSpec 規格檔。只能問，不能代答；沒有回答就不會寫入。"""
+    if not isinstance(reply, AcceptedElicitation):
+        return json.dumps({"status": "stopped-by-engineer"})
+    item = cast(SpecQuestion, question.model_dump())
+    result = save_answer(project_root(), item, reply.data.answer, reply.data.own)
+    return json.dumps(result, ensure_ascii=False)
 
 
 if __name__ == "__main__":
