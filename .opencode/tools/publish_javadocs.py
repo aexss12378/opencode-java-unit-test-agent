@@ -19,6 +19,7 @@ import tempfile
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from javadoc_records import State, Validation
 from pull_request_platforms import PlatformError, select_publisher
 
 
@@ -77,17 +78,17 @@ def state_file(repo: Path, worktree: str) -> Path:
     return common.resolve() / "opencode-javadoc" / f"{parts[1]}.json"
 
 
-def load_state(repo: Path, worktree: str) -> dict[str, Any]:
+def load_state(repo: Path, worktree: str) -> State:
     path = state_file(repo, worktree)
     if not path.is_file():
         raise JavadocError("找不到 Javadoc 執行狀態")
-    state = json.loads(path.read_text(encoding="utf-8"))
-    if state.get("worktree") != normalize_path(worktree):
+    state: State = json.loads(path.read_text(encoding="utf-8"))
+    if state["worktree"] != normalize_path(worktree):
         raise JavadocError("執行狀態與 worktree 不一致")
     return state
 
 
-def save_state(repo: Path, state: dict[str, Any]) -> None:
+def save_state(repo: Path, state: State) -> None:
     destination = state_file(repo, state["worktree"])
     descriptor, temporary_name = tempfile.mkstemp(dir=destination.parent)
     temporary = Path(temporary_name)
@@ -107,8 +108,7 @@ def resolve_worktree(repo: Path, relative: str) -> Path:
     return worktree
 
 
-def pr_body(state: dict[str, Any]) -> str:
-    validation = state["validation"]
+def pr_body(validation: Validation) -> str:
     changed = validation["changed_files"]
     failed = validation["failed_files"]
     blocked = validation["blocked_declarations"]
@@ -145,12 +145,11 @@ def publish(repo: Path, payload: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(publisher_name, str):
         raise JavadocError("publisher 必須是字串")
     state = load_state(repo, worktree_name)
-    if state.get("status") != "validated" or not isinstance(
-        state.get("validation"), dict
-    ):
+    validation = state["validation"]
+    if state["status"] != "validated" or validation is None:
         raise JavadocError("必須先通過 validate_javadocs")
     worktree = resolve_worktree(repo, worktree_name)
-    changed = state["validation"]["changed_files"]
+    changed = validation["changed_files"]
 
     actual = [
         line
@@ -175,7 +174,7 @@ def publish(repo: Path, payload: dict[str, Any]) -> dict[str, Any]:
         return {
             "status": "no-changes",
             "message": "沒有需要提交的 Javadoc 變更",
-            "failed_files": state["validation"]["failed_files"],
+            "failed_files": validation["failed_files"],
         }
 
     publisher = select_publisher(worktree, "origin", publisher_name)
@@ -220,7 +219,7 @@ def publish(repo: Path, payload: dict[str, Any]) -> dict[str, Any]:
         base=state["default_branch"],
         head=state["branch"],
         title="docs: refresh Javadocs",
-        body=pr_body(state),
+        body=pr_body(validation),
     )
     verified = publisher.verify(worktree=worktree, url=url, expected_sha=commit_sha)
     state["status"] = "published"
@@ -249,8 +248,8 @@ def publish(repo: Path, payload: dict[str, Any]) -> dict[str, Any]:
         "commit_sha": commit_sha,
         "is_draft": verified["isDraft"],
         "changed_files": changed,
-        "failed_files": state["validation"]["failed_files"],
-        "blocked_declarations": state["validation"]["blocked_declarations"],
+        "failed_files": validation["failed_files"],
+        "blocked_declarations": validation["blocked_declarations"],
         "cleanup_warning": cleanup_warning,
     }
 

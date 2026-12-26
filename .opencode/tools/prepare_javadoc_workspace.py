@@ -18,6 +18,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from java_environment import JavaEnvironmentError, resolve_java
+from javadoc_records import State
 
 
 class PrepareError(RuntimeError):
@@ -104,7 +105,7 @@ def state_path(repo: Path, run_id: str) -> Path:
     return common.resolve() / "opencode-javadoc" / f"{run_id}.json"
 
 
-def save_state(repo: Path, state: dict[str, Any]) -> None:
+def save_state(repo: Path, state: State) -> None:
     destination = state_path(repo, state["run_id"])
     destination.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temporary_name = tempfile.mkstemp(dir=destination.parent)
@@ -164,7 +165,7 @@ def prepare(repo: Path, payload: dict[str, Any]) -> dict[str, Any]:
         files = java_files(worktree, target)
         # 缺少 JDK 時在這裡就停止，不要等代理寫完 Javadoc 才發現無法驗證。
         resolve_java(worktree, run_command)
-        state = {
+        state: State = {
             "version": 2,
             "run_id": run_id,
             "worktree": relative,
