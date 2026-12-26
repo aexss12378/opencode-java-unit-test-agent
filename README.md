@@ -94,7 +94,13 @@ cat "$(git rev-parse --git-common-dir)/opencode-unit-test-ranking.md"
 
 發布工具會核對驗證紀錄：最新一次驗證必須通過，而且測試檔之後沒有改過，否則不會提交、推送或建立 PR。每個案例編號也必須標在實際執行過的測試方法旁。
 
-每個工作樹最多驗證 10 次，由驗證工具計數，達到上限後不再執行 Maven，子代理會停止並回報。開啟 OpenCode 或 Claude Code 前設定環境變數 `UNIT_TEST_MAX_ATTEMPTS` 可調整上限。每次驗證的輪數、狀態、耗時、覆蓋率與突變測試結果都記錄在該工作樹的 Git 目錄，可用下列指令查看；移除工作樹時會一併刪除：
+每個工作樹最多驗證 10 次，由驗證工具計數，達到上限後不再執行 Maven，子代理會停止並回報。開啟 OpenCode 或 Claude Code 前設定環境變數 `UNIT_TEST_MAX_ATTEMPTS` 可調整上限。每次驗證的輪數、狀態、耗時、覆蓋率與突變測試結果都記錄在該工作樹的 Git 目錄，移除工作樹時會一併刪除。
+
+驗證工具也會擋下幾種偷懶做法：跳過測試（`@Disabled` 等）、刪掉先前驗證過的案例、沒有斷言、斷言永遠成立、只檢查非 null，以及攔截斷言錯誤。工具只看得出斷言有沒有作用，看不出預期值是否符合規格，這點仍需人工審查。
+
+回傳給 AI 的內容預設經過精簡：去除 Maven 固定說明文字與重複錯誤、合併同一原因的失敗，並限制長度，省略時會註明數量。設定 `UNIT_TEST_FEEDBACK=full` 可改回完整內容。下載或網路問題由工具自動重試 2 次，不計入修正次數。
+
+不論哪種模式，每次驗證的完整結果、當時的測試檔與 Surefire 報告都存在同一個 Git 目錄的 `opencode-unit-test-output/<序號>/`，Maven 失敗時另存 `maven.log`。查看紀錄：
 
 ```bash
 cat "$(git -C unit-test-worktrees/<名稱> rev-parse --absolute-git-dir)/opencode-unit-test-validations.jsonl"
