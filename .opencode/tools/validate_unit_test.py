@@ -24,7 +24,18 @@ from java_environment import (
     JavaEnvironment,
     JavaEnvironmentError,
     environment_problem,
+    maven_command,
     resolve_java,
+)
+from maven_isolation import MODIFIED_POM_MARKER, isolated_build
+from maven_layout import (
+    ROOT,
+    SOURCE_ROOT,
+    build_root,
+    class_path,
+    find_module,
+    python_codec,
+    candidate_file,
 )
 from unit_test_feedback import CONCISE, FeedbackError, concise_result, feedback_mode
 from unit_test_brief import read_brief
@@ -59,6 +70,8 @@ from unit_test_worktree import (
 )
 
 MAVEN_TIMEOUT_SECONDS = 600
+# 多模組要連相依的模組一起編譯。
+REACTOR_TIMEOUT_SECONDS = 1_800
 # 候選測試是 AI 寫的程式，會被實際執行，因此只傳入 Maven 與 JVM 需要的環境變數。
 ALLOWED_ENVIRONMENT = {
     "PATH", "HOME", "USER", "LANG", "TMPDIR", "TZ",
@@ -81,16 +94,6 @@ UNCOUNTED_STATUSES = {
     "rules-not-covered",
 }
 MINIMUM_LINE_COVERAGE_PERCENT = 80
-# 只在專案沒有指定 JaCoCo 版本時使用。
-DEFAULT_JACOCO_VERSION = "0.8.15"
-JACOCO_REPORT_GOAL = "org.jacoco:jacoco-maven-plugin:report"
-GROOVY_TEST_GOALS = {
-    "addTestSources",
-    "addTestStubSources",
-    "compileTests",
-    "generateTestStubs",
-    "removeTestStubs",
-}
 MUTATION_TIMEOUT_SECONDS = 1_200
 MUTATION_WORKERS = min(4, os.cpu_count() or 1)
 JAVA_TOOLS = Path(__file__).resolve().parent / "java"
@@ -123,6 +126,12 @@ class Target:
     target_class: str
     candidate_class: str
     test_file: str
+    module: PurePosixPath = ROOT
+
+    @property
+    def project(self) -> Path:
+        """受測類別所在模組的目錄；建置產物都在這裡。"""
+        return self.worktree / self.module
 
 
 def cancelled() -> bool:
@@ -212,23 +221,23 @@ def child_environment() -> dict[str, str]:
     return {**environment, "CI": "true", "TERM": "dumb"}
 
 
-def candidate_path(target_class: str) -> PurePosixPath:
-    package, _, simple_name = target_class.rpartition(".")
-    return PurePosixPath(
-        "src", "test", "java", *package.split("."), f"{simple_name}Test.java"
-    )
+def candidate_path(repo: Path, target_class: str) -> PurePosixPath:
+    return candidate_file(find_module(repo, target_class), target_class)
 
 
 def load_target(repo: Path, data: dict[str, Any]) -> Target:
     target_class = data["target_class"]
     relative_worktree = data["worktree"]
-    test_file = candidate_path(target_class).as_posix()
+    worktree = resolve_worktree(repo, relative_worktree)
+    module = find_module(worktree, target_class)
+    test_file = candidate_file(module, target_class).as_posix()
     return Target(
-        worktree=resolve_worktree(repo, relative_worktree),
+        worktree=worktree,
         relative_worktree=relative_worktree,
         target_class=target_class,
         candidate_class=f"{target_class}Test",
         test_file=test_file,
+        module=module,
     )
 
 
@@ -260,124 +269,37 @@ def unexpected_changes(target: Target) -> list[str]:
     if result.returncode != 0:
         raise RequestError(f"無法檢查工作樹變更：{result.stderr.strip()[-2_000:]}")
     paths = [entry[3:] for entry in result.stdout.split("\0") if entry]
-    return [path for path in paths if path != target.test_file]
+    return [
+        path
+        for path in paths
+        if path != target.test_file
+        and not is_build_output(target.worktree, path)
+        and not restore_modified_pom(target.worktree, path)
+    ]
 
 
-def validation_pom(
-    project: Path,
-    candidate_class: str,
-    plugin_versions: dict[tuple[str, str], str] | None = None,
-) -> Path:
-    source = project / "pom.xml"
-    try:
-        tree = ET.parse(source)
-    except (ET.ParseError, OSError) as exc:
-        raise RequestError("無法解析 pom.xml 以隔離候選測試編譯") from exc
-
-    root = tree.getroot()
-    namespace = ""
-    if root.tag.startswith("{"):
-        namespace = root.tag.partition("}")[0] + "}"
-        ET.register_namespace("", namespace[1:-1])
-
-    def tag(name: str) -> str:
-        return f"{namespace}{name}"
-
-    build = root.find(tag("build"))
-    if build is None:
-        build = ET.SubElement(root, tag("build"))
-    plugins = build.find(tag("plugins"))
-    if plugins is None:
-        plugins = ET.SubElement(build, tag("plugins"))
-
-    def find_plugin(container: ET.Element | None, group_id: str, artifact_id: str) -> ET.Element | None:
-        if container is None:
-            return None
-        for plugin in container.findall(tag("plugin")):
-            group = plugin.findtext(tag("groupId")) or "org.apache.maven.plugins"
-            artifact = plugin.findtext(tag("artifactId")) or ""
-            if (group.strip(), artifact.strip()) == (group_id, artifact_id):
-                return plugin
-        return None
-
-    def add_plugin(group_id: str, artifact_id: str) -> ET.Element:
-        plugin = ET.SubElement(plugins, tag("plugin"))
-        ET.SubElement(plugin, tag("groupId")).text = group_id
-        ET.SubElement(plugin, tag("artifactId")).text = artifact_id
-        return plugin
-
-    compiler = find_plugin(
-        plugins, "org.apache.maven.plugins", "maven-compiler-plugin"
+def is_build_output(worktree: Path, path: str) -> bool:
+    """專案的 .gitignore 沒有排除 target/ 時，前一次驗證的產物不算代理的變更。"""
+    parts = PurePosixPath(path).parts
+    return "target" in parts and (
+        worktree.joinpath(*parts[: parts.index("target")], "pom.xml").is_file()
     )
-    if compiler is None:
-        compiler = add_plugin("org.apache.maven.plugins", "maven-compiler-plugin")
 
-    configuration = compiler.find(tag("configuration"))
-    if configuration is None:
-        configuration = ET.SubElement(compiler, tag("configuration"))
-    for existing in configuration.findall(tag("testIncludes")):
-        configuration.remove(existing)
-    includes = ET.SubElement(configuration, tag("testIncludes"))
-    # 整組重跑時會以逗號分隔多個類別，和 Surefire 的 -Dtest 格式相同。
-    for name in candidate_class.split(","):
-        ET.SubElement(includes, tag("testInclude")).text = (
-            name.replace(".", "/") + ".java"
-        )
 
-    # 覆蓋率需要 JaCoCo agent；專案沒有啟用時，只在暫存 pom 補上。
-    jacoco = find_plugin(plugins, "org.jacoco", "jacoco-maven-plugin")
-    if jacoco is None:
-        jacoco = add_plugin("org.jacoco", "jacoco-maven-plugin")
-        managed = find_plugin(
-            build.find(f"{tag('pluginManagement')}/{tag('plugins')}"),
-            "org.jacoco",
-            "jacoco-maven-plugin",
-        )
-        if managed is None or managed.find(tag("version")) is None:
-            ET.SubElement(jacoco, tag("version")).text = DEFAULT_JACOCO_VERSION
-    if not any(
-        (goal.text or "").strip() == "prepare-agent" for goal in jacoco.iter(tag("goal"))
+def restore_modified_pom(worktree: Path, path: str) -> bool:
+    """上次驗證被強制中止時，還原當時暫時改過的 pom.xml。"""
+    file = worktree / path
+    if file.name != "pom.xml" or not file.is_file() or MODIFIED_POM_MARKER not in file.read_text(
+        "utf-8", "replace"
     ):
-        executions = jacoco.find(tag("executions"))
-        if executions is None:
-            executions = ET.SubElement(jacoco, tag("executions"))
-        execution = ET.SubElement(executions, tag("execution"))
-        ET.SubElement(execution, tag("id")).text = "opencode-prepare-agent"
-        goals = ET.SubElement(execution, tag("goals"))
-        ET.SubElement(goals, tag("goal")).text = "prepare-agent"
-
-    for (group_id, artifact_id), required in (plugin_versions or {}).items():
-        found = find_plugin(plugins, group_id, artifact_id)
-        plugin = add_plugin(group_id, artifact_id) if found is None else found
-        declared = plugin.find(tag("version"))
-        version = ET.SubElement(plugin, tag("version")) if declared is None else declared
-        version.text = required
-
-    # 隔離後只編譯候選測試；既有 Groovy 測試依賴的 Java 輔助類別不在其中，不能一起編譯。
-    groovy = find_plugin(plugins, "org.codehaus.gmavenplus", "gmavenplus-plugin")
-    groovy_executions = groovy.find(tag("executions")) if groovy is not None else None
-    if groovy_executions is not None:
-        for execution in groovy_executions.findall(tag("execution")):
-            groovy_goals = execution.find(tag("goals"))
-            if groovy_goals is None:
-                continue
-            for goal in groovy_goals.findall(tag("goal")):
-                if (goal.text or "").strip() in GROOVY_TEST_GOALS:
-                    groovy_goals.remove(goal)
-            if len(groovy_goals) == 0:
-                groovy_executions.remove(execution)
-
-    descriptor, raw_path = tempfile.mkstemp(
-        prefix=".opencode-validation-", suffix=".xml", dir=project
+        return False
+    result = run_command(
+        ["git", "checkout", "--quiet", "HEAD", "--", path],
+        cwd=worktree,
+        timeout=GIT_TIMEOUT_SECONDS,
+        env=None,
     )
-    os.close(descriptor)
-    path = Path(raw_path)
-    try:
-        tree.write(path, encoding="utf-8", xml_declaration=True)
-    except (OSError, UnicodeError) as exc:
-        path.unlink(missing_ok=True)
-        raise RequestError("無法建立候選測試的 Maven 隔離設定") from exc
-    return path
+    return result.returncode == 0
 
 
 def clear_maven_outputs(project: Path) -> None:
@@ -386,31 +308,37 @@ def clear_maven_outputs(project: Path) -> None:
         shutil.rmtree(target)
 
 
-def run_maven(project: Path, candidate_class: str, java: JavaEnvironment) -> dict[str, Any]:
-    pom = validation_pom(project, candidate_class, java.plugin_upgrades)
-    try:
+def run_maven(
+    worktree: Path,
+    candidate_class: str,
+    java: JavaEnvironment,
+    module: PurePosixPath = ROOT,
+    goals: tuple[str, ...] = (),
+) -> dict[str, Any]:
+    """預設執行候選測試並產生覆蓋率報告；`goals` 可改成其他 Maven 目標。"""
+    goals = goals or ("test", java.jacoco_report_goal)
+    with isolated_build(worktree, module, candidate_class, java) as (directory, selection):
+        command = [
+            *maven_command(directory),
+            "-B",
+            *selection,
+            f"-Dtest={candidate_class}",
+            # 專案可能以屬性略過測試、忽略失敗或關掉覆蓋率。
+            "-DskipTests=false",
+            "-Dmaven.test.skip=false",
+            "-Dmaven.test.failure.ignore=false",
+            "-Djacoco.skip=false",
+            *goals,
+        ]
         result = run_command(
-            [
-                str(project / "mvnw"),
-                "-B",
-                "-f",
-                str(pom),
-                f"-Dtest={candidate_class}",
-                "test",
-                JACOCO_REPORT_GOAL,
-            ],
-            cwd=project,
-            timeout=MAVEN_TIMEOUT_SECONDS,
+            command,
+            cwd=directory,
+            timeout=MAVEN_TIMEOUT_SECONDS if module == ROOT else REACTOR_TIMEOUT_SECONDS,
             env={**child_environment(), "JAVA_HOME": str(java.home)},
         )
-    finally:
-        pom.unlink(missing_ok=True)
     output_lines = result.stdout.splitlines() + result.stderr.splitlines()
     return {
-        "command": (
-            "./mvnw -B -f <isolated-test-pom> "
-            f"-Dtest={candidate_class} test {JACOCO_REPORT_GOAL}"
-        ),
+        "command": " ".join(command).replace(f"{worktree}/", "./"),
         "exit_code": result.returncode,
         "timed_out": result.returncode == 124,
         "maven_errors": "\n".join(line for line in output_lines if "[ERROR]" in line),
@@ -419,14 +347,14 @@ def run_maven(project: Path, candidate_class: str, java: JavaEnvironment) -> dic
 
 
 def run_maven_with_retries(
-    target: Target, java: JavaEnvironment
+    target: Target, java: JavaEnvironment, goals: tuple[str, ...] = ()
 ) -> tuple[dict[str, Any], str | None]:
     """環境問題自動重試；回傳最後一次結果，以及仍未排除的環境問題。"""
     for delay in (*ENVIRONMENT_RETRY_DELAYS, None):
-        clear_maven_outputs(target.worktree)
-        maven = run_maven(target.worktree, target.candidate_class, java)
+        clear_maven_outputs(target.project)
+        maven = run_maven(target.worktree, target.candidate_class, java, target.module, goals)
         if maven["exit_code"] in (0, 124, 130) or surefire_failures(
-            target.worktree, target.candidate_class, target.target_class
+            target.project, target.candidate_class, target.target_class
         )["failures"]:
             return maven, None
         problem = environment_problem(maven["output"])
@@ -676,7 +604,13 @@ def maven_test_environment(project: Path, report_name: str) -> tuple[Path, str, 
 
 
 def run_java_tool(
-    java_home: Path, name: str, arguments: list[str], *, cwd: Path, timeout: int
+    java_home: Path,
+    name: str,
+    arguments: list[str],
+    *,
+    cwd: Path,
+    timeout: int,
+    source_encoding: str = "UTF-8",
 ) -> subprocess.CompletedProcess[str]:
     """以受測專案的 JDK 編譯並執行 JAVA_TOOLS 內的工具；Java 8 不能直接執行原始檔。"""
     with tempfile.TemporaryDirectory(prefix="opencode-java-tool-") as output:
@@ -706,7 +640,14 @@ def run_java_tool(
         if compiled.returncode != 0:
             return compiled
         return run_command(
-            [str(java_home / "bin/java"), "-cp", classpath, name, *arguments],
+            [
+                str(java_home / "bin/java"),
+                f"-Dopencode.sourceEncoding={source_encoding}",
+                "-cp",
+                classpath,
+                name,
+                *arguments,
+            ],
             cwd=cwd,
             timeout=timeout,
             env=child_environment(),
@@ -728,7 +669,7 @@ def executed_methods(project: Path, reports: list[str]) -> set[str]:
 
 def executed_case_methods(target: Target, reports: list[str]) -> dict[str, list[str]]:
     """每個案例編號標在哪些已執行的測試方法旁；只寫在檔案其他地方的編號不算。"""
-    java_home, _, _ = maven_test_environment(target.worktree, reports[0])
+    java_home, _, _ = maven_test_environment(target.project, reports[0])
     result = run_java_tool(
         java_home,
         "TestCaseLocator",
@@ -738,7 +679,7 @@ def executed_case_methods(target: Target, reports: list[str]) -> dict[str, list[
     )
     if result.returncode != 0:
         raise RequestError(f"無法解析候選測試的案例編號：{result.stderr.strip()[-2_000:]}")
-    executed = executed_methods(target.worktree, reports)
+    executed = executed_methods(target.project, reports)
     located: dict[str, list[str]] = {}
     for line in result.stdout.splitlines():
         case_id, method = line.split("\t")
@@ -748,12 +689,14 @@ def executed_case_methods(target: Target, reports: list[str]) -> dict[str, list[
 
 
 def target_source(target: Target) -> str:
-    return f"{PurePosixPath('src/main/java', *target.target_class.split('.'))}.java"
+    return (target.module / SOURCE_ROOT / class_path(target.target_class)).as_posix()
 
 
-def recorded_combinations(target: Target, report_name: str) -> list[dict[str, Any]]:
+def recorded_combinations(
+    target: Target, report_name: str, source_encoding: str = "UTF-8"
+) -> list[dict[str, Any]]:
     """重跑候選測試，取得受測方法實際收到的 enum 與 boolean 參數。"""
-    java_home, classpath, runner = maven_test_environment(target.worktree, report_name)
+    java_home, classpath, runner = maven_test_environment(target.project, report_name)
     with tempfile.TemporaryDirectory(prefix="opencode-combinations-") as work:
         result = run_java_tool(
             java_home,
@@ -761,6 +704,7 @@ def recorded_combinations(target: Target, report_name: str) -> list[dict[str, An
             [target_source(target), target.candidate_class, classpath, work, str(runner)],
             cwd=target.worktree,
             timeout=MAVEN_TIMEOUT_SECONDS,
+            source_encoding=source_encoding,
         )
     try:
         report = json.loads(result.stdout)
@@ -779,8 +723,10 @@ class MutationRun(NamedTuple):
     survivors: list[Survivor]
 
 
-def run_mutation_tests(target: Target, report_name: str) -> MutationRun:
-    java_home, classpath, runner = maven_test_environment(target.worktree, report_name)
+def run_mutation_tests(
+    target: Target, report_name: str, source_encoding: str = "UTF-8"
+) -> MutationRun:
+    java_home, classpath, runner = maven_test_environment(target.project, report_name)
     with tempfile.TemporaryDirectory(prefix="opencode-mutation-") as work:
         result = run_java_tool(
             java_home,
@@ -796,6 +742,7 @@ def run_mutation_tests(target: Target, report_name: str) -> MutationRun:
             ],
             cwd=target.worktree,
             timeout=MUTATION_TIMEOUT_SECONDS,
+            source_encoding=source_encoding,
         )
     if result.returncode in (124, 130):
         nothing: MutationSummary = {"total": 0, "detected": 0, "timed_out": 0, "survived": 0}
@@ -828,15 +775,28 @@ def run_mutation_tests(target: Target, report_name: str) -> MutationRun:
 
 
 def run_lint(target: Target, java: JavaEnvironment) -> LintResult:
-    return lint_test(
-        target.worktree,
-        target.test_file,
-        target_source(target),
+    result = lint_test(
+        build_root(target.worktree, target.module),
+        str(target.worktree / target.test_file),
+        str(target.worktree / target_source(target)),
         java.home,
         java.version,
         run_command,
         child_environment(),
     )
+    encoding = java.settings.source_encoding
+    content = (target.worktree / target.test_file).read_text(encoding="utf-8")
+    lines = [n for n, line in enumerate(content.splitlines(), start=1) if not line.isascii()]
+    if lines and python_codec(encoding) != "utf-8":
+        result.violations.append(
+            {
+                "rule": "NonAsciiText",
+                "lines": lines,
+                "fix": f"專案以 {encoding} 編譯，測試檔是 UTF-8，中文會變成亂碼。"
+                "字串裡的中文改寫成 \\uXXXX，註解與名稱改用英文。",
+            }
+        )
+    return result
 
 
 def failure(
@@ -866,7 +826,7 @@ def validate(target: Target, data: dict[str, Any]) -> ValidationResult:
             unexpected_files=unexpected,
         )
     try:
-        java = resolve_java(target.worktree, run_command)
+        java = resolve_java(target.worktree, run_command, target.module)
     except JavaEnvironmentError as exc:
         if cancelled():
             return failure("cancelled", "單元測試工作已取消。", target)
@@ -913,7 +873,7 @@ def validate(target: Target, data: dict[str, Any]) -> ValidationResult:
         )
     if maven["exit_code"] != 0:
         failures = surefire_failures(
-            target.worktree, target.candidate_class, target.target_class
+            target.project, target.candidate_class, target.target_class
         )
         if failures["failures"]:
             return failure(
@@ -950,7 +910,7 @@ def validate(target: Target, data: dict[str, Any]) -> ValidationResult:
             validation=validation,
         )
 
-    summary = surefire_summary(target.worktree, target.candidate_class)
+    summary = surefire_summary(target.project, target.candidate_class)
     validation["candidate_tests"] = summary
     if summary["tests"] == 0 or summary["skipped"]:
         return failure(
@@ -976,7 +936,7 @@ def validate(target: Target, data: dict[str, Any]) -> ValidationResult:
     brief = data.get("brief")
     validation["rule_tests"] = rule_tests(brief, data, case_methods)
     try:
-        coverage = coverage_summary(target.worktree, target.target_class)
+        coverage = coverage_summary(target.project, target.target_class)
     except RequestError as exc:
         return failure("coverage-report-invalid", str(exc), target, validation=validation)
     validation["coverage"] = coverage
@@ -991,7 +951,9 @@ def validate(target: Target, data: dict[str, Any]) -> ValidationResult:
     try:
         validation["combinations"], untested = check_combinations(
             brief,
-            recorded_combinations(target, summary["reports"][0]),
+            recorded_combinations(
+                target, summary["reports"][0], java.settings.source_encoding
+            ),
             data.get("rule_issues", []),
         )
     except RequestError as exc:
@@ -1011,7 +973,9 @@ def validate(target: Target, data: dict[str, Any]) -> ValidationResult:
         )
 
     try:
-        exit_code, mutation, survivors = run_mutation_tests(target, summary["reports"][0])
+        exit_code, mutation, survivors = run_mutation_tests(
+            target, summary["reports"][0], java.settings.source_encoding
+        )
     except RequestError as exc:
         return failure("mutation-tool-failed", str(exc), target, validation=validation)
     if exit_code == 130:
@@ -1070,7 +1034,7 @@ def archive_attempt(
         (directory / "maven.log").write_text(result["maven_output"], encoding="utf-8")
     if test_content is not None:
         (directory / PurePosixPath(target.test_file).name).write_bytes(test_content)
-    reports = target.worktree / "target/surefire-reports"
+    reports = target.project / "target/surefire-reports"
     if reports.is_dir():
         shutil.copytree(reports, directory / "surefire-reports", dirs_exist_ok=True)
 

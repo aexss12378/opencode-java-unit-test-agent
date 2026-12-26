@@ -63,6 +63,7 @@ def write(repo: Path, name: str, code: str, *, test: bool = False) -> None:
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
     git(tmp_path, "init", "-q", "-b", "main")
+    (tmp_path / "pom.xml").write_text("<project/>")
     write(tmp_path, "app.Rule", f"class Rule {{{RULE}}}")
     write(tmp_path, "app.Point", "record Point(int x, int y) {}")
     commit(tmp_path)

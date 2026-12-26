@@ -60,7 +60,8 @@ cat "$(git rev-parse --git-common-dir)/opencode-unit-test-plan.md"
 
 - **合併前一定要有人看。** 程式能檢查測試有沒有執行、抓不抓得到錯，無法判斷預期結果或 Javadoc 內容對不對。
 - **不是沙箱。** AI 寫的測試會用你的帳號執行，讀得到你的檔案，也能連網路。需要隔離時，請在沒有帳密的容器裡執行。
-- 只支援 Maven 和 Claude Code。`/unit-test` 只處理根目錄的 `src/main/java`，不支援多模組專案。
+- 只支援 Maven 和 Claude Code；Gradle 和 Ant 專案會直接停下。多模組專案可以用，但原始碼要在各模組的 `src/main/java`。
+- 專案要先能用 Maven 編譯，而且已經加入 JUnit。工具會在寫測試前試跑一次，跑不起來就說明原因並停下。
 - 測試框架支援 JUnit 4 和 JUnit 5 以上，不支援 TestNG 和 Spock。
 - 只寫單元測試。資料庫查詢這類要接外部系統才測得到的程式，需要另外寫整合測試。
 - 不支援自架的 Azure DevOps Server。

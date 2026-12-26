@@ -12,20 +12,19 @@ import re
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from maven_layout import SOURCE_ROOT, TEST_ROOT, class_path, candidate_file
 from unit_test_feedback import concise_result
 from unit_test_records import Combinations, ValidationResult
 from unit_test_survivors import split_confirmed
-from unit_test_worktree import GIT_TIMEOUT_SECONDS
+from unit_test_worktree import GIT_TIMEOUT_SECONDS, WorktreeError
 from validate_unit_test import (
     RequestError,
     Target,
-    candidate_path,
     install_signal_handlers,
     run_command,
     validate,
 )
 
-TEST_ROOT = PurePosixPath("src/test/java")
 CASE_ID = re.compile(r"\bUT-[0-9]{3,}\b")
 
 
@@ -46,16 +45,18 @@ def changed_files(repo: Path, base: str) -> list[tuple[str, str]]:
 def target_for(repo: Path, status: str, path: str) -> Target | None:
     """只接受新增或修改 `XTest.java`，而且 X 必須是既有的正式類別。"""
     file = PurePosixPath(path)
-    if status not in ("A", "M") or TEST_ROOT not in file.parents:
+    match = re.fullmatch(rf"(?:(.+?)/)?{TEST_ROOT}/(.+)", path)
+    if status not in ("A", "M") or match is None:
         return None
+    module = PurePosixPath(match[1] or ".")
     if not file.name.endswith("Test.java"):
         return None
-    candidate = ".".join(file.relative_to(TEST_ROOT).with_suffix("").parts)
+    candidate = ".".join(PurePosixPath(match[2]).with_suffix("").parts)
     target_class = candidate.removesuffix("Test")
-    source = repo / "src/main/java" / f"{target_class.replace('.', '/')}.java"
-    if candidate_path(target_class) != file or not source.is_file():
+    source = repo / module / SOURCE_ROOT / class_path(target_class)
+    if candidate_file(module, target_class) != file or not source.is_file():
         return None
-    return Target(repo, ".", target_class, candidate, path)
+    return Target(repo, ".", target_class, candidate, path, module)
 
 
 def commit_messages(repo: Path, base: str, path: str) -> str:
@@ -112,7 +113,7 @@ def check(repo: Path, base: str, target: Target) -> dict[str, Any]:
             },
         )
         result, survivor_warnings = accept_confirmed(repo, base, target, result)
-    except (RequestError, OSError, UnicodeError) as exc:
+    except (RequestError, WorktreeError, OSError, UnicodeError) as exc:
         return {"status": "validation-failed", "message": str(exc)}
     validation = result.get("validation")
     combinations: Combinations | None = validation.get("combinations") if validation else None

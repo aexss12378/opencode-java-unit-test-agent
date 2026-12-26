@@ -14,9 +14,20 @@ import uuid
 from pathlib import Path
 from typing import Any, TypedDict
 
+import validate_unit_test
 from java_environment import JavaEnvironmentError, resolve_java
+from maven_layout import (
+    ROOT,
+    build_root,
+    find_module,
+    is_specification,
+    missing_pom_message,
+    source_modules,
+    candidate_file,
+)
+from probe_build import probe_once
 from read_unit_test_specs import check_specs
-from submit_unit_test import is_specification, location_problem
+from submit_unit_test import location_problem
 from unit_test_brief import build_brief, write_brief
 from unit_test_plan import (
     PlanError,
@@ -29,19 +40,16 @@ from unit_test_plan import (
     write_plan,
     write_report,
 )
-from unit_test_records import Assignment, Brief, JavaSummary, SkipEntry, TestEntry
+from unit_test_records import Assignment, Brief, SkipEntry, TestEntry
 from unit_test_worktree import WorktreeError, read_run, run_file, write_run
 
+RequestError = validate_unit_test.RequestError
 GIT_TIMEOUT_SECONDS = 120
 WORKTREE_DIRECTORY = "unit-test-worktrees"
 MAXIMUM_PROBLEMS = 10
 
 _ACTIVE_PROCESS: subprocess.Popen[str] | None = None
 _CANCEL_REQUESTED = False
-
-
-class RequestError(RuntimeError):
-    """可安全回傳給代理的輸入或環境錯誤。"""
 
 
 def terminate_process(process: subprocess.Popen[str]) -> None:
@@ -104,6 +112,8 @@ def run_command(
 def request_cancellation(_signum: int, _frame: object | None) -> None:
     global _CANCEL_REQUESTED
     _CANCEL_REQUESTED = True
+    # 試跑建置時，Maven 由驗證工具啟動。
+    validate_unit_test.request_cancellation(_signum, _frame)
     if _ACTIVE_PROCESS is not None:
         terminate_process(_ACTIVE_PROCESS)
 
@@ -126,11 +136,8 @@ def repo_root(value: str) -> Path:
     repo = Path(value).resolve()
     if not repo.is_dir():
         raise RequestError("專案根目錄不存在")
-    if not (repo / "pom.xml").is_file():
-        raise RequestError("專案根目錄缺少 pom.xml")
-    wrapper = repo / "mvnw"
-    if not wrapper.is_file() or not os.access(wrapper, os.X_OK):
-        raise RequestError("專案根目錄需要可執行的 mvnw")
+    if not any((repo / module / "pom.xml").is_file() for module in source_modules(repo)):
+        raise RequestError(missing_pom_message(repo, ROOT))
     return repo
 
 
@@ -177,7 +184,7 @@ def ignore_worktrees(repo: Path) -> None:
 
 class Prepared(TypedDict):
     run_id: str
-    java: JavaSummary
+    java: list[dict[str, Any]]
     worktrees: list[Assignment]
 
 
@@ -189,7 +196,11 @@ def prepare(repo: Path, targets: list[str]) -> Prepared:
     ignore_worktrees(repo)
 
     # 缺少 JDK 時在這裡就停止，不要等子代理寫完測試才發現無法驗證。
-    java = resolve_java(repo, run_command)
+    modules = {name: find_module(repo, name) for name in targets}
+    environments = {}
+    for module in dict.fromkeys(modules.values()):
+        build_root(repo, module)
+        environments[module] = resolve_java(repo, run_command, module)
 
     head = git(repo, "rev-parse", "HEAD")
     root = repo / WORKTREE_DIRECTORY
@@ -221,13 +232,20 @@ def prepare(repo: Path, targets: list[str]) -> Prepared:
                 remove_worktree(repo, worktree)
                 raise command_failure(result, f"無法建立 {target_class} 的工作樹")
             created.append(worktree)
+        first = {modules[name]: (name, worktree) for name, worktree, _ in reversed(planned)}
+        for module, (name, worktree) in first.items():
+            probe_once(repo, head, worktree, module, name, environments[module])
     except Exception:
         for worktree in reversed(created):
             remove_worktree(repo, worktree)
         raise
 
     worktrees: list[Assignment] = [
-        {"target_class": target_class, "worktree": relative}
+        {
+            "target_class": target_class,
+            "worktree": relative,
+            "test_file": candidate_file(modules[target_class], target_class).as_posix(),
+        }
         for target_class, _, relative in planned
     ]
     run_id = uuid.uuid4().hex[:8]
@@ -241,7 +259,9 @@ def prepare(repo: Path, targets: list[str]) -> Prepared:
             "finished": False,
         },
     )
-    return {"run_id": run_id, "java": java.summary(), "worktrees": worktrees}
+    return {"run_id": run_id, "java": [
+            {"module": str(module), **java.summary()} for module, java in environments.items()
+        ], "worktrees": worktrees}
 
 
 def build_briefs(repo: Path, targets: list[dict[str, Any]]) -> dict[str, Brief]:

@@ -16,6 +16,7 @@ from unit_test_fixtures import (
     inventory_item,
     plan_classes,
     save_inventory,
+    skip_probe,
     source_path,
     workspace_targets,
 )
@@ -64,6 +65,7 @@ def repo(tmp_path: Path) -> Path:
     git(tmp_path, "init", "-q", "-b", "main")
     git(tmp_path, "add", "-A")
     git(tmp_path, "commit", "-qm", "test")
+    skip_probe(tmp_path)
     return tmp_path
 
 
@@ -130,6 +132,7 @@ def test_decision_expires_when_source_changes(repo: Path) -> None:
     plan_tests(repo, {"targets": [A], "skipped": [skip(B), skip(C)]})
     (repo / source_path(B)).write_text("class B {\n    void run() { int x; }\n}\n")
     git(repo, "commit", "-qam", "change")
+    skip_probe(repo)
     with pytest.raises(PlanError, match="重新呼叫 rank_unit_test_targets"):
         plan_tests(repo, {"targets": [], "skipped": []})
     inventory(repo)

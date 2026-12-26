@@ -8,7 +8,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from submit_unit_test import git, is_specification, location_problem, resolve_location
+from maven_layout import is_source, is_specification, read_source, source_path
+from submit_unit_test import location_problem, resolve_location
 from unit_test_records import PassedSubmission
 from unit_test_survivors import (
     NO_EFFECT,
@@ -28,7 +29,6 @@ from unit_test_worktree import (
 from validate_unit_test import RequestError, install_signal_handlers
 
 CONTEXT_LINES = 3
-SOURCE_ROOT = "src/main/java"
 
 
 def submissions(repo: Path, run_id: str) -> dict[str, tuple[Path, PassedSubmission]]:
@@ -52,9 +52,8 @@ def submissions(repo: Path, run_id: str) -> dict[str, tuple[Path, PassedSubmissi
     return found
 
 
-def source_lines(worktree: Path, commit: str, target_class: str, line: int) -> list[str]:
-    path = f"{SOURCE_ROOT}/{target_class.replace('.', '/')}.java"
-    lines = git(worktree, "show", f"{commit}:{path}").splitlines()
+def source_lines(worktree: Path, target_class: str, line: int) -> list[str]:
+    lines = read_source(worktree / source_path(worktree, target_class)).splitlines()
     first = max(1, line - CONTEXT_LINES)
     return [
         f"{number}: {text}"
@@ -68,7 +67,7 @@ def evidence_problems(worktree: Path, review: dict[str, Any]) -> list[str]:
         problem for place in evidence if (problem := location_problem(worktree, place))
     ]
     if review["verdict"] == NO_EFFECT and not any(
-        place.startswith(f"{SOURCE_ROOT}/") for place in evidence
+        is_source(place) for place in evidence
     ):
         problems.append("no-effect 的 evidence 必須指出讓改法沒有差別的程式，例如呼叫端或被呼叫的方法")
     if review["verdict"] == SPEC_CONFLICT and not any(map(is_specification, evidence)):
@@ -126,7 +125,7 @@ def review(repo: Path, run_id: str, reviews: list[dict[str, Any]]) -> dict[str, 
                 "claim": item["claim"],
                 "claim_reason": item["claim_reason"],
                 "source": source_lines(
-                    worktree, submission["commit_sha"], target_class, item["line"]
+                    worktree, target_class, item["line"]
                 ),
             }
             for item in survivors

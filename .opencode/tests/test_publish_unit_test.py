@@ -16,6 +16,7 @@ from unit_test_fixtures import (
     inventory_item,
     plan_classes,
     save_inventory,
+    skip_probe,
     workspace_targets,
 )
 from plan_unit_tests import plan_tests
@@ -181,6 +182,7 @@ class SubmitAndPublishTest(unittest.TestCase):
             self.write(f"src/main/java/shop/{name.replace('.', '/')}.java", "class X { void run() {} }\n")
         self.git("add", ".")
         self.git("commit", "-qm", "fixture")
+        skip_probe(self.repo)
         self.git("remote", "add", "origin", str(self.bare))
         self.git("push", "-qu", "origin", "main")
 

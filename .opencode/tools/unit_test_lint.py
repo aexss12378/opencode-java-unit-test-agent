@@ -19,6 +19,7 @@ from java_environment import (
     ToolNetworkError,
     tool_classpath,
 )
+from maven_layout import read_source
 from unit_test_records import LintViolation
 
 LINT_DIRECTORY = Path(__file__).resolve().parent / "lint"
@@ -93,6 +94,7 @@ def run_pmd(
             f"--use-version=java-{min(java_version, NEWEST_JAVA)}",
             f"--rulesets={LINT_DIRECTORY / 'ruleset.xml'}",
             f"--file-list={file_list}",
+            "--encoding=UTF-8",
             "--format=json",
             f"--report-file={report}",
         ],
@@ -127,8 +129,13 @@ def lint_test(
         test.write_text(
             re.sub(r"\bSuppressWarnings\b", "IgnoredWarnings", source), encoding="utf-8"
         )
-        target = project / target_file
-        files = [test, *([target] if target.is_file() else [])]
+        files = [test]
+        if (project / target_file).is_file():
+            # PMD 只能指定一種編碼，因此受測類別也改用 UTF-8 副本。
+            target = work / "target" / Path(target_file).name
+            target.parent.mkdir()
+            target.write_text(read_source(project / target_file), encoding="utf-8")
+            files.append(target)
         classpath = pmd_classpath(project, work, java_home, run, environment)
         report = run_pmd(files, work, classpath, java_home, java_version, run, environment)
 

@@ -28,6 +28,16 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 import tree_sitter_java
+from maven_layout import (
+    ROOT,
+    SOURCE_ROOT,
+    documentation_files,
+    missing_pom_message,
+    read_source,
+    source_modules,
+    candidate_file,
+    unsupported_modules,
+)
 from tree_sitter import Language, Node, Parser
 from read_unit_test_specs import forget_reading
 from unit_test_plan import (
@@ -51,7 +61,6 @@ from unit_test_plan import (
 from unit_test_records import Inventory
 from unit_test_worktree import WorktreeError, content_hash
 
-SOURCE_ROOT = PurePosixPath("src/main/java")
 BRANCH_PREFIX = "opencode/unit-test"
 # 一次列出的上限；其餘在這批決定後再盤點，避免清單太長而看漏。
 MAX_SHOWN = 100
@@ -156,10 +165,12 @@ EXCLUDED_DATABASE = "只呼叫資料庫，沒有自己的判斷，請用整合�
 EXCLUDED_WEB = "只轉接 HTTP，沒有自己的判斷，請用 Web 層測試"
 EXCLUDED_NO_LOGIC = "沒有判斷、計算或驗證，例如資料類別、單純轉換或轉呼叫"
 EXCLUDED_NO_TYPE = "檔案內沒有同名型別或無法解析"
+EXCLUDED_NOT_MAVEN = "所在目錄沒有 pom.xml，不是 Maven 模組"
+EXCLUDED_DUPLICATE = "多個模組有同名類別，無法判斷要測哪一個"
 EXCLUDED_SHARED_FILE = "寫在其他型別的檔案裡，驗證工具不支援，請先拆成獨立檔案"
 
 
-UNSUPPORTED = {EXCLUDED_NO_TYPE, EXCLUDED_SHARED_FILE}
+UNSUPPORTED = {EXCLUDED_NO_TYPE, EXCLUDED_SHARED_FILE, EXCLUDED_DUPLICATE, EXCLUDED_NOT_MAVEN}
 DOUBTFUL = {EXCLUDED_NO_LOGIC, EXCLUDED_WEB, EXCLUDED_DATABASE}
 
 
@@ -171,6 +182,7 @@ class RequestError(RuntimeError):
 class JavaType:
     name: str
     source: PurePosixPath
+    module: PurePosixPath = ROOT
     factor: float = 1
     users: int = 0
     signals: Counter[str] = field(default_factory=Counter)
@@ -192,9 +204,7 @@ class JavaType:
 
     @property
     def test_file(self) -> PurePosixPath:
-        return PurePosixPath("src/test/java", *self.name.split(".")).with_name(
-            f"{self.simple_name}Test.java"
-        )
+        return candidate_file(self.module, self.name)
 
     @property
     def reason(self) -> str:
@@ -446,26 +456,33 @@ def classify_type(
 
 
 def scan(repo: Path) -> list[JavaType]:
-    source_root = repo / SOURCE_ROOT
-    if not source_root.is_dir():
-        raise RequestError(f"專案根目錄沒有 {SOURCE_ROOT}；目前不支援多模組專案")
+    modules = source_modules(repo)
+    if not any((repo / module / "pom.xml").is_file() for module in modules):
+        if not (repo / "pom.xml").is_file():
+            raise RequestError(missing_pom_message(repo, ROOT))
+        raise RequestError(f"找不到 {SOURCE_ROOT}；目前只支援 Maven 標準目錄")
     parser = Parser(Language(tree_sitter_java.language()))
     specs = read_specs(repo)
     types: list[JavaType] = []
     users: Counter[str] = Counter()
-    for path in sorted(source_root.rglob("*.java")):
+    paths = [
+        (item, path)
+        for item in modules
+        for path in sorted((repo / item / SOURCE_ROOT).rglob("*.java"))
+    ]
+    for module, path in paths:
         if path.name in ("package-info.java", "module-info.java"):
             continue
-        relative = path.relative_to(source_root)
-        content = path.read_bytes()
-        source_text = content.decode("utf-8", "replace")
+        relative = path.relative_to(repo / module / SOURCE_ROOT)
+        source_text = read_source(path)
+        content = source_text.encode()
         code = re.sub(
             r"^\s*(?:import|package)\s.*$", "", source_text, flags=re.MULTILINE
         )
         users.update(set(re.findall(r"\b[A-Z]\w*", code)) - {path.stem})
         found = analyze(
             ".".join(relative.with_suffix("").parts),
-            SOURCE_ROOT / relative.as_posix(),
+            module / SOURCE_ROOT / relative.as_posix(),
             content,
             parser,
         )
@@ -474,23 +491,30 @@ def scan(repo: Path) -> list[JavaType]:
             for spec, words in specs.items()
             if spec in source_text or path.stem in words
         }
+        for java_type in found:
+            java_type.module = module
+            if not (repo / module / "pom.xml").is_file():
+                java_type.excluded = EXCLUDED_NOT_MAVEN
         found[0].has_test = (repo / found[0].test_file).is_file()
         types.extend(found)
     for java_type in types:
         java_type.users = users[java_type.simple_name]
-    return types
+    # 計畫以類別全名記錄，同名時只留一項並標成不支援。
+    unique = {java_type.name: java_type for java_type in types}
+    for name, count in Counter(java_type.name for java_type in types).items():
+        if count > 1:
+            unique[name].excluded = EXCLUDED_DUPLICATE
+    return list(unique.values())
 
 
 def read_specs(repo: Path) -> dict[str, set[str]]:
     """回傳規格檔路徑與其中出現的字詞，用來找出點名某個型別的規格。"""
-    paths = [*repo.glob("README*"), *repo.glob("docs/**/*")]
     return {
         path.relative_to(repo).as_posix(): set(
-            re.findall(r"[A-Za-z_]\w*", path.read_text("utf-8", "replace"), re.ASCII)
+            re.findall(r"[A-Za-z_]\w*", read_source(path), re.ASCII)
         )
-        for path in sorted(paths)
-        if path.is_file()
-        and path.suffix.lower() in ("", ".adoc", ".md", ".rst", ".txt")
+        for path in documentation_files(repo)
+        if path.suffix.lower() in ("", ".adoc", ".md", ".rst", ".txt")
     }
 
 
@@ -521,7 +545,7 @@ def mark_test_branches(repo: Path, types: list[JavaType]) -> None:
     for ref in refs:
         if f"{BRANCH_PREFIX}/" not in ref:
             continue
-        files = git(repo, "ls-tree", "-r", "--name-only", ref, "--", "src/test/java")
+        files = git(repo, "ls-tree", "-r", "--name-only", ref)
         for path in files.splitlines():
             if path in waiting:
                 waiting[path].test_branch = ref
@@ -547,7 +571,7 @@ def changed_sources(repo: Path, reference: str) -> set[str]:
             "--diff-filter=d",
             f"{commit}...HEAD",
             "--",
-            str(SOURCE_ROOT),
+            f":(glob)**/{SOURCE_ROOT}/**",
         ).splitlines()
     )
 
@@ -578,7 +602,8 @@ def rank(repo: Path, request: dict[str, Any]) -> dict[str, Any]:
     named, pool = match_scope(types, scope) if scope else ([], types)
     unsupported = [t.name for t in named if t.excluded in UNSUPPORTED]
     if unsupported:
-        raise RequestError(f"驗證工具只支援有同名檔案的型別：{'、'.join(unsupported)}")
+        raise RequestError(f"驗證工具只支援有同名檔案、而且只出現在一個模組的型別："
+            f"{'、'.join(unsupported)}")
     changed_since = request.get("changed_since")
     if changed_since:
         changed = changed_sources(repo, changed_since)
@@ -640,6 +665,7 @@ def rank(repo: Path, request: dict[str, Any]) -> dict[str, Any]:
         "already_tested": preview(covered),
         "skipped_before": sum(state.status == SKIPPED for state in states.values()),
         "excluded": excluded_groups(types, states),
+        "unsupported_modules": unsupported_modules(repo),
         # 工作樹共用同一個 Git 目錄；寫在那裡不會弄髒工作目錄，準備工具才能執行。
         "report": write_report(repo, inventory, plan, states),
     }

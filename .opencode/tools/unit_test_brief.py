@@ -9,11 +9,11 @@ from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal, cast
 
+from maven_layout import SOURCE_ROOT, is_source, source_modules
 from unit_test_records import Brief, BriefRule
 from unit_test_worktree import brief_file, read_record, write_record
 
 BATCH_SIZE = 5
-SOURCE_ROOT = "src/main/java"
 
 
 def read_brief(worktree: Path) -> Brief | None:
@@ -28,7 +28,8 @@ def type_exists(repo: Path, name: str) -> bool:
     """接受頂層型別與寫在其他型別裡面的巢狀型別。"""
     parts = name.split(".")
     return any(
-        (repo / PurePosixPath(SOURCE_ROOT, *parts[:end]).with_suffix(".java")).is_file()
+        (repo / module / SOURCE_ROOT / PurePosixPath(*parts[:end]).with_suffix(".java")).is_file()
+        for module in source_modules(repo)
         for end in range(len(parts), 0, -1)
     )
 
@@ -59,7 +60,7 @@ def build_brief(
         basis: Literal["spec", "code"] = "spec" if is_specification(source) else "code"
         # 含 .. 的路徑可能借規格資料夾的名義指到別的檔案。
         if ".." in PurePosixPath(source).parts or (
-            basis == "code" and not source.startswith(f"{SOURCE_ROOT}/")
+            basis == "code" and not is_source(source)
         ):
             problems.append(
                 f"規則出處必須是規格檔行號或 {SOURCE_ROOT} 的方法：{source}"
