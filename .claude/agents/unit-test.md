@@ -90,9 +90,6 @@ tools: Read, Glob, Grep, Edit, Write, mcp__unit-test__read_unit_test_brief, mcp_
 - 斷言具體的值、狀態或例外型別，不得只檢查非空或沒有拋出例外。規格要求訊息時才驗證例外訊息。
 - 結果與例外使用 AssertJ 的 `assertThat`、`assertThatThrownBy`；專案沒有 AssertJ 時才用 JUnit 斷言。
 - 受測物件使用 `new` 與建構子建立，不使用 `@InjectMocks`。設定類 record、值物件與資料物件直接用真實物件，不使用 mock。
-- 其他相依物件也先考慮用真的：能直接用 `new` 建立、執行快、結果固定、不碰外部資源，就用真實物件。資料庫、網路、訊息佇列、時間這類才用 mock。
-- 不直接 mock 第三方套件的類別，改 mock 專案自己包裝它的介面；專案沒有包裝時才例外，並寫進 `untested` 說明替身的行為未經核對。
-- `verify(...)` 只用在會改變狀態的動作，例如儲存、刪除、發送事件。查詢只設定回傳值，再斷言結果；查詢次數本身是規則時（例如快取）才寫 `times(n)`。
 - `when(...)` 與要求「有呼叫」的 `verify(...)` 傳入實際值，不用 `any()`，否則傳錯參數也會通過。`verify(..., never())` 相反：使用 `any()`、`anyString()`、`anyInt()` 等比對器，才能擋下任何參數的呼叫。
 - 相依物件收到的物件是受測類別自行組成時，用 `ArgumentCaptor` 取出並逐欄斷言。
 - 規格寫「不得呼叫」時，對每個被點名的相依物件都寫 `verify(..., never())`。
