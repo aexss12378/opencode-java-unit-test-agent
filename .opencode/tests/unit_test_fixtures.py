@@ -12,7 +12,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from plan_unit_tests import plan_tests
 from read_unit_test_specs import read_part, specification_files
 from unit_test_plan import write_inventory
-from unit_test_worktree import content_hash
+from probe_build import RECORD_NAME
+from unit_test_worktree import content_hash, write_record
 
 
 def inventory_item(repo: Path, name: str, **changes: Any) -> dict[str, Any]:
@@ -85,3 +86,11 @@ def account_for_specs(repo: Path, targets: list[dict[str, Any]]) -> list[dict[st
         for path in specification_files(repo)[0]
         if path not in cited
     ]
+
+
+def skip_probe(repo: Path) -> None:
+    """當作這個提交已經試跑過建置；使用假 Maven 的測試不需要真的建置。"""
+    head = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"], check=True, capture_output=True, text=True
+    ).stdout.strip()
+    write_record(repo / ".git" / RECORD_NAME, {"commit": head, "modules": ["."]})

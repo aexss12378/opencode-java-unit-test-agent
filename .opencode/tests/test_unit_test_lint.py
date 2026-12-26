@@ -431,6 +431,7 @@ class ValidationStatusTest(unittest.TestCase):
             test_file = root / "src/test/java/example/FooTest.java"
             test_file.parent.mkdir(parents=True)
             test_file.write_text("// UT-001", encoding="utf-8")
+            (root / "pom.xml").write_text("<project/>")
             target = Target(
                 root, "unit-test-worktrees/foo", "example.Foo", "example.FooTest",
                 "src/test/java/example/FooTest.java",

@@ -290,6 +290,7 @@ def summarize(mutations: list[Mutation], source: str) -> tuple[MutationSummary, 
 
 
 def run_mutation_tests(
+    worktree: Path,
     project: Path,
     source_file: str,
     target_class: str,
@@ -300,7 +301,9 @@ def run_mutation_tests(
     branching: set[tuple[str, str]],
     run: RunCommand,
     environment: dict[str, str],
+    source_encoding: str = "UTF-8",
 ) -> MutationRun:
+    """`worktree` 有 Maven Wrapper；`project` 是受測類別所在的模組。"""
     entries = test_classpath.split(os.pathsep)
     with tempfile.TemporaryDirectory(prefix="opencode-mutation-") as temporary:
         work = Path(temporary).resolve()
@@ -309,7 +312,7 @@ def run_mutation_tests(
             version = JAVA_8_PIT_VERSION
         try:
             downloaded = tool_classpath(
-                project,
+                worktree,
                 PIT_DIRECTORY / "pom.xml",
                 work,
                 java_home,
@@ -391,7 +394,7 @@ def run_mutation_tests(
             return process.returncode == 0
 
         mutations = recheck_static_initializers(mutations, report / "export", passes)
-    source = (project / source_file).read_text(encoding="utf-8")
+    source = (worktree / source_file).read_text(encoding=source_encoding)
     if any(Path(entry).name.startswith("lombok-") for entry in entries):
         mutations = [item for item in mutations if not generated_by_lombok(item, source)]
     mutations = [item for item in mutations if not ignored(item, source)]

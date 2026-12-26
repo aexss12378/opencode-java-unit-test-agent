@@ -309,6 +309,8 @@ Submission: TypeAlias = BlockedSubmission | PassedSubmission
 class Assignment(TypedDict):
     target_class: str
     worktree: str
+    # 舊版留下的紀錄沒有這一項。
+    test_file: NotRequired[str]
 
 
 class PullRequest(TypedDict):

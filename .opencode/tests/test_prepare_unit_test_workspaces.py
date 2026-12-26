@@ -14,7 +14,7 @@ from unittest.mock import patch
 TOOLS = Path(__file__).resolve().parents[1] / "tools"
 sys.path.insert(0, str(TOOLS))
 
-from unit_test_fixtures import plan_classes, workspace_targets
+from unit_test_fixtures import plan_classes, skip_probe, workspace_targets
 from prepare_unit_test_workspaces import (
     WORKTREE_DIRECTORY,
     RequestError,
@@ -56,12 +56,7 @@ class PrepareUnitTestWorkspacesTest(unittest.TestCase):
             f"{WORKTREE_DIRECTORY}/\n", encoding="utf-8"
         )
         for name in TARGETS:
-            simple_name = name.rsplit(".", 1)[-1]
-            source = self.repo / f"src/main/java/example/{simple_name}.java"
-            source.parent.mkdir(parents=True, exist_ok=True)
-            source.write_text(
-                f"class {simple_name} {{\n    void run() {{}}\n}}\n", encoding="utf-8"
-            )
+            self.write_source(name)
         self.git("init", "-q")
         self.git("config", "user.name", "Test")
         self.git("config", "user.email", "test@example.com")
@@ -75,9 +70,15 @@ class PrepareUnitTestWorkspacesTest(unittest.TestCase):
             text=True,
         ).stdout.strip()
 
+    def write_source(self, name: str) -> None:
+        source = self.repo.joinpath("src/main/java", *name.split(".")).with_suffix(".java")
+        source.parent.mkdir(parents=True, exist_ok=True)
+        source.write_text(f"class {source.stem} {{\n    void run() {{}}\n}}\n", encoding="utf-8")
+
     def commit(self) -> None:
         self.git("add", "-A")
         self.git("commit", "-q", "-m", "test")
+        skip_probe(self.repo)
 
     def on_second_worktree(self, action: str) -> None:
         """第二個工作樹簽出檔案後執行 action；此時它已在磁碟上並完成登記。"""
@@ -132,6 +133,9 @@ class PrepareUnitTestWorkspacesTest(unittest.TestCase):
     def test_same_simple_name_in_different_packages_gets_separate_worktrees(
         self,
     ) -> None:
+        for package in ("a", "b"):
+            self.write_source(f"{package}.Foo")
+        self.commit()
         result = prepare(self.repo, ["a.Foo", "b.Foo"])
 
         self.assertEqual(len({item["worktree"] for item in result["worktrees"]}), 2)
@@ -151,7 +155,7 @@ class PrepareUnitTestWorkspacesTest(unittest.TestCase):
         self.assert_no_worktree_left()
 
     def test_failure_midway_keeps_worktrees_from_earlier_runs(self) -> None:
-        earlier = prepare(self.repo, ["example.Earlier"])["worktrees"][0]["worktree"]
+        earlier = prepare(self.repo, ["example.Foo"])["worktrees"][0]["worktree"]
         draft = self.repo / earlier / "Draft.java"
         draft.write_text("class Draft {}\n", encoding="utf-8")
         self.on_second_worktree("exit 1")
@@ -206,16 +210,16 @@ class PrepareUnitTestWorkspacesTest(unittest.TestCase):
         with self.assertRaisesRegex(RequestError, "不得重複"):
             prepare_batch(self.repo, targets, [])
 
-    def test_repo_root_requires_pom_and_executable_wrapper(self) -> None:
+    def test_repo_root_requires_a_maven_project(self) -> None:
         self.assertEqual(repo_root(str(self.repo)), self.repo)
 
-        (self.repo / "mvnw").chmod(0o644)
-        with self.assertRaisesRegex(RequestError, "mvnw"):
-            repo_root(str(self.repo))
-
         (self.repo / "pom.xml").unlink()
-        with self.assertRaisesRegex(RequestError, "pom.xml"):
+        with self.assertRaisesRegex(RequestError, "沒有 pom.xml"):
             repo_root(str(self.repo))
+        for name, tool in (("build.xml", "Ant"), ("build.gradle.kts", "Gradle")):
+            (self.repo / name).write_text("")
+            with self.assertRaisesRegex(RequestError, f"使用 {tool} 建置；目前只支援 Maven"):
+                repo_root(str(self.repo))
 
         with self.assertRaisesRegex(RequestError, "不存在"):
             repo_root(str(self.repo / "missing"))

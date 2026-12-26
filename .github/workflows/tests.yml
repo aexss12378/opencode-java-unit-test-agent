@@ -70,6 +70,7 @@ jobs:
         run: >-
           uv run --locked --python 3.13 pytest -n auto --dist worksteal .opencode/tests
           --deselect .opencode/tests/test_java_environment.py::LtsProjectsTest
+          --deselect .opencode/tests/test_project_shapes.py::ProjectShapesTest
         env:
           FORBID_SKIPS: "1"
 
@@ -115,11 +116,40 @@ jobs:
         env:
           JAVA_VERSIONS_TEST: "1"
 
+  project-shapes:
+    name: 各種專案結構
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # 快取的理由見上方 java-versions。
+      - name: 使用自己的 Maven 快取
+        run: |
+          mkdir -p cache-key/.mvn/wrapper
+          sha256sum .opencode/tests/test_project_shapes.py .opencode/tools/lint/pom.xml \
+            .opencode/tools/unit_test_mutation.py .opencode/tools/pit/pom.xml \
+            > cache-key/.mvn/wrapper/maven-wrapper.properties
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+          cache-dependency-path: cache-key/.mvn/wrapper/maven-wrapper.properties
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - run: uv run --locked --python 3.13 pytest -n 4 .opencode/tests/test_project_shapes.py
+        env:
+          JAVA_VERSIONS_TEST: "1"
+          FORBID_SKIPS: "1"
+
   # GitHub 的必過檢查只要設定這一項；新增工作時由 test_repository.py 確認有列進 needs。
   passed:
     name: 全部檢查通過
     if: ${{ always() }}
-    needs: [static, test, java-versions]
+    needs: [static, test, java-versions, project-shapes]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

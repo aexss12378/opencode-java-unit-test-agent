@@ -98,7 +98,7 @@ class LombokMutationTest(unittest.TestCase):
                 cwd=root, check=True, capture_output=True,
             )
             return run_mutation_tests(
-                root, source, "example.Loan", "example.LoanTest",
+                root, root, source, "example.Loan", "example.LoanTest",
                 Path(shutil.which("javac") or "").resolve().parents[1],
                 classpath, JAVA_TOOLS / "CandidateTestRunner.java", set(), run_command, child_environment(),
             )

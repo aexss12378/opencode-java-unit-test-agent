@@ -13,6 +13,7 @@ import sys
 from pathlib import Path
 from typing import Any, cast
 
+from maven_layout import documentation_files, read_source
 from unit_test_records import SpecReading, UnusedSpec
 from unit_test_worktree import WorktreeError, git_directory, read_record, write_record
 
@@ -28,8 +29,8 @@ UNREADABLE_SUFFIXES = {
 def specification_files(repo: Path) -> tuple[list[str], list[str]]:
     """回傳（讀得出文字的規格, 讀不出的文件）。"""
     readable, unreadable = [], []
-    for path in sorted({*repo.glob("README*"), *repo.glob("docs/**/*")}):
-        if not path.is_file() or not path.resolve().is_relative_to(repo):
+    for path in documentation_files(repo):
+        if not path.resolve().is_relative_to(repo):
             continue
         name = path.relative_to(repo).as_posix()
         suffix = path.suffix.lower()
@@ -41,7 +42,7 @@ def specification_files(repo: Path) -> tuple[list[str], list[str]]:
 
 
 def read_text(repo: Path, name: str) -> str:
-    return (repo / name).read_text(encoding="utf-8", errors="replace")
+    return read_source(repo / name)
 
 
 def split_parts(repo: Path, names: list[str]) -> list[str]:

@@ -579,8 +579,8 @@ def validate(repo: Path, payload: dict[str, Any]) -> dict[str, Any]:
 
     java = resolve_java(worktree, run_command)
     environment = {**os.environ, "JAVA_HOME": str(java.home)}
-    maven = "mvn" if maven_command(worktree) == "mvn" else "./mvnw"
-    arguments = [maven, "-B", "-DskipTests", "compile"]
+    maven = [name.replace(f"{worktree}/", "./") for name in maven_command(worktree)]
+    arguments = [*maven, "-B", "-DskipTests", "compile"]
     output = command(
         arguments,
         cwd=worktree,
@@ -594,7 +594,7 @@ def validate(repo: Path, payload: dict[str, Any]) -> dict[str, Any]:
         for pom in worktree.rglob("pom.xml")
         if "target" not in pom.parts
     ):
-        arguments = [maven, "-B", "-DskipTests", "javadoc:javadoc"]
+        arguments = [*maven, "-B", "-DskipTests", "javadoc:javadoc"]
         output = command(
             arguments,
             cwd=worktree,

@@ -9,6 +9,7 @@ import com.sun.source.util.Trees;
 import java.io.File;
 import java.io.IOException;
 import java.io.StringWriter;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -91,7 +92,7 @@ public final class CombinationChecker {
         Path work = Paths.get(arguments[3]);
         Path runnerSource = Paths.get(arguments[4]);
 
-        String source = read(sourceFile);
+        String source = readTarget(sourceFile);
         List<Method> methods = methods(sourceFile, source, classpath);
         if (methods.isEmpty()) {
             System.out.println("{\"methods\":[]}");
@@ -233,6 +234,12 @@ public final class CombinationChecker {
 
     private static String read(Path file) throws IOException {
         return new String(Files.readAllBytes(file), StandardCharsets.UTF_8);
+    }
+
+    /** 受測專案的原始碼不一定是 UTF-8。 */
+    private static String readTarget(Path file) throws IOException {
+        return new String(Files.readAllBytes(file),
+                Charset.forName(System.getProperty("opencode.sourceEncoding", "UTF-8")));
     }
 
     private static void fail(String message) {
