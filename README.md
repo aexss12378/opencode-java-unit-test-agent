@@ -144,7 +144,7 @@ python3 .claude/sync_unit_test_prompts.py
 
 - 由 Maven 展開 `pom.xml`（含 parent 與 profile）後，讀取專案宣告的 Java 版本，再使用本機相同版本的 JDK 編譯、測試與做突變測試。
 - 會依序尋找 `JAVA_HOME`、`PATH`、`JAVA_HOME_<版本>_*` 環境變數，以及 Linux、macOS、Homebrew、SDKMAN 與 IntelliJ 的常見安裝位置。
-- 找不到相同版本時，改用較新的 JDK，並在結果註明「專案宣告哪一版、實際用哪一版」。只有較舊的 JDK 時，在建立工作樹之前就停止，並說明缺哪一版。不會自動安裝 JDK。
+- 找不到相同版本時就停止，並說明專案需要哪一版、本機有哪些版本；不會改用其他版本，也不會自動安裝 JDK。單元測試流程在建立工作樹之前檢查，Javadoc 流程在驗證時檢查。
 - 專案沒有宣告 Java 版本時，使用目前的 JDK。
 - 專案的 JaCoCo 太舊、無法分析所用的 JDK，或 Surefire 低於 2.22.2 時，只在驗證用的暫存 POM 換成最低可用版本，不會修改專案的 `pom.xml`；完整驗證結果的 `validation.java.plugin_upgrades` 會列出更換前後的版本。
 
@@ -153,6 +153,8 @@ python3 .claude/sync_unit_test_prompts.py
 ```bash
 git config opencode.javaHome /path/to/jdk-17
 ```
+
+指定後一律使用這個 JDK，版本和專案宣告的不同時會在結果註明。
 
 這個設定只存在本機的 `.git/config`，不會被提交。Lombok、Mockito 等套件是否支援所用的 JDK，仍由專案自己的版本決定。Javadoc 流程（`/javadoc`）以同樣方式選 JDK，用來執行 Maven 編譯與 Javadoc 檢查。多模組專案以根目錄 `pom.xml` 宣告的版本為準。
 
