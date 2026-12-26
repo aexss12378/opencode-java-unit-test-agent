@@ -71,7 +71,7 @@ def test_worker_cannot_edit_through_symlink(project: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "agent", ["unit-test", "unit-test-orchestrator", "unit-test-spec"]
+    "agent", ["unit-test", "unit-test-orchestrator", "unit-test-spec", "unit-test-why"]
 )
 def test_reads_stay_inside_project(project: Path, agent: str) -> None:
     assert decision(project, agent, "Read", file_path="docs/rules.md") == "allow"
@@ -119,14 +119,16 @@ def test_each_agent_only_gets_its_own_tools(project: Path) -> None:
         "review_unit_test_survivors": orchestrator,
         "publish_unit_test": orchestrator,
         "ask_spec_question": "unit-test-spec",
+        "find_rule_changes": "unit-test-why",
+        "record_rule_change": "unit-test-why",
     }.items():
-        for agent in ("unit-test", orchestrator, "unit-test-spec", "Explore", None):
+        for agent in ("unit-test", orchestrator, "unit-test-spec", "unit-test-why", "Explore", None):
             expected = "allow" if agent == owner else "deny"
             assert decision(project, agent, f"mcp__unit-test__{tool}") == expected
 
 
-def test_spec_agent_can_only_read_and_ask(project: Path) -> None:
-    agent = "unit-test-spec"
+@pytest.mark.parametrize("agent", ["unit-test-spec", "unit-test-why"])
+def test_asking_agents_can_only_read_and_ask(project: Path, agent: str) -> None:
     assert decision(project, agent, "Read", file_path="docs/rules.md") == "allow"
     assert decision(project, agent, "Read", file_path=".env") == "deny"
     # 規格只能由工具依工程師的回答寫入，AI 自己不能改。
@@ -163,7 +165,7 @@ def test_agents_only_list_tools_the_mcp_server_provides() -> None:
     provided = {f"mcp__unit-test__{tool.name}" for tool in asyncio.run(module.server.list_tools())}
     listed = {
         name
-        for agent in ("unit-test", "unit-test-orchestrator", "unit-test-spec")
+        for agent in ("unit-test", "unit-test-orchestrator", "unit-test-spec", "unit-test-why")
         for name in re.findall(
             r"mcp__unit-test__\w+",
             (ROOT / f".claude/agents/{agent}.md").read_text("utf-8").split("---\n")[1],

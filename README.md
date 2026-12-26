@@ -213,15 +213,48 @@ AI 讀到程式現在的結果：訂單通過（OrderPlacementService.place）
 
 靠 AI 判斷、程式無法保證的部分：有沒有找出所有漏洞、題目值不值得問，以及「程式現在的結果」說得對不對。
 
+## 改掉規則時，留下原因
+
+負責專案的人會一直換，所以規則和「為什麼改」要跟著程式留在專案裡。`/unit-test` 寫的每個測試就是一條規則：標題寫規則，測試證明程式真的這樣做。之後每個改動 PR，CI 會拿**改動前的測試**跑**改動後的程式**，失敗的就是被改掉的規則，例如：
+
+```text
+不通過　`example.HoldPolicyTest#rejectsAtLimit`
+  原本：UT-007 已預約 5 本時拒絕
+  現在：UT-007 已預約 5 本時拒絕
+  程式的行為變了，但測試標題還是舊的規則
+  沒有留下修改原因
+```
+
+不是故意改的就把程式改回來；是故意的，就更新測試與標題並提交，再於開 PR 前執行（Claude 改完程式後也可以自己執行）：
+
+```text
+/unit-test-why
+```
+
+AI 會從提交訊息和程式差異起草原因，看不出來就直說。工程師用表單選「原因正確」、「我自己寫」或「這不是故意改的」，確認後才存成 [OpenSpec](https://github.com/Fission-AI/OpenSpec) 的變更紀錄：`openspec/changes/archive/<日期>-<名稱>/proposal.md`。OpenSpec 自己只檢查格式，不會執行程式，也不會擋下沒寫原因的紀錄，所以核對由 `.opencode/tools/check_rule_changes.py` 負責。
+
+由程式強制的部分：
+
+- 規則變了，測試標題沒更新，或這次改動沒有新增寫了原因的紀錄，就不通過。舊紀錄不能抵用。
+- 刪掉規則的測試也要寫原因；只是改方法名稱或搬到別的檔案不用。
+- 舊測試無法和新程式一起編譯時，工具分不出規則有沒有變，要為那個測試類別寫一次原因。
+
+擋不住的部分：
+
+- 原因寫得敷衍或寫錯，例如只寫「需求變更」，要靠審 PR 的人把關。
+- 沒有測試的規則被改掉，不會發現。只看標題或註解有 `UT-001` 這種編號的測試，所以重要的功能要先用 `/unit-test` 補起來。
+- 測試通過只代表程式現在這樣做，不代表當初就該這樣做。
+- 紀錄是一般檔案，AI 或人都可以不經過表單直接新增，CI 看不出差別。
+
 ## 在 CI 強制把關
 
-本機驗證可能被跳過，所以 PR 上要再驗一次。CI 對 `opencode/unit-test/` 開頭的分支重跑和本機相同的驗證：固定規則、測試、覆蓋率與突變測試。PR 如果改了 `XTest.java` 以外的檔案，直接不通過。確認過的改法由發布工具寫在該類別的 commit 訊息，CI 逐項比對：有紀錄的列為提醒，沒有紀錄的不通過；CI 只比對紀錄，不判斷理由。CI 不需要密鑰，也不呼叫模型；檢查工具取自目標分支，PR 改不到。
+本機驗證可能被跳過，所以 PR 上要再驗一次。同一份範本包含兩項檢查：一般 PR 執行上一節的規則變更把關，AI 測試的 PR 重新驗證測試。CI 對 `opencode/unit-test/` 開頭的分支重跑和本機相同的驗證：固定規則、測試、覆蓋率與突變測試。PR 如果改了 `XTest.java` 以外的檔案，直接不通過。確認過的改法由發布工具寫在該類別的 commit 訊息，CI 逐項比對：有紀錄的列為提醒，沒有紀錄的不通過；CI 只比對紀錄，不判斷理由。CI 不需要密鑰，也不呼叫模型；檢查工具取自目標分支，PR 改不到。
 
 先把 `.opencode/tools` 提交到目標分支，再依平台套用範本。工具不會自動修改專案的 CI 設定。
 
 | 平台 | 範本 | 擋住合併的設定 |
 | --- | --- | --- |
-| GitHub | `.opencode/ci/github.yml` 複製到 `.github/workflows/unit-test-check.yml` | Settings → Rulesets → 對預設分支加入必過檢查「AI 測試把關」 |
+| GitHub | `.opencode/ci/github.yml` 複製到 `.github/workflows/unit-test-check.yml` | Settings → Rulesets → 對預設分支加入必過檢查「AI 測試把關」與「規則變更把關」 |
 | GitLab | `.opencode/ci/gitlab-ci.yml` 的工作加進 `.gitlab-ci.yml` | Settings → Merge requests → Merge checks → Pipelines must succeed |
 | Azure DevOps Services | 用 `.opencode/ci/azure-pipelines.yml` 建立 pipeline | 目標分支的 Branch policies → Build validation → 設為 Required |
 
@@ -230,7 +263,7 @@ AI 讀到程式現在的結果：訂單通過（OrderPlacementService.place）
 - Azure Repos 的草稿 PR 不會自動觸發 pipeline，要等 PR 改為正式，或手動執行。
 - 需要帳密的私有套件庫，要由專案自行在 CI 設定 Maven 的 `settings.xml`。測試程式讀得到 CI 裡的檔案，請使用唯讀帳號。
 - 可列舉的組合沒測完時，CI 只提醒、不擋。AI 說明過「測不到」的組合只記在本機，CI 分不出來；本機驗證仍會擋。
-- 只看分支名稱決定要不要檢查。把 AI 寫的測試改放到其他名稱的分支，CI 不會檢查。
+- 只看分支名稱決定要不要檢查。把 AI 寫的測試改放到其他名稱的分支，CI 不會重新驗證測試品質。
 
 ## 以 Claude Code 更新 Javadoc
 

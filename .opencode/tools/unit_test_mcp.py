@@ -19,6 +19,13 @@ from mcp.server.mcpserver import Elicit, Resolve
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp_backend import project_root, run_backend
 from pydantic import BaseModel, ConfigDict, Field, create_model
+from rule_change_record import (
+    CHOICES,
+    ReasonDraft,
+    reason_text,
+    save_reason,
+    selected_rules,
+)
 from unit_test_spec import (
     SpecQuestion,
     choices,
@@ -386,6 +393,67 @@ async def ask_spec_question(
         return json.dumps({"status": "stopped-by-engineer"})
     item = cast(SpecQuestion, question.model_dump())
     result = save_answer(project_root(), item, reply.data.answer, reply.data.own)
+    return json.dumps(result, ensure_ascii=False)
+
+
+class Reason(Input):
+    name: str = Field(
+        pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$",
+        max_length=60,
+        description="這次改動的英文代號，例如 raise-hold-limit",
+    )
+    rules: list[Annotated[str, Field(min_length=1, max_length=400)]] = Field(
+        min_length=1, description="同一個原因造成的規則，照抄 find_rule_changes 的 rule"
+    )
+    reason: str = Field(
+        min_length=1,
+        max_length=500,
+        description="為什麼要改，不是改了什麼；提交訊息和程式看不出來就寫「看不出來」",
+    )
+
+
+class ReasonAnswer(BaseModel):
+    answer: str
+    own: str = Field(default="", title="自己寫的原因（選「我自己寫」才需要填）")
+
+
+@server.tool(structured_output=False)
+async def find_rule_changes(
+    base: Annotated[
+        str | None,
+        Field(description="要合併到哪個分支，例如 origin/main；省略代表遠端預設分支"),
+    ] = None,
+) -> str:
+    """用改動前的測試執行改動後的程式，列出被改掉、還沒說明原因的規則，並附上提交訊息與程式差異；不修改專案。"""
+    return await run_backend(
+        "check_rule_changes.py", {}, "--json", *(["--base", base] if base else [])
+    )
+
+
+def ask_reason(change: Reason) -> Elicit[ReasonAnswer]:
+    draft = cast(ReasonDraft, change.model_dump())
+    rules, problems = selected_rules(project_root(), draft)
+    if problems:
+        raise ToolError(f"還沒有問工程師：{'；'.join(problems)}")
+    options: Any = Literal[tuple(CHOICES)]
+    form = create_model(
+        "ReasonAnswerForm",
+        __base__=ReasonAnswer,
+        answer=(options, Field(title="原因")),
+    )
+    return Elicit(reason_text(rules, draft["reason"]), form)
+
+
+@server.tool(structured_output=False)
+async def record_rule_change(
+    change: Reason,
+    reply: Annotated[ElicitationResult[ReasonAnswer], Resolve(ask_reason)],
+) -> str:
+    """請工程師確認規則為什麼改，並把原因存成 OpenSpec 變更紀錄。只能起草，不能代答；沒有回答就不會寫入。"""
+    if not isinstance(reply, AcceptedElicitation):
+        return json.dumps({"status": "stopped-by-engineer"})
+    draft = cast(ReasonDraft, change.model_dump())
+    result = save_reason(project_root(), draft, reply.data.answer, reply.data.own)
     return json.dumps(result, ensure_ascii=False)
 
 

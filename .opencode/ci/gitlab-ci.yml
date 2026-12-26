@@ -1,4 +1,4 @@
-# AI 測試把關。把這個工作加進受測專案的 .gitlab-ci.yml。
+# AI 測試的 MR 重新驗證；其他 MR 檢查有沒有改掉規則卻沒留原因。把這個工作加進受測專案的 .gitlab-ci.yml。
 # 不需要密鑰，也不呼叫模型。
 unit-test-check:
   stage: test
@@ -12,8 +12,8 @@ unit-test-check:
   script:
     - |
       case "$CI_MERGE_REQUEST_SOURCE_BRANCH_NAME" in
-        opencode/unit-test/*) ;;
-        *) echo "不是 AI 測試的 MR，略過。"; exit 0 ;;
+        opencode/unit-test/*) script=check_unit_test_pull_request.py ;;
+        *) script=check_rule_changes.py ;;
       esac
       set -eu
       apt-get update -qq && apt-get install -y -qq git python3 >/dev/null
@@ -23,4 +23,4 @@ unit-test-check:
       tools="$(mktemp -d)"
       git archive "$base" .opencode/tools > "$tools/tools.tar"
       tar -xf "$tools/tools.tar" -C "$tools"
-      python3 "$tools/.opencode/tools/check_unit_test_pull_request.py" --base "$base"
+      python3 "$tools/.opencode/tools/$script" --base "$base"

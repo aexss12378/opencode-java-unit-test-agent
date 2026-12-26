@@ -18,13 +18,14 @@ def project_root() -> Path:
     return Path(os.environ.get("CLAUDE_PROJECT_DIR") or TOOLS.parents[1]).resolve()
 
 
-async def run_backend(script: str, payload: dict[str, Any]) -> str:
+async def run_backend(script: str, payload: dict[str, Any], *arguments: str) -> str:
     root = project_root()
     process = await asyncio.create_subprocess_exec(
         sys.executable,
         str(TOOLS / script),
         "--repo",
         str(root),
+        *arguments,
         cwd=root,
         env={
             **os.environ,
