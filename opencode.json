@@ -8,6 +8,7 @@
     "apply_javadocs": "deny",
     "validate_javadocs": "deny",
     "publish_javadocs": "deny",
+    "rank_unit_test_targets": "deny",
     "prepare_unit_test_workspaces": "deny",
     "validate_unit_test": "deny",
     "publish_unit_test": "deny"

@@ -84,12 +84,14 @@ def test_reads_stay_inside_project(project: Path, agent: str) -> None:
 def test_each_agent_only_gets_its_own_tools(project: Path) -> None:
     prepare = "mcp__unit-test__prepare_unit_test_workspaces"
     orchestrator = "unit-test-orchestrator"
-    assert decision(project, orchestrator, prepare) == "allow"
+    rank = "mcp__unit-test__rank_unit_test_targets"
+    for tool in (rank, prepare):
+        assert decision(project, orchestrator, tool) == "allow"
+        assert decision(project, "unit-test", tool) == "deny"
     assert decision(project, orchestrator, "Agent", subagent_type="unit-test") == "allow"
     assert decision(project, orchestrator, "Agent", subagent_type="Explore") == "deny"
     assert decision(project, orchestrator, "Agent") == "deny"
     assert decision(project, orchestrator, "Write", file_path=TEST_FILE) == "deny"
-    assert decision(project, "unit-test", prepare) == "deny"
     assert decision(project, "unit-test", "Agent", subagent_type="unit-test") == "deny"
     for agent in ("unit-test", orchestrator):
         assert decision(project, agent, "Bash", command="ls") == "deny"
