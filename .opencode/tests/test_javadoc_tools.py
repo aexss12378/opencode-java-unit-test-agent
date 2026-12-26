@@ -182,12 +182,13 @@ class JavadocToolsTest(unittest.TestCase):
                 )
             self.assertEqual(source_path.read_bytes(), before)
 
-    def validate_with_jdks(self, *versions: int) -> dict[str, object]:
-        jdks = [(version, Path(f"/jdk-{version}")) for version in versions]
+    def test_maven_uses_the_java_version_declared_by_the_project(self) -> None:
         temporary, repo = self.make_repo()
-        with temporary, patch("java_environment.installed_jdks", lambda: iter(jdks)):
+        self.addCleanup(temporary.cleanup)
+        jdks = [(21, Path("/jdk-21")), (11, Path("/jdk-11"))]
+        with patch("java_environment.installed_jdks", lambda: iter(jdks)):
             prepared = prepare(repo, {"target_path": "src/main/java/example/Sample.java"})
-            return validate(
+            result = validate(
                 repo,
                 {
                     "worktree": prepared["worktree"],
@@ -196,15 +197,20 @@ class JavadocToolsTest(unittest.TestCase):
                     ],
                 },
             )
-
-    def test_maven_uses_the_java_version_declared_by_the_project(self) -> None:
-        result = self.validate_with_jdks(21, 11)
         self.assertIn("JAVA_HOME=/jdk-11", result["commands"][0]["output"])
         self.assertNotIn("java_note", result)
 
-    def test_missing_java_version_stops_validation(self) -> None:
-        with self.assertRaisesRegex(JavaEnvironmentError, "需要 JDK 11，但本機只找到 JDK 17、21"):
-            self.validate_with_jdks(21, 17)
+    def test_missing_java_version_stops_before_writing(self) -> None:
+        temporary, repo = self.make_repo()
+        self.addCleanup(temporary.cleanup)
+        jdks = [(21, Path("/jdk-21")), (17, Path("/jdk-17"))]
+        with (
+            patch("java_environment.installed_jdks", lambda: iter(jdks)),
+            self.assertRaisesRegex(JavaEnvironmentError, "需要 JDK 11，但本機只找到 JDK 17、21"),
+        ):
+            prepare(repo, {})
+        self.assertEqual(list((repo / "javadoc-worktrees").iterdir()), [])
+        self.assertEqual(command("git", "branch", "--list", "opencode/*", cwd=repo), "")
 
     def test_writer_delegates_control_flow_to_orchestrator(self) -> None:
         writer = (TOOLS.parent / "agents/javadoc-writer.md").read_text(
