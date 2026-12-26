@@ -974,6 +974,35 @@ class FooTest {
         self.assertNotIn("requireNonNull", str([item["mutated"] for item in survivors]))
         self.assertIn("removed call to java/util/Objects::equals", str(survivors))
 
+    def test_array_size_is_mutated_only_when_written_in_the_source(self) -> None:
+        source = """package example;
+
+public final class Foo {
+    public String text(int a, int b) {
+        return String.format("%d-%d", a, b);
+    }
+
+    public int[] empty() {
+        return new int[7];
+    }
+}
+"""
+        test = """package example;
+
+import org.junit.jupiter.api.Test;
+
+class FooTest {
+    @Test
+    void runs() { new Foo().text(1, 2); new Foo().empty(); }
+}
+"""
+        with patch.dict(globals(), {"FOO": source}):
+            survivors = self.mutate(test).survivors
+        constants = {item["line"]: item["mutated"] for item in survivors if item["operator"] == "常數"}
+        # 傳入 2 個可變參數，編譯器會建立大小為 2 的陣列。
+        self.assertNotIn("Substituted 2 with 3", constants[5])
+        self.assertEqual(constants[9], "Substituted 7 with 8")
+
     def test_rules_in_static_constants_are_checked_by_every_test(self) -> None:
         source = """package example;
 
