@@ -69,6 +69,21 @@
 
 有外部規格時以規格為準；沒有時依目前可觀察行為建立測試，但不得宣稱已驗證商業規則。外部規格彼此矛盾或與實作衝突時停止該 Service 並回報。流程不會自行合併 PR，所有工作樹都會保留供工程師檢查。
 
+## 以 Claude Code 建立單元測試
+
+單元測試流程也能在 Claude Code 執行，指令同樣是 `/unit-test`；Javadoc 流程目前只支援 OpenCode。前置條件和 OpenCode 版相同，另外需要 `python3` 和 [`uv`](https://docs.astral.sh/uv/)。
+
+1. 在專案根目錄執行 `claude`，第一次會詢問是否信任這個專案，以及是否啟用 `.mcp.json` 裡的 `unit-test` 工具，兩者都要同意。
+2. 輸入 `/unit-test`。撰寫測試的子代理使用 Haiku，要換模型請改 `.claude/sync_unit_test_prompts.py` 的 `model`，再重新執行該檔。Claude Code 只正式支援 Claude 模型，其他模型請用 OpenCode。
+
+兩個版本共用 `.opencode/tools` 的 Python 工具，由 `unit_test_mcp.py` 包成 MCP 給 Claude Code 使用。子代理只能修改 `unit-test-worktrees/*/src/test/**`，也不能執行 shell，由 `.claude/hooks/unit_test_guard.py` 強制限制。
+
+`.claude/agents/unit-test*.md` 是產生的檔案，不要直接修改。改完 `.opencode/agents/unit-test*.md` 後執行：
+
+```bash
+python3 .claude/sync_unit_test_prompts.py
+```
+
 ## 支援的 Git 平台
 
 單元測試與 Javadoc 的發布工具都依 remote 主機名稱自動選擇平台，並使用該平台的官方 CLI。執行前需自行安裝並登入：
