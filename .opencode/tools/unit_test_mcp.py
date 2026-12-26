@@ -6,7 +6,7 @@
 #   "tree-sitter-java==0.23.5",
 # ]
 # ///
-"""把單元測試的排序、準備、驗證、提交與發布工具包成 MCP，供 OpenCode 以外的 harness 使用。"""
+"""把單元測試的排序、準備、驗證、提交與發布工具包成 MCP，供 Claude Code 使用。"""
 
 from __future__ import annotations
 
