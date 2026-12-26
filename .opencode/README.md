@@ -1,0 +1,210 @@
+# 工具說明
+
+安裝和基本用法看[專案首頁](../README.md)。這份給要調整設定、設定 CI 或修改工具的人。
+
+- [設定](#設定)
+- [單元測試流程](#單元測試流程)
+- [單元測試的檢查](#單元測試的檢查)
+- [在 CI 強制把關](#在-ci-強制把關)
+- [Javadoc 流程](#javadoc-流程)
+- [Java 版本](#java-版本)
+- [Git 平台](#git-平台)
+- [查看紀錄](#查看紀錄)
+- [修改這些工具時](#修改這些工具時)
+
+## 設定
+
+模型寫在 `.claude/agents/` 各檔案開頭的 `model`，可填 `inherit`（沿用主對話的模型）、`opus`、`sonnet`、`haiku`、`fable` 或完整模型名稱：
+
+| 檔案 | 工作 | 目前設定 |
+| --- | --- | --- |
+| `.claude/agents/unit-test-orchestrator.md` | 決定要測什麼、列出規則、查證理由 | `inherit` |
+| `.claude/agents/unit-test.md` | 寫一個類別的測試 | `haiku` |
+| `.claude/agents/javadoc-orchestrator.md` | 分派檔案 | `inherit` |
+| `.claude/agents/javadoc-worker.md` | 寫一個檔案的 Javadoc | `haiku` |
+
+下列環境變數要在開啟 Claude Code 前設定：
+
+| 環境變數 | 用途 | 預設 |
+| --- | --- | --- |
+| `UNIT_TEST_MAX_ATTEMPTS` | 每個類別最多驗證幾次 | `10` |
+| `UNIT_TEST_MAX_CLASSES_PER_PR` | 一個 PR 最多幾個類別 | `10` |
+| `UNIT_TEST_ENV_PASSTHROUGH` | 額外傳給測試的環境變數，用逗號分隔；測試程式讀得到內容 | 無 |
+| `UNIT_TEST_BRIEF` | 設為 `off` 時，子代理只拿到規格檔位置，拿不到規則清單 | 開啟 |
+| `UNIT_TEST_CONTEXT` | 設為 `full` 時，相依類別也給完整原始碼 | `compact` |
+| `UNIT_TEST_FEEDBACK` | 設為 `full` 時，錯誤訊息不精簡 | 精簡 |
+
+最後三項用來比較各種做法的效果，平常不用改。
+
+## 單元測試流程
+
+1. **盤點**：程式掃描 `src/main/java`，每個類別只留一行摘要和參考分數，不呼叫模型。純介面、只有資料的類別、設定類別與 Spring Data repository 會先排除。
+2. **決定**：協調代理決定哪些要測、先後順序，以及哪些不測和理由。漏掉任何一個候選，工具就不接受。
+3. **列規則**：每個類別一張任務單，列出要測的規則和出處。工具會核對出處存在，並替規則編號。
+4. **寫測試**：一批最多 10 個類別，每個類別由一個子代理在獨立的 Git worktree 處理。子代理只能修改 `unit-test-worktrees/*/src/test/**`，也不能執行 shell，由 `.claude/hooks/unit_test_guard.py` 強制限制。
+5. **發布**：依功能分組，整組重跑一次測試再開 Draft PR。沒通過的類別不會收進 PR，但會列出原因。PR 的目標是執行指令時所在分支的 upstream。
+
+- 已有同名測試，或測試還在未合併分支的類別，預設不重做。直接指定類別，或指定只做改過的類別時不受此限。
+- 同一個類別派出兩次都沒有回報，就列為停止。原始碼改過後會重新判斷。
+- 工作樹會保留，供工程師檢查。
+
+## 單元測試的檢查
+
+通過下列檢查，測試才會存成 commit。
+
+### 測試與涵蓋率
+
+測試要全部通過，行覆蓋率至少 80%。不能跳過測試（例如 `@Disabled`），也不能刪掉先前驗證過的案例。
+
+### 規格都有讀到
+
+這項在派工前檢查：
+
+- 根目錄 `README*` 與 `docs/` 的全部文字檔（Markdown、AsciiDoc、reStructuredText、`.txt`、`.feature`）都要交給協調代理。沒有讀完，或讀完後規格又改過，就不能派工。
+- 每份規格都要有規則引用，或逐份說明為什麼用不到。說用不到、內文卻提到受測類別名稱的，會列在 PR 最上方請工程師確認。
+- PDF、Word、Excel、PowerPoint 與 HTML 讀不出文字，會列在 PR 的「沒有測到的部分」。
+- 同一份檔案裡漏掉其中一條規則、圖片裡的規則，以及 `src/main/resources` 的規格檢查不到。
+
+### 規則都有測到
+
+- 任務單的每條規則都要有實際執行過的測試，漏掉時會列出編號。
+- 測試傳給受測方法的 `enum` 與 `boolean`，要涵蓋全部組合。包在物件裡的值、物件自己的狀態，以及超過 200 組的組合核對不到。
+- 規則有誤或做不到時，必須附理由，並列在 PR 最上方。測試失敗後改過的預期結果也列在同一處。
+
+### 突變測試
+
+工具逐一改壞受測類別的一小段程式，例如把 `<` 改成 `<=`，再執行測試。測試應該要失敗；沒有失敗，就代表抓不到這種錯。改壞的版本只存在暫存目錄。
+
+沒抓到的改法要補測試。補不了時，只接受兩種理由：
+
+- `no-effect`：改了對外行為也沒差。
+- `spec-conflict`：規格互相矛盾，或和程式衝突，不知道哪個才對。
+
+理由由子代理提出，再由協調代理逐項查證，不成立就退回。還有任何一項沒判斷，整批都不發布。理由和位置會列在 PR，對不對仍要人看。
+
+受測類別可以使用 Lombok；其他會直接改寫受測類別的註解處理器不支援。
+
+### 測試寫法
+
+執行測試前，先用 [PMD](https://pmd.github.io/) 檢查 AI 寫的那支測試檔，不檢查專案原有的程式。`@SuppressWarnings` 和 `// NOPMD` 不能關掉檢查。
+
+| 規則 | 擋下的寫法 |
+| --- | --- |
+| `ThreadSleep` | 等待真實時間 |
+| `CurrentTime`、`RandomValue` | 讀取目前時間、使用沒有固定種子的隨機值 |
+| `ExternalResource` | 碰檔案、網路、資料庫或外部程式 |
+| `SpringContext` | 啟動 Spring 或 Testcontainers |
+| `TestOrder` | 指定測試執行順序 |
+| `MissingAssertion` | 沒有斷言、斷言永遠成立，或只檢查非 null；斷言寫在同一支檔案的輔助方法也算數 |
+| `SwallowedAssertion` | 用 catch 吃掉斷言錯誤 |
+| `SwallowedException` | 用 catch 吃掉例外，沒丟出例外也通過 |
+| `ConditionalAssertion` | 斷言放在 `if` 或 `ifPresent` 裡，可能沒執行 |
+| `BroadException` | 只預期 `Exception` 或 `RuntimeException` |
+| `NeverWithConcreteArguments` | `verify(..., never())` 只檢查某一組參數 |
+| `MockedTarget`、`MockedValue` | 把受測類別，或字串、數字、時間、集合換成替身 |
+| `InjectMocks` | 使用 `@InjectMocks` |
+
+受測類別本身就讀取目前時間、使用隨機值、等待、碰外部資源、丟出廣泛的例外，或以欄位注入相依物件時，對應的規則會自動放寬。規則和理由都寫在 `.opencode/tools/lint/ruleset.xml`。
+
+### 執行環境
+
+- 測試只拿得到 Maven 與 JVM 需要的環境變數，拿不到 `GH_TOKEN` 這類憑證。但這不是沙箱：測試仍讀得到 `~/.m2/settings.xml`、`gh` 的登入檔和 proxy 網址裡的密碼。
+- 驗證時的調整只寫在用完就刪的暫存 pom，不會修改專案的 `pom.xml`。專案沒有啟用 JaCoCo 時會自動補上；有 Groovy 測試（GMavenPlus）時略過不編譯。
+
+## 在 CI 強制把關
+
+本機驗證可能被跳過，所以 PR 上要再驗一次。CI 對 `opencode/unit-test/` 開頭的分支重跑和本機相同的驗證。PR 如果改了測試檔以外的檔案，直接不通過。本機確認過的突變測試理由寫在 commit 訊息，CI 只比對有沒有紀錄，不判斷理由。CI 不需要密鑰，也不呼叫模型；檢查工具取自目標分支，PR 改不到。
+
+先把 `.opencode/tools` 提交到目標分支，再依平台套用範本。工具不會自動修改專案的 CI 設定。
+
+| 平台 | 範本 | 擋住合併的設定 |
+| --- | --- | --- |
+| GitHub | `.opencode/ci/github.yml` 複製到 `.github/workflows/unit-test-check.yml` | Settings → Rulesets → 對預設分支加入必過檢查「AI 測試把關」 |
+| GitLab | `.opencode/ci/gitlab-ci.yml` 的工作加進 `.gitlab-ci.yml` | Settings → Merge requests → Merge checks → Pipelines must succeed |
+| Azure DevOps Services | 用 `.opencode/ci/azure-pipelines.yml` 建立 pipeline | 目標分支的 Branch policies → Build validation → 設為 Required |
+
+- 沒有開啟右欄的設定時，紅燈只會顯示，擋不住合併。
+- GitHub 與 GitLab 範本要把 Java 版本改成專案宣告的版本。
+- Azure Repos 的草稿 PR 不會自動觸發 pipeline，要等 PR 改為正式，或手動執行。
+- 需要帳密的私有套件庫，要由專案自行在 CI 設定 Maven 的 `settings.xml`。測試程式讀得到 CI 裡的檔案，請使用唯讀帳號。
+- 可列舉的組合沒測完時，CI 只提醒、不擋。AI 說明過「測不到」的組合只記在本機，CI 分不出來；本機驗證仍會擋。
+- 只看分支名稱決定要不要檢查。把 AI 寫的測試改放到其他名稱的分支，CI 不會檢查。
+
+## Javadoc 流程
+
+1. 從遠端預設分支建立獨立的 Git worktree。
+2. 每個檔案派一個子代理。派出兩次都沒有回報的檔案列為未完成。
+3. 子代理回報完成時，工具當場檢查公開宣告有沒有漏寫，漏掉就退回補完。
+4. 還原未完成的檔案，確認只改了 Javadoc，再執行 Maven 編譯。專案有設定 `maven-javadoc-plugin` 時，也會執行 Javadoc 檢查。
+5. 建立一個 Draft PR，列出未完成的檔案，以及規格與原始碼衝突的宣告。Maven 驗證沒通過時，整次都不會開 PR。
+
+子代理只能讀取這次的 worktree，也只能透過工具改 Javadoc，由 `.claude/hooks/javadoc_guard.py` 強制限制。
+
+## Java 版本
+
+兩個流程都支援 Java 8、11、17、21、25：
+
+- 由 Maven 展開 `pom.xml`（含 parent 與 profile）後，讀取專案宣告的 Java 版本，再使用本機相同版本的 JDK 編譯、測試與做突變測試。
+- 會依序尋找 `JAVA_HOME`、`PATH`、`JAVA_HOME_<版本>_*` 環境變數，以及 Linux、macOS、Homebrew、SDKMAN 與 IntelliJ 的常見安裝位置。
+- 找不到相同版本時就停止，並說明專案需要哪一版、本機有哪些版本；不會改用其他版本，也不會自動安裝 JDK。兩個流程都在代理開始寫之前檢查。
+- 專案沒有宣告 Java 版本時，使用目前的 JDK。
+- 專案的 JaCoCo 太舊、無法分析所用的 JDK，或 Surefire 低於 2.22.2 時，只在驗證用的暫存 POM 換成最低可用版本，不會修改專案的 `pom.xml`；完整驗證結果的 `validation.java.plugin_upgrades` 會列出更換前後的版本。
+
+有些專案宣告的版本和建置用的 JDK 不同，例如產出給 Java 8 使用、但以 JDK 17 建置。這時在該專案指定 JDK 路徑：
+
+```bash
+git config opencode.javaHome /path/to/jdk-17
+```
+
+指定後一律使用這個 JDK，版本和專案宣告的不同時會在結果註明。
+
+這個設定只存在本機的 `.git/config`，不會被提交。Lombok、Mockito 等套件是否支援所用的 JDK，仍由專案自己的版本決定。Javadoc 流程（`/javadoc`）以同樣方式選 JDK，用來執行 Maven 編譯與 Javadoc 檢查。多模組專案以根目錄 `pom.xml` 宣告的版本為準。
+
+目前使用的語法解析器（tree-sitter-java 0.23.5，尚無更新版）不認得 Java 25 的兩種新語法：`super()` 或 `this()` 之前先寫其他敘述，以及 `import module`。Javadoc 流程遇到這種檔案會列為未完成並保留原樣，不影響其他檔案。
+
+## Git 平台
+
+發布工具依 remote 的主機名稱選擇平台，並使用該平台的官方指令工具：
+
+| 平台 | CLI | 草稿形式 |
+| --- | --- | --- |
+| GitHub | `gh` | Draft PR |
+| GitLab（含自架） | `glab`；自架需先 `glab auth login --hostname <主機>` | Draft MR |
+| Azure DevOps Services（雲端） | `az` 加上 `az extension add --name azure-devops` | Draft PR |
+
+主機名稱看不出平台時（例如自架 GitLab 使用 `git.example.com`），在該專案執行一次：
+
+```bash
+git config opencode.platform gitlab   # 或 github、azure-devops
+```
+
+這個設定只存在本機的 `.git/config`，不會被提交。Azure DevOps 官方 CLI 不支援自架的 Azure DevOps Server，因此這裡也不支援。
+
+## 查看紀錄
+
+單元測試的紀錄存在各工作樹的 Git 目錄，移除工作樹時會一併刪除。先取得位置，`<名稱>` 換成 `unit-test-worktrees/` 底下的資料夾：
+
+```bash
+git -C unit-test-worktrees/<名稱> rev-parse --absolute-git-dir
+```
+
+| 檔案 | 內容 |
+| --- | --- |
+| `opencode-unit-test-validations.jsonl` | 每次驗證的狀態、耗時、覆蓋率與突變測試結果 |
+| `opencode-unit-test-output/<序號>/` | 當時的測試檔、完整結果與 Surefire 報告；Maven 失敗時另有 `maven.log` |
+| `opencode-unit-test-context.jsonl` | 子代理讀了哪些原始碼、省略了什麼 |
+
+## 修改這些工具時
+
+每個 PR 都會執行下列檢查，本機可用同樣的指令先跑：
+
+```bash
+uv run ruff check    # lint：設定在 pyproject.toml
+uv run mypy          # 嚴格型別檢查
+uv run pytest -n auto --dist worksteal .opencode/tests
+```
+
+- 工具之間交換的紀錄，格式都定義在 `.opencode/tools/unit_test_records.py`。欄位改名或刪除時，mypy 會指出還在使用舊欄位的地方。
+- 型別和 lint 看不到的約定由 `.opencode/tests/test_repository.py` 檢查，例如每種驗證狀態都要寫進提示詞、CI 與工具檔頭的套件版本要一致。
+- CI 設定 `FORBID_SKIPS=1`，少裝套件而略過測試時會失敗。本機沒有這項限制。
+- 新增 CI 工作時，要列進 `.github/workflows/tests.yml` 的「全部檢查通過」。

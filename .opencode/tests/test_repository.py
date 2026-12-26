@@ -26,7 +26,7 @@ from unit_test_records import ValidationStatus
 PYTHON_FILES = sorted([*TOOLS.glob("*.py"), *(ROOT / ".claude").rglob("*.py")])
 INLINE_METADATA = re.compile(r"^# /// script\n((?:#.*\n)+?)# ///$", re.MULTILINE)
 WORKFLOW = ROOT / ".github/workflows/tests.yml"
-README = (ROOT / "README.md").read_text("utf-8")
+DOCUMENTS = [(ROOT / name).read_text("utf-8") for name in ("README.md", ".opencode/README.md")]
 STATUSES = get_args(ValidationStatus)
 
 # 有問題的 tree-sitter 讀取第 257 行以後的位置會少算一次參考，之後 Python 可能在任何地方當掉。
@@ -124,13 +124,14 @@ def test_every_status_is_explained_to_the_agent_and_the_engineer() -> None:
     assert sorted(STATUS_TEXT) == sorted(STATUSES)
 
 
-def test_readme_settings_match_the_tools() -> None:
+def test_documented_settings_match_the_tools() -> None:
     pattern = re.compile(r"\bUNIT_TEST_[A-Z_]+[A-Z]\b")
     used = {name for path in PYTHON_FILES for name in pattern.findall(path.read_text("utf-8"))}
-    assert set(pattern.findall(README)) == used
+    assert {name for text in DOCUMENTS for name in pattern.findall(text)} == used
 
 
-def test_readme_paths_exist() -> None:
-    paths = re.findall(r"`((?:\.opencode|\.claude|\.github|docs|src)/[^`\s]*)`", README)
+@pytest.mark.parametrize("text", DOCUMENTS, ids=["README", "工具說明"])
+def test_documented_paths_exist(text: str) -> None:
+    paths = re.findall(r"`((?:\.opencode|\.claude|\.github|docs|src)/[^`\s]*)`", text)
     assert paths
     assert [path for path in paths if not any(ROOT.glob(path.rstrip("/")))] == []
