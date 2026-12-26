@@ -224,6 +224,11 @@ def environment_problem(output: str) -> str | None:
     )
 
 
+def maven_command(project: Path) -> str:
+    wrapper = project / "mvnw"
+    return str(wrapper) if os.access(wrapper, os.X_OK) else "mvn"
+
+
 def inspect_project(
     project: Path, java_home: Path, run: RunCommand
 ) -> tuple[int | None, dict[tuple[str, str], str]]:
@@ -233,7 +238,7 @@ def inspect_project(
         for delay in (*ENVIRONMENT_RETRY_DELAYS, None):
             result = run(
                 [
-                    str(project / "mvnw"),
+                    maven_command(project),
                     "-B",
                     "-N",
                     EFFECTIVE_POM_GOAL,

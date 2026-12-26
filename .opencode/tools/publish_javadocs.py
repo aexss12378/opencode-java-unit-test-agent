@@ -123,6 +123,8 @@ def pr_body(state: dict[str, Any]) -> str:
         "",
     ]
     lines.extend(f"- `{item['command']}`：通過" for item in validation["commands"])
+    if validation.get("java_note"):
+        lines.append(f"- {validation['java_note']}")
     if failed:
         lines.extend(["", "## 未完成檔案", ""])
         lines.extend(f"- `{item['path']}`：{item['reason']}" for item in failed)
