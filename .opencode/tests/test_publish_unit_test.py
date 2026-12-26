@@ -254,6 +254,8 @@ class SubmitAndPublishTest(unittest.TestCase):
                 "status": status,
                 "target_class": name,
                 "test_sha256": content_hash(self.candidate(name)),
+                "expected": {},
+                "rule_issues": [],
                 "mutation": {"total": 9, "detected": 9, "survived": 0},
                 "rule_tests": {},
                 **extra,
@@ -798,8 +800,11 @@ class PullRequestBodyTest(unittest.TestCase):
     def report(self, name: str, **submission: object) -> ClassReport:
         return ClassReport(
             f"shop.{name}",
-            {"decisions": [], "rules": [], "assumptions": [], "untested": [], **submission},
-            [{"status": "validation-passed", "mutation": {"total": 9, "detected": 9, "survived": 0}}],
+            {
+                "outcome": "passed", "decisions": [], "rules": [], "assumptions": [], "untested": [],
+                **submission,
+            },
+            [{"status": "validation-passed", "expected": {}, "rule_issues": [], "mutation": {"total": 9, "detected": 9, "survived": 0}}],
         )
 
     def test_sections_are_ordered_by_what_the_engineer_needs(self) -> None:
@@ -824,6 +829,8 @@ class PullRequestBodyTest(unittest.TestCase):
             [
                 {
                     "status": "mutation-survived",
+                    "expected": {},
+                    "rule_issues": [],
                     "mutation": {"total": 9, "detected": 4, "survived": 5},
                     "mutation_survivors": [
                         {"line": n, "original": "a < b", "mutated": "a <= b"} for n in range(1, 6)
@@ -851,7 +858,7 @@ class PullRequestBodyTest(unittest.TestCase):
     def test_unverified_rules_and_changed_expectations_need_a_decision(self) -> None:
         report = self.report("Foo")
         report.validations = [
-            {"status": "test-failed", "expected": {"UT-001": "1.01", "UT-002": "拒絕"}},
+            {"status": "test-failed", "rule_issues": [], "expected": {"UT-001": "1.01", "UT-002": "拒絕"}},
             {
                 **report.validations[0],
                 "expected": {"UT-001": "1.00", "UT-002": " 拒絕 "},

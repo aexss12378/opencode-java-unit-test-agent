@@ -87,7 +87,7 @@ class CheckPullRequestTest(unittest.TestCase):
             {
                 "status": "validation-passed",
                 "message": "",
-                "validation": {"combinations": {"missing": [missing]}},
+                "validation": {"java": {"jdk_version": 17}, "combinations": {"missing": [missing]}},
             }
         )
         self.assertTrue(passed)

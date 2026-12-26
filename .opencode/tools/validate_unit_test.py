@@ -17,7 +17,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, NamedTuple, Unpack
 
 from java_environment import (
     ENVIRONMENT_RETRY_DELAYS,
@@ -29,6 +29,19 @@ from java_environment import (
 from unit_test_feedback import CONCISE, FeedbackError, concise_result, feedback_mode
 from unit_test_brief import read_brief
 from unit_test_lint import LintEnvironmentError, LintError, LintResult, lint_test
+from unit_test_records import (
+    CandidateTests,
+    Coverage,
+    FailureDetails,
+    MutationSummary,
+    SurefireFailures,
+    Survivor,
+    Validation,
+    ValidationRecord,
+    ValidationResult,
+    ValidationStatus,
+    WeakTest,
+)
 from unit_test_rules import (
     check_combinations,
     described_issues,
@@ -154,8 +167,9 @@ def run_command(
     *,
     cwd: Path,
     timeout: int,
-    env: dict[str, str] | None = None,
+    env: dict[str, str] | None,
 ) -> subprocess.CompletedProcess[str]:
+    """`env` 沒有預設值：None 會傳入全部環境變數（包含憑證），執行候選測試時不能用。"""
     global _ACTIVE_PROCESS
     if cancelled():
         return subprocess.CompletedProcess(command, 130, "", "工作已取消")
@@ -226,7 +240,7 @@ def load_target(repo: Path, data: dict[str, Any]) -> Target:
 
 
 def validate_test_cases(data: dict[str, Any]) -> list[dict[str, str]]:
-    cases = data["test_cases"]
+    cases: list[dict[str, str]] = data["test_cases"]
     ids = [case["id"] for case in cases]
     if len(ids) != len(set(ids)):
         raise RequestError("測試案例編號不得重複")
@@ -248,6 +262,7 @@ def unexpected_changes(target: Target) -> list[str]:
         ["git", "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"],
         cwd=target.worktree,
         timeout=GIT_TIMEOUT_SECONDS,
+        env=None,
     )
     if result.returncode != 0:
         raise RequestError(f"無法檢查工作樹變更：{result.stderr.strip()[-2_000:]}")
@@ -339,27 +354,25 @@ def validation_pom(
         ET.SubElement(goals, tag("goal")).text = "prepare-agent"
 
     for (group_id, artifact_id), required in (plugin_versions or {}).items():
-        plugin = find_plugin(plugins, group_id, artifact_id)
-        if plugin is None:
-            plugin = add_plugin(group_id, artifact_id)
-        version = plugin.find(tag("version"))
-        if version is None:
-            version = ET.SubElement(plugin, tag("version"))
+        found = find_plugin(plugins, group_id, artifact_id)
+        plugin = add_plugin(group_id, artifact_id) if found is None else found
+        declared = plugin.find(tag("version"))
+        version = ET.SubElement(plugin, tag("version")) if declared is None else declared
         version.text = required
 
     # 隔離後只編譯候選測試；既有 Groovy 測試依賴的 Java 輔助類別不在其中，不能一起編譯。
     groovy = find_plugin(plugins, "org.codehaus.gmavenplus", "gmavenplus-plugin")
-    executions = groovy.find(tag("executions")) if groovy is not None else None
-    if executions is not None:
-        for execution in executions.findall(tag("execution")):
-            goals = execution.find(tag("goals"))
-            if goals is None:
+    groovy_executions = groovy.find(tag("executions")) if groovy is not None else None
+    if groovy_executions is not None:
+        for execution in groovy_executions.findall(tag("execution")):
+            groovy_goals = execution.find(tag("goals"))
+            if groovy_goals is None:
                 continue
-            for goal in goals.findall(tag("goal")):
+            for goal in groovy_goals.findall(tag("goal")):
                 if (goal.text or "").strip() in GROOVY_TEST_GOALS:
-                    goals.remove(goal)
-            if len(goals) == 0:
-                executions.remove(execution)
+                    groovy_goals.remove(goal)
+            if len(groovy_goals) == 0:
+                groovy_executions.remove(execution)
 
     descriptor, raw_path = tempfile.mkstemp(
         prefix=".opencode-validation-", suffix=".xml", dir=project
@@ -456,7 +469,7 @@ def _source_locations(
 
 def surefire_failures(
     project: Path, candidate_class: str, target_class: str
-) -> dict[str, Any]:
+) -> SurefireFailures:
     """Extract only the compact, agent-relevant details from Surefire XML."""
     failures: list[dict[str, Any]] = []
     report_directory = project / "target/surefire-reports"
@@ -506,7 +519,7 @@ def surefire_failures(
     return {"failures": failures}
 
 
-def test_summary(project: Path, candidate_class: str) -> dict[str, Any]:
+def surefire_summary(project: Path, candidate_class: str) -> CandidateTests:
     tests = skipped = 0
     reports: list[str] = []
     for report in sorted((project / "target/surefire-reports").glob("TEST-*.xml")):
@@ -537,7 +550,7 @@ def test_summary(project: Path, candidate_class: str) -> dict[str, Any]:
     }
 
 
-def coverage_summary(project: Path, target_class: str) -> dict[str, Any]:
+def coverage_summary(project: Path, target_class: str) -> Coverage:
     report = project / "target/site/jacoco/jacoco.xml"
     execution_data = project / "target/jacoco.exec"
     if not execution_data.is_file():
@@ -642,14 +655,15 @@ def maven_test_environment(project: Path, report_name: str) -> tuple[Path, str, 
         return next((Path(entry) for entry in entries if Path(entry).name.startswith(prefix)), None)
 
     runner = JAVA_TOOLS / "MutationTestRunner.java"
-    launcher_included = find_jar("junit-platform-launcher-") is not None
     engine = find_jar("junit-platform-engine-")
-    if engine is None and not launcher_included:
+    if find_jar("junit-platform-launcher-") is not None:
+        pass
+    elif engine is None:
         # 與 Surefire 相同：沒有 JUnit Platform 時，才以 JUnit 4 執行。
         if find_jar("junit-4.") is None:
             raise RequestError("突變測試只支援 JUnit 4 與 JUnit Platform（JUnit 5 以上）")
         runner = JAVA_TOOLS / "junit4/MutationTestRunner.java"
-    elif not launcher_included:
+    else:
         # Surefire 會自行下載與 engine 同版本的 launcher，但不列入測試 classpath。
         version = engine.parent.name
         launcher = (
@@ -740,7 +754,7 @@ def executed_case_methods(target: Target, reports: list[str]) -> dict[str, list[
     return {case_id: methods for case_id, methods in located.items() if methods}
 
 
-def check_assertions(target: Target, reports: list[str]) -> tuple[int, list[dict[str, Any]]]:
+def check_assertions(target: Target, reports: list[str]) -> tuple[int, list[WeakTest]]:
     """回傳有效斷言總數，以及沒有真正驗證行為的測試。"""
     java_home, _, _ = maven_test_environment(target.worktree, reports[0])
     result = run_java_tool(
@@ -754,7 +768,7 @@ def check_assertions(target: Target, reports: list[str]) -> tuple[int, list[dict
         raise RequestError(f"無法檢查候選測試的斷言：{result.stderr.strip()[-2_000:]}")
     executed = executed_methods(target.worktree, reports)
     assertions = 0
-    weak: list[dict[str, Any]] = []
+    weak: list[WeakTest] = []
     for line in result.stdout.splitlines():
         method, number, count, problem = line.split("\t")
         assertions += int(count)
@@ -787,10 +801,17 @@ def recorded_combinations(target: Target, report_name: str) -> list[dict[str, An
         raise RequestError(f"組合核對沒有回傳有效結果：{detail}") from exc
     if "error" in report:
         raise RequestError(report["error"])
-    return report["methods"]
+    methods: list[dict[str, Any]] = report["methods"]
+    return methods
 
 
-def run_mutation_tests(target: Target, report_name: str) -> dict[str, Any]:
+class MutationRun(NamedTuple):
+    exit_code: int
+    summary: MutationSummary
+    survivors: list[Survivor]
+
+
+def run_mutation_tests(target: Target, report_name: str) -> MutationRun:
     java_home, classpath, runner = maven_test_environment(target.worktree, report_name)
     with tempfile.TemporaryDirectory(prefix="opencode-mutation-") as work:
         result = run_java_tool(
@@ -809,7 +830,8 @@ def run_mutation_tests(target: Target, report_name: str) -> dict[str, Any]:
             timeout=MUTATION_TIMEOUT_SECONDS,
         )
     if result.returncode in (124, 130):
-        return {"exit_code": result.returncode}
+        nothing: MutationSummary = {"total": 0, "detected": 0, "timed_out": 0, "survived": 0}
+        return MutationRun(result.returncode, nothing, [])
     try:
         report = json.loads(result.stdout)
     except json.JSONDecodeError as exc:
@@ -817,18 +839,24 @@ def run_mutation_tests(target: Target, report_name: str) -> dict[str, Any]:
         raise RequestError(f"突變測試沒有回傳有效結果：{detail}") from exc
     if "error" in report:
         raise RequestError(report["error"])
-    survivors = [
-        {"id": f"M-{number:02d}", **survivor, "hint": MUTATION_HINTS[survivor["operator"]]}
+    survivors: list[Survivor] = [
+        {
+            "id": f"M-{number:02d}",
+            "line": survivor["line"],
+            "operator": survivor["operator"],
+            "original": survivor["original"],
+            "mutated": survivor["mutated"],
+            "hint": MUTATION_HINTS[survivor["operator"]],
+        }
         for number, survivor in enumerate(report["survivors"], start=1)
     ]
-    return {
-        "exit_code": 0,
+    summary: MutationSummary = {
         "total": report["total"],
         "detected": report["killed"] + report["timed_out"],
         "timed_out": report["timed_out"],
         "survived": len(survivors),
-        "survivors": survivors,
     }
+    return MutationRun(0, summary, survivors)
 
 
 def run_lint(target: Target, java: JavaEnvironment) -> LintResult:
@@ -844,26 +872,22 @@ def run_lint(target: Target, java: JavaEnvironment) -> LintResult:
 
 
 def failure(
-    status: str,
+    status: ValidationStatus,
     message: str,
     target: Target,
-    validation: dict[str, Any] | None = None,
-    **extra: Any,
-) -> dict[str, Any]:
-    result: dict[str, Any] = {
+    **extra: Unpack[FailureDetails],
+) -> ValidationResult:
+    return {
+        **extra,
         "status": status,
         "message": message,
         "target_class": target.target_class,
         "test_file": target.test_file,
         "worktree": target.relative_worktree,
-        **extra,
     }
-    if validation is not None:
-        result["validation"] = validation
-    return result
 
 
-def validate(target: Target, data: dict[str, Any]) -> dict[str, Any]:
+def validate(target: Target, data: dict[str, Any]) -> ValidationResult:
     validate_candidate(target, data)
     unexpected = unexpected_changes(target)
     if unexpected:
@@ -900,21 +924,23 @@ def validate(target: Target, data: dict[str, Any]) -> dict[str, Any]:
         )
     maven, problem = run_maven_with_retries(target, java)
 
-    validation: dict[str, Any] = {
+    validation: Validation = {
         "java": java.summary(),
-        **{key: maven[key] for key in ("command", "exit_code", "timed_out")},
+        "command": maven["command"],
+        "exit_code": maven["exit_code"],
+        "timed_out": maven["timed_out"],
     }
     if maven["exit_code"] == 130 and cancelled():
-        return failure("cancelled", "單元測試工作已取消。", target, validation)
+        return failure("cancelled", "單元測試工作已取消。", target, validation=validation)
     if maven["timed_out"]:
-        return failure("validation-timeout", "Maven 驗證逾時。", target, validation)
+        return failure("validation-timeout", "Maven 驗證逾時。", target, validation=validation)
     if problem is not None:
         return failure(
             "environment-failed",
             f"Maven 因下載或網路問題無法執行，已自動重試 {len(ENVIRONMENT_RETRY_DELAYS)} 次仍失敗，"
             f"不是候選測試的錯誤，也不計入修正次數。請停止並回報：{problem}",
             target,
-            validation,
+            validation=validation,
             maven_output=maven["output"],
         )
     if maven["exit_code"] != 0:
@@ -926,7 +952,6 @@ def validate(target: Target, data: dict[str, Any]) -> dict[str, Any]:
                 "test-failed",
                 "候選測試有失敗案例，請依 surefire_failures 修正。",
                 target,
-                None,
                 diagnostic_field="surefire_failures",
                 surefire_failures=failures,
             )
@@ -935,14 +960,14 @@ def validate(target: Target, data: dict[str, Any]) -> dict[str, Any]:
                 "validation-tool-failed",
                 "Maven 失敗，但沒有 Surefire 失敗報告或可用編譯診斷；請停止重試並回報 maven_output。",
                 target,
-                validation,
+                validation=validation,
                 maven_output=maven["output"],
             )
         return failure(
             "maven-failed",
             "Maven 驗證失敗，請依 maven_errors 修正。",
             target,
-            validation,
+            validation=validation,
             diagnostic_field="maven_errors",
             maven_errors=maven["maven_errors"],
             maven_output=maven["output"],
@@ -954,10 +979,10 @@ def validate(target: Target, data: dict[str, Any]) -> dict[str, Any]:
             "validation-tool-failed",
             f"固定規則檢查無法解析測試檔：{lint.syntax_error}",
             target,
-            validation,
+            validation=validation,
         )
 
-    summary = test_summary(target.worktree, target.candidate_class)
+    summary = surefire_summary(target.worktree, target.candidate_class)
     validation["candidate_tests"] = summary
     if summary["tests"] == 0 or summary["skipped"]:
         return failure(
@@ -965,19 +990,19 @@ def validate(target: Target, data: dict[str, Any]) -> dict[str, Any]:
             f"Maven 成功，但候選測試沒有全部實際執行：找到 {summary['tests']} 個，"
             f"其中 {summary['skipped']} 個被跳過。",
             target,
-            validation,
+            validation=validation,
         )
     try:
         case_methods = executed_case_methods(target, summary["reports"])
     except RequestError as exc:
-        return failure("validation-tool-failed", str(exc), target, validation)
+        return failure("validation-tool-failed", str(exc), target, validation=validation)
     missing = [case["id"] for case in data["test_cases"] if case["id"] not in case_methods]
     if missing:
         return failure(
             "test-case-not-executed",
             "這些案例編號沒有標在任何實際執行的測試方法旁：" + ", ".join(missing),
             target,
-            validation,
+            validation=validation,
             missing_test_cases=missing,
         )
     brief = data.get("brief")
@@ -985,26 +1010,26 @@ def validate(target: Target, data: dict[str, Any]) -> dict[str, Any]:
     try:
         validation["assertions"], weak = check_assertions(target, summary["reports"])
     except RequestError as exc:
-        return failure("validation-tool-failed", str(exc), target, validation)
+        return failure("validation-tool-failed", str(exc), target, validation=validation)
     if weak:
         return failure(
             "weak-tests",
             f"{len(weak)} 個測試沒有真正驗證行為，請依 weak_tests 修正。",
             target,
-            validation,
+            validation=validation,
             weak_tests=weak,
         )
     try:
         coverage = coverage_summary(target.worktree, target.target_class)
     except RequestError as exc:
-        return failure("coverage-report-invalid", str(exc), target, validation)
+        return failure("coverage-report-invalid", str(exc), target, validation=validation)
     validation["coverage"] = coverage
     if not coverage["passed"]:
         return failure(
             "coverage-below-threshold",
             f"目標類別行覆蓋率為 {coverage['percent']:.2f}%，低於 {coverage['minimum_percent']}% 門檻。",
             target,
-            validation,
+            validation=validation,
         )
 
     try:
@@ -1015,8 +1040,8 @@ def validate(target: Target, data: dict[str, Any]) -> dict[str, Any]:
         )
     except RequestError as exc:
         if cancelled():
-            return failure("cancelled", "單元測試工作已取消。", target, validation)
-        return failure("validation-tool-failed", str(exc), target, validation)
+            return failure("cancelled", "單元測試工作已取消。", target, validation=validation)
+        return failure("validation-tool-failed", str(exc), target, validation=validation)
     if untested and not data.get("combinations_required", True):
         # CI 看不到 AI 對組合的說明，只能列出來給工程師看。
         validation["combinations"]["missing"] = untested
@@ -1025,20 +1050,18 @@ def validate(target: Target, data: dict[str, Any]) -> dict[str, Any]:
             "combinations-not-covered",
             "可列舉的組合沒有測完。工具記錄了測試實際傳給受測方法的參數，請補測 missing_combinations。",
             target,
-            validation,
+            validation=validation,
             missing_combinations=untested,
         )
 
     try:
-        mutation = run_mutation_tests(target, summary["reports"][0])
+        exit_code, mutation, survivors = run_mutation_tests(target, summary["reports"][0])
     except RequestError as exc:
-        return failure("mutation-tool-failed", str(exc), target, validation)
-    exit_code = mutation.pop("exit_code")
+        return failure("mutation-tool-failed", str(exc), target, validation=validation)
     if exit_code == 130:
-        return failure("cancelled", "單元測試工作已取消。", target, validation)
+        return failure("cancelled", "單元測試工作已取消。", target, validation=validation)
     if exit_code == 124:
-        return failure("mutation-timeout", "突變測試逾時。", target, validation)
-    survivors = mutation.pop("survivors")
+        return failure("mutation-timeout", "突變測試逾時。", target, validation=validation)
     validation["mutation"] = mutation
     if survivors:
         return failure(
@@ -1046,7 +1069,7 @@ def validate(target: Target, data: dict[str, Any]) -> dict[str, Any]:
             f"故意改壞受測類別 {mutation['total']} 次，其中 {mutation['survived']} 次"
             "候選測試仍全部通過，請依 mutation_survivors 補強；確定測不到的才逐項說明理由。",
             target,
-            validation,
+            validation=validation,
             diagnostic_field="mutation_survivors",
             mutation_survivors=survivors,
         )
@@ -1070,7 +1093,7 @@ def maximum_attempts() -> int:
     return int(value)
 
 
-def removed_cases(previous: list[dict[str, Any]], data: dict[str, Any]) -> list[str]:
+def removed_cases(previous: list[ValidationRecord], data: dict[str, Any]) -> list[str]:
     """案例可以修正內容，但不能為了通過驗證而刪掉。"""
     current = {case["id"] for case in data["test_cases"]}
     known = {case_id for record in previous for case_id in record["case_ids"]}
@@ -1078,7 +1101,7 @@ def removed_cases(previous: list[dict[str, Any]], data: dict[str, Any]) -> list[
 
 
 def archive_attempt(
-    target: Target, attempt: int, test_content: bytes | None, result: dict[str, Any]
+    target: Target, attempt: int, test_content: bytes | None, result: ValidationResult
 ) -> None:
     """保存未精簡的結果與原始輸出，供人工除錯與實驗比較。"""
     directory = validation_log(target.worktree).parent / OUTPUT_DIRECTORY / f"{attempt:03d}"
@@ -1101,12 +1124,12 @@ def attempt_record(
     target: Target,
     data: dict[str, Any],
     test_sha256: str | None,
-    result: dict[str, Any],
+    result: ValidationResult,
     seconds: float,
-) -> dict[str, Any]:
-    validation = result.get("validation", {})
-    combinations = validation.get("combinations", {})
-    record: dict[str, Any] = {
+) -> ValidationRecord:
+    validation = result.get("validation")
+    combinations = validation.get("combinations") if validation else None
+    record: ValidationRecord = {
         "attempt": attempt,
         "finished_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "seconds": round(seconds, 1),
@@ -1123,24 +1146,25 @@ def attempt_record(
         record["lint_rules"] = [item["rule"] for item in result["lint_violations"]]
     if "surefire_failures" in result:
         record["failed_tests"] = len(result["surefire_failures"]["failures"])
-    if "candidate_tests" in validation:
-        record["tests"] = validation["candidate_tests"]["tests"]
-    if "coverage" in validation:
-        record["line_coverage_percent"] = validation["coverage"]["percent"]
-    if "rule_tests" in validation:
-        record["rule_tests"] = validation["rule_tests"]
-    if combinations:
-        record["combinations"] = combinations
-    if "mutation" in validation:
-        record["mutation"] = validation["mutation"]
-    if "assertions" in validation:
-        record["assertions"] = validation["assertions"]
+    if validation:
+        if "candidate_tests" in validation:
+            record["tests"] = validation["candidate_tests"]["tests"]
+        if "coverage" in validation:
+            record["line_coverage_percent"] = validation["coverage"]["percent"]
+        if "rule_tests" in validation:
+            record["rule_tests"] = validation["rule_tests"]
+        if combinations:
+            record["combinations"] = combinations
+        if "mutation" in validation:
+            record["mutation"] = validation["mutation"]
+        if "assertions" in validation:
+            record["assertions"] = validation["assertions"]
     if "mutation_survivors" in result:
         record["mutation_survivors"] = result["mutation_survivors"]
     return record
 
 
-def validate_attempt(target: Target, data: dict[str, Any]) -> dict[str, Any]:
+def validate_attempt(target: Target, data: dict[str, Any]) -> ValidationResult:
     """執行一次驗證並記錄結果；達到次數上限後不再執行。"""
     maximum = maximum_attempts()
     previous = read_validations(target.worktree)
@@ -1193,7 +1217,7 @@ def validate_attempt(target: Target, data: dict[str, Any]) -> dict[str, Any]:
         else:
             result = validate(target, data)
     except (RequestError, WorktreeError, OSError, UnicodeError) as exc:
-        status = "cancelled" if cancelled() else "validation-failed"
+        status: ValidationStatus = "cancelled" if cancelled() else "validation-failed"
         result = failure(status, str(exc), target)
     if result["status"] not in UNCOUNTED_STATUSES:
         used += 1
@@ -1230,17 +1254,18 @@ def main() -> int:
         repo = Path(args.repo).resolve()
         data = json.load(sys.stdin)
         target = load_target(repo, data)
-        result = validate_attempt(target, data)
-        successful = result["status"] == "validation-passed"
-        if mode == CONCISE:
-            result = concise_result(result, target.worktree)
+        validated = validate_attempt(target, data)
+        successful = validated["status"] == "validation-passed"
+        output = (
+            concise_result(validated, target.worktree) if mode == CONCISE else dict(validated)
+        )
     except (RequestError, WorktreeError, FeedbackError, OSError, UnicodeError) as exc:
-        result: dict[str, Any] = {
+        output = {
             "status": "cancelled" if cancelled() else "validation-failed",
             "message": str(exc),
         }
         if target is not None:
-            result.update(
+            output.update(
                 {
                     "target_class": target.target_class,
                     "test_file": target.test_file,
@@ -1249,9 +1274,9 @@ def main() -> int:
             )
         successful = False
     except Exception as exc:  # noqa: BLE001 - CLI 邊界需回傳結構化錯誤
-        result = {"status": "internal-error", "message": str(exc)}
+        output = {"status": "internal-error", "message": str(exc)}
         successful = False
-    print(json.dumps(result, ensure_ascii=False, indent=2))
+    print(json.dumps(output, ensure_ascii=False, indent=2))
     return 0 if successful else 3
 
 

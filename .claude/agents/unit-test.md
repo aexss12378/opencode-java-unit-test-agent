@@ -120,15 +120,16 @@ tools: Read, Glob, Grep, Edit, Write, mcp__unit-test__read_unit_test_brief, mcp_
    - `test-failed`：依 `surefire_failures` 中的測試方法、斷言訊息、例外類型、測試位置、可選的 `target_source`、`system_out` 與 `system_err` 修正；`same_cause_tests` 是同一個原因造成的其他失敗，修好原因即可；不得自行要求或展開完整 XML、完整堆疊或 Maven 主控台。門檻或取位案例失敗時，先依規格重新手算：算錯才改預期值；沒算錯就是規格與實作衝突，停止並以 `blocked` 回報，不得改成實作的結果，也不得刪除案例來通過驗證。
    - `maven-failed`：依 `maven_errors` 修正 Maven 驗證失敗；不得自行把它縮小解讀成 Java 編譯錯誤。
    - `environment-failed`：下載或網路問題，工具已自動重試。停止並原樣回報訊息，不要修改測試。
-   - `validation-tool-failed`：停止重試並回報；不得把它當成測試失敗或自行猜測原因。
+   - `validation-tool-failed`、`coverage-report-invalid`：停止重試並回報；不得把它當成測試失敗或自行猜測原因。
    - `candidate-not-executed`：修正測試發現或跳過問題。
    - `test-case-not-executed`：`missing_test_cases` 的編號沒有標在任何實際執行的測試方法旁。為每個編號補上真正的測試，並把編號寫在該方法的 `@DisplayName` 或緊鄰方法的註解中。
    - `rules-not-covered`：還沒執行測試，也不計次。為 `missing_rules` 的每條規則補案例並標上 `rule_ids`；`unknown_rule_ids` 是任務單沒有的編號，改成正確編號。
    - `combinations-not-covered`：工具記錄了測試實際傳給受測方法的參數。`missing_combinations` 的 `missing` 列出還沒測的組合，`A × B、C` 代表 `A × B` 和 `A × C`。用參數化測試補齊，預期結果依規格決定。
-   - `brief-changed`：停止並原樣回報。
+   - `brief-changed`、`cancelled`：停止並原樣回報。
+   - `validation-failed`：`message` 指出測試檔或案例編號的問題時修正後重驗；其他情況停止並原樣回報。
    - `weak-tests`：`weak_tests` 列出沒有真正驗證行為的測試。依 `problem` 改成驗證規格要求的具體結果。
    - `test-cases-removed`：先前驗證過的案例不得刪除。補回 `removed_test_cases`；案例寫錯時，修正同一編號的內容。
-   - 覆蓋率不足：可依外部規格或目前可觀察行為補案例；JaCoCo 行號本身不是行為依據。
+   - `coverage-below-threshold`：可依外部規格或目前可觀察行為補案例；JaCoCo 行號本身不是行為依據。
    - `mutation-survived`：驗證工具故意改壞受測類別，但測試仍全部通過。`mutation_survivors` 逐項列出編號 `id`、行號 `line`、原本寫法 `original`、改壞後寫法 `mutated` 與補強方向 `hint`。逐項新增或加強案例，使測試在改壞後會失敗。預期結果仍須依外部規格決定，不得只因 `original` 是目前寫法就當成正確。最多列 10 項，總數見 `validation.mutation.survived`。
    - 突變測試剩下的項目，先逐一嘗試補測試。只有兩種理由可以不補，並在 `submit_unit_test` 的 `survivors` 逐項寫明：`no-effect` 是改壞後從外面看不出差別，要指出是哪段程式造成，例如「被呼叫的方法沒有用到這個參數」；`spec-conflict` 是規格互相矛盾或和程式衝突，不知道哪個結果才對。「很難測」「覆蓋率已達標」不是理由。不得為了通過而寫入沒有依據的斷言。
    - 說不出上述理由，而且連續兩次驗證後 `validation.mutation.survived` 都沒有減少時，停止並以 `blocked` 回報。

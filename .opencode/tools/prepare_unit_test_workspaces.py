@@ -12,7 +12,7 @@ import subprocess
 import sys
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict
 
 from java_environment import JavaEnvironmentError, resolve_java
 from submit_unit_test import is_specification, location_problem
@@ -28,7 +28,8 @@ from unit_test_plan import (
     write_plan,
     write_report,
 )
-from unit_test_worktree import WorktreeError, read_record, run_file, write_record
+from unit_test_records import Assignment, Brief, JavaSummary, SkipEntry, TestEntry
+from unit_test_worktree import WorktreeError, read_run, run_file, write_run
 
 GIT_TIMEOUT_SECONDS = 120
 WORKTREE_DIRECTORY = "unit-test-worktrees"
@@ -173,7 +174,13 @@ def ignore_worktrees(repo: Path) -> None:
         raise RequestError(f"專案的 Git 設定不允許排除 {WORKTREE_DIRECTORY}/")
 
 
-def prepare(repo: Path, targets: list[str]) -> dict[str, Any]:
+class Prepared(TypedDict):
+    run_id: str
+    java: JavaSummary
+    worktrees: list[Assignment]
+
+
+def prepare(repo: Path, targets: list[str]) -> Prepared:
     status = git(repo, "status", "--porcelain=v1", "--untracked-files=all")
     if status:
         preview = "；".join(status.splitlines()[:5])
@@ -194,7 +201,7 @@ def prepare(repo: Path, targets: list[str]) -> dict[str, Any]:
 
     created: list[Path] = []
     try:
-        for target_class, worktree, relative in planned:
+        for target_class, worktree, _ in planned:
             result = run_command(
                 [
                     "git",
@@ -218,12 +225,12 @@ def prepare(repo: Path, targets: list[str]) -> dict[str, Any]:
             remove_worktree(repo, worktree)
         raise
 
-    worktrees = [
+    worktrees: list[Assignment] = [
         {"target_class": target_class, "worktree": relative}
         for target_class, _, relative in planned
     ]
     run_id = uuid.uuid4().hex[:8]
-    write_record(
+    write_run(
         run_file(repo, run_id),
         {
             "base_commit": head,
@@ -236,10 +243,10 @@ def prepare(repo: Path, targets: list[str]) -> dict[str, Any]:
     return {"run_id": run_id, "java": java.summary(), "worktrees": worktrees}
 
 
-def build_briefs(repo: Path, targets: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+def build_briefs(repo: Path, targets: list[dict[str, Any]]) -> dict[str, Brief]:
     """先檢查全部任務單，有問題就一次列出，還沒建立任何工作樹。"""
     include_rules = os.environ.get("UNIT_TEST_BRIEF", "").strip().lower() != "off"
-    briefs = {}
+    briefs: dict[str, Brief] = {}
     problems: list[str] = []
     for target in targets:
         name = target["target_class"]
@@ -257,6 +264,12 @@ def build_briefs(repo: Path, targets: list[dict[str, Any]]) -> dict[str, dict[st
         suffix = f"；另有 {rest} 個問題" if rest > 0 else ""
         raise RequestError("任務單有誤：" + "；".join(problems[:MAXIMUM_PROBLEMS]) + suffix)
     return briefs
+
+
+def planned_test(entry: SkipEntry | TestEntry) -> TestEntry:
+    if entry["action"] != "test":
+        raise RequestError("只能準備計畫中決定要測的型別")
+    return entry
 
 
 def prepare_batch(repo: Path, targets: list[dict[str, Any]]) -> dict[str, Any]:
@@ -278,19 +291,21 @@ def prepare_batch(repo: Path, targets: list[dict[str, Any]]) -> dict[str, Any]:
     for item in result["worktrees"]:
         name = item["target_class"]
         write_brief(repo / item["worktree"], briefs[name])
-        plan[name].update(
-            starts=plan[name]["starts"] + 1,
-            run_id=result["run_id"],
-            worktree=item["worktree"],
-        )
+        entry = planned_test(plan[name])
+        entry["starts"] += 1
+        entry["run_id"] = result["run_id"]
+        entry["worktree"] = item["worktree"]
     write_plan(repo, plan)
     states = classify(repo, inventory, plan)
     path = run_file(repo, result["run_id"])
-    write_record(path, {**read_record(path), "skipped": skipped_reasons(states, names)})
+    run = read_run(path)
+    if run is None:
+        raise WorktreeError(f"找不到剛寫入的批次紀錄：{path.name}")
+    run["skipped"] = skipped_reasons(states, names)
+    write_run(path, run)
     write_report(repo, inventory, plan, states)
     # 這批剛派出，不算在剩下的數量；沒有回報的會在下次盤點時再出現。
-    result["remaining"] = preview([name for name in waiting if name not in names])
-    return result
+    return {**result, "remaining": preview([name for name in waiting if name not in names])}
 
 
 def main() -> int:

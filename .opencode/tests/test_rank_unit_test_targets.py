@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import importlib.util
-import json
 import subprocess
 import sys
 from pathlib import Path
@@ -19,7 +18,7 @@ tool = importlib.util.module_from_spec(SPEC)
 # dataclass 要從 sys.modules 找到模組，才能解析型別註記。
 sys.modules[SPEC.name] = tool
 SPEC.loader.exec_module(tool)
-import unit_test_plan as tool_plan  # noqa: E402 - 載入盤點工具後才在匯入路徑上
+import unit_test_plan as tool_plan
 
 RULE = """
     public int apply(int age) {

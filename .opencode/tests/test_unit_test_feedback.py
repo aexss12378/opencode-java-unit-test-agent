@@ -135,6 +135,7 @@ class ConciseResultTest(unittest.TestCase):
                 "target_class": "example.Foo",
                 "mutation_survivors": survivors,
                 "validation": {
+                    "java": {"jdk_version": 17},
                     "command": "mvn",
                     "coverage": {"passed": True, "percent": 100.0},
                     "mutation": {"total": 20, "detected": 8, "timed_out": 0, "survived": 12},

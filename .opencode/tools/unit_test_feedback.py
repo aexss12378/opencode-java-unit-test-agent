@@ -7,8 +7,11 @@ from __future__ import annotations
 
 import os
 import re
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
+
+from unit_test_records import ValidationResult
 
 MODE_VARIABLE = "UNIT_TEST_FEEDBACK"
 CONCISE = "concise"
@@ -144,7 +147,7 @@ def concise_failures(failures: list[dict[str, Any]]) -> dict[str, Any]:
     return result
 
 
-def concise_result(result: dict[str, Any], worktree: Path) -> dict[str, Any]:
+def concise_result(result: ValidationResult, worktree: Path) -> dict[str, Any]:
     concise: dict[str, Any] = {"status": result["status"], "message": result["message"]}
     if "maven_errors" in result:
         concise["maven_errors"] = concise_maven_errors(result["maven_errors"], worktree)
@@ -154,18 +157,19 @@ def concise_result(result: dict[str, Any], worktree: Path) -> dict[str, Any]:
         concise["surefire_failures"] = concise_failures(
             result["surefire_failures"]["failures"]
         )
-    for name in (
-        "lint_violations",
-        "mutation_survivors",
-        "weak_tests",
-        "missing_test_cases",
-        "missing_rules",
-        "unknown_rule_ids",
-        "missing_combinations",
-        "removed_test_cases",
-        "unexpected_files",
-    ):
-        if not result.get(name):
+    diagnostics: dict[str, Sequence[object]] = {
+        "lint_violations": result.get("lint_violations", []),
+        "mutation_survivors": result.get("mutation_survivors", []),
+        "weak_tests": result.get("weak_tests", []),
+        "missing_test_cases": result.get("missing_test_cases", []),
+        "missing_rules": result.get("missing_rules", []),
+        "unknown_rule_ids": result.get("unknown_rule_ids", []),
+        "missing_combinations": result.get("missing_combinations", []),
+        "removed_test_cases": result.get("removed_test_cases", []),
+        "unexpected_files": result.get("unexpected_files", []),
+    }
+    for name, found in diagnostics.items():
+        if not found:
             continue
         items = [
             {
@@ -174,26 +178,28 @@ def concise_result(result: dict[str, Any], worktree: Path) -> dict[str, Any]:
             }
             if isinstance(item, dict)
             else item
-            for item in result[name]
+            for item in found
         ]
         concise[name] = items[:MAXIMUM_ITEMS]
         if len(items) > MAXIMUM_ITEMS:
             concise[f"omitted_{name}"] = len(items) - MAXIMUM_ITEMS
 
     # 只有實際使用的 JDK 和專案宣告的版本不同時才有註記。
-    java_note = result.get("validation", {}).get("java", {}).get("note")
-    if java_note:
-        concise["java_note"] = java_note
+    validated = result.get("validation")
+    if validated and "note" in validated["java"]:
+        concise["java_note"] = validated["java"]["note"]
     validation: dict[str, Any] = {}
-    coverage = result.get("validation", {}).get("coverage")
+    coverage = validated.get("coverage") if validated else None
     # 通過時只需要知道通過；行號只在需要補覆蓋率時才有用。
     if coverage is not None and not coverage["passed"]:
         validation["coverage"] = {
-            name: coverage[name] for name in ("percent", "minimum_percent", "missed_lines")
+            "percent": coverage["percent"],
+            "minimum_percent": coverage["minimum_percent"],
+            "missed_lines": coverage["missed_lines"],
         }
-    mutation = result.get("validation", {}).get("mutation")
+    mutation = validated.get("mutation") if validated else None
     if mutation is not None and mutation["survived"]:
-        validation["mutation"] = {name: mutation[name] for name in ("total", "survived")}
+        validation["mutation"] = {"total": mutation["total"], "survived": mutation["survived"]}
     if validation:
         concise["validation"] = validation
     if "attempts" in result:

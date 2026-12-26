@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -13,12 +14,18 @@ from unit_test_worktree import (
     GIT_TIMEOUT_SECONDS,
     WorktreeError,
     content_hash,
-    read_record,
+    read_submission,
     read_validations,
-    submission_file,
-    write_record,
+    write_submission,
 )
 from unit_test_brief import read_brief
+from unit_test_records import (
+    Assumption,
+    Decision,
+    PassedSubmission,
+    TestedRule,
+    ValidationRecord,
+)
 from unit_test_rules import brief_rules
 from unit_test_survivors import (
     REJECTED,
@@ -34,7 +41,7 @@ from validate_unit_test import (
     install_signal_handlers,
     load_target,
     run_command,
-    test_summary as summarize_tests,
+    surefire_summary,
 )
 
 MAXIMUM_REPORTED_PROBLEMS = 10
@@ -46,21 +53,21 @@ class ValidationRequiredError(RequestError):
     """目前的測試檔沒有對應的通過紀錄。"""
 
 
-def command_error(result: Any, message: str) -> RequestError:
+def command_error(result: subprocess.CompletedProcess[str], message: str) -> RequestError:
     detail = (result.stdout + result.stderr).strip()[-4_000:]
     return RequestError(message + (f"：{detail}" if detail else ""))
 
 
 def git(repo: Path, *arguments: str, message: str = "Git 指令失敗") -> str:
     result = run_command(
-        ["git", "-C", str(repo), *arguments], cwd=repo, timeout=GIT_TIMEOUT_SECONDS
+        ["git", "-C", str(repo), *arguments], cwd=repo, timeout=GIT_TIMEOUT_SECONDS, env=None
     )
     if result.returncode != 0:
         raise command_error(result, message)
     return result.stdout.strip()
 
 
-def class_validations(worktree: Path, target_class: str) -> list[dict[str, Any]]:
+def class_validations(worktree: Path, target_class: str) -> list[ValidationRecord]:
     return [
         record
         for record in read_validations(worktree)
@@ -68,7 +75,7 @@ def class_validations(worktree: Path, target_class: str) -> list[dict[str, Any]]
     ]
 
 
-def passed_validation(worktree: Path, target_class: str, test_sha256: str) -> dict[str, Any]:
+def passed_validation(worktree: Path, target_class: str, test_sha256: str) -> ValidationRecord:
     """回傳最新一次驗證紀錄；它必須通過，而且驗證的正是這份測試內容。
 
     只剩突變測試有改法沒抓到時也接受，由呼叫端檢查每一項的說明與確認。
@@ -136,10 +143,10 @@ def is_specification(location: str) -> bool:
 
 def brief_entries(
     worktree: Path, rule_tests: dict[str, list[str]]
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+) -> tuple[list[TestedRule], list[Assumption]]:
     """任務單的規則已由驗證工具對應到測試，直接填入說明，不需要子代理重抄。"""
-    rules: list[dict[str, Any]] = []
-    assumptions: list[dict[str, Any]] = []
+    rules: list[TestedRule] = []
+    assumptions: list[Assumption] = []
     for rule_id, rule in brief_rules(read_brief(worktree)).items():
         tests = rule_tests.get(rule_id)
         if not tests:
@@ -172,7 +179,7 @@ def report_problems(
         ]
         linked = {name for names in rule_tests.values() for name in names}
         listed = {name for item in entries for name in item["tests"]}
-        reports = summarize_tests(target.worktree, target.candidate_class)["reports"]
+        reports = surefire_summary(target.worktree, target.candidate_class)["reports"]
         executed = executed_methods(target.worktree, reports)
     problems += filter(
         None, (location_problem(target.worktree, place) for place in dict.fromkeys(locations))
@@ -205,67 +212,99 @@ def commit_candidate(target: Target, *, amend: bool) -> str:
     return git(target.worktree, "rev-parse", "HEAD")
 
 
-def submit(target: Target, data: dict[str, Any]) -> dict[str, Any]:
-    record_file = submission_file(target.worktree)
-    previous = read_record(record_file)
-    committed = previous is not None and previous["outcome"] == "passed"
-    returned = committed and any(
-        item.get("verdict") == REJECTED for item in reviewed(target.worktree, previous)
-    )
-    if committed and not returned:
-        raise RequestError("這個類別已經提交過，不需要再次呼叫")
-
-    test_sha256 = None
-    survivors: list[dict[str, Any]] = []
-    rule_tests: dict[str, list[str]] = {}
-    if data["outcome"] == "passed":
-        test_file = target.worktree / target.test_file
-        test_sha256 = content_hash(test_file) if test_file.is_file() else ""
-        latest = passed_validation(target.worktree, target.target_class, test_sha256)
-        if returned and test_sha256 == previous["test_sha256"]:
-            raise RequestError("協調代理退回的項目必須補測試並重新驗證；補不出來時改以 blocked 呼叫")
-        rule_tests = latest["rule_tests"]
-        survivors = latest.get("mutation_survivors", [])
-    problems = report_problems(target, data, rule_tests)
-    if data["outcome"] == "passed":
-        problems += explanation_problems(survivors, data.get("survivors", []))
-    if problems:
-        return {
-            "status": "invalid-report",
-            "message": "說明內容有誤，請修正後重新呼叫；不需要重新驗證測試。",
-            "problems": problems[:MAXIMUM_REPORTED_PROBLEMS],
-            "problem_count": len(problems),
-        }
-
-    rules, assumptions = brief_entries(target.worktree, rule_tests)
-    record = {
-        "outcome": data["outcome"],
-        "decisions": [
-            {**item, "locations": [resolve_location(target.worktree, p) for p in item["locations"]]}
-            for item in data["decisions"]
-        ],
-        # 停止的類別沒有收進 PR，規則與推測沒有核對過，不記錄。
-        "rules": rules + data["rules"] if data["outcome"] == "passed" else [],
-        "assumptions": [
-            {**item, "code": resolve_location(target.worktree, item["code"])}
-            for item in assumptions + data["assumptions"]
-            if data["outcome"] == "passed"
-        ],
-        "untested": data["untested"],
-        "blocked_reason": data.get("blocked_reason"),
+def invalid_report(problems: list[str]) -> dict[str, Any]:
+    return {
+        "status": "invalid-report",
+        "message": "說明內容有誤，請修正後重新呼叫；不需要重新驗證測試。",
+        "problems": problems[:MAXIMUM_REPORTED_PROBLEMS],
+        "problem_count": len(problems),
     }
-    if data["outcome"] == "passed":
-        record["test_sha256"] = test_sha256
-        record["survivors"] = explained(survivors, data.get("survivors", []))
-        record["commit_sha"] = commit_candidate(target, amend=returned)
-    write_record(record_file, record)
-    result = {
-        "status": "test-committed" if data["outcome"] == "passed" else "blocked-recorded",
+
+
+def returned_submission(worktree: Path) -> PassedSubmission | None:
+    """協調代理退回、等子代理重做的提交；沒有提交過時為 None。"""
+    previous = read_submission(worktree)
+    if previous is None or previous["outcome"] != "passed":
+        return None
+    if not any(item.get("verdict") == REJECTED for item in reviewed(worktree, previous)):
+        raise RequestError("這個類別已經提交過，不需要再次呼叫")
+    return previous
+
+
+def submit_blocked(target: Target, data: dict[str, Any]) -> dict[str, Any]:
+    """停止的類別沒有收進 PR，規則與推測沒有核對過，不記錄。"""
+    problems = report_problems(target, data, {})
+    if problems:
+        return invalid_report(problems)
+    write_submission(
+        target.worktree,
+        {
+            "outcome": "blocked",
+            "decisions": resolved_decisions(target, data),
+            "untested": data["untested"],
+            "blocked_reason": data["blocked_reason"],
+        },
+    )
+    return {
+        "status": "blocked-recorded",
         "target_class": target.target_class,
         "worktree": target.relative_worktree,
     }
-    if "commit_sha" in record:
-        result["commit_sha"] = record["commit_sha"]
+
+
+def resolved_decisions(target: Target, data: dict[str, Any]) -> list[Decision]:
+    return [
+        {
+            "summary": item["summary"],
+            "locations": [resolve_location(target.worktree, place) for place in item["locations"]],
+        }
+        for item in data["decisions"]
+    ]
+
+
+def submit(target: Target, data: dict[str, Any]) -> dict[str, Any]:
+    returned = returned_submission(target.worktree)
+    if data["outcome"] == "blocked":
+        return submit_blocked(target, data)
+
+    test_file = target.worktree / target.test_file
+    test_sha256 = content_hash(test_file) if test_file.is_file() else ""
+    latest = passed_validation(target.worktree, target.target_class, test_sha256)
+    if returned is not None and test_sha256 == returned["test_sha256"]:
+        raise RequestError("協調代理退回的項目必須補測試並重新驗證；補不出來時改以 blocked 呼叫")
+    rule_tests = latest["rule_tests"]
+    survivors = latest.get("mutation_survivors", [])
+    explanations = data.get("survivors", [])
+    problems = report_problems(target, data, rule_tests)
+    problems += explanation_problems(survivors, explanations)
+    if problems:
+        return invalid_report(problems)
+
+    rules, assumptions = brief_entries(target.worktree, rule_tests)
+    submission: PassedSubmission = {
+        "outcome": "passed",
+        "decisions": resolved_decisions(target, data),
+        "rules": rules + data["rules"],
+        "assumptions": [
+            {
+                "behavior": item["behavior"],
+                "code": resolve_location(target.worktree, item["code"]),
+                "tests": item["tests"],
+            }
+            for item in assumptions + data["assumptions"]
+        ],
+        "untested": data["untested"],
+        "test_sha256": test_sha256,
+        "survivors": explained(survivors, explanations),
+        "commit_sha": commit_candidate(target, amend=returned is not None),
+    }
+    write_submission(target.worktree, submission)
+    result = {
+        "status": "test-committed",
+        "target_class": target.target_class,
+        "worktree": target.relative_worktree,
+        "commit_sha": submission["commit_sha"],
+    }
     if survivors:
         result["message"] = f"{len(survivors)} 個沒抓到的改法要等協調代理確認，還不能發布。"
     return result

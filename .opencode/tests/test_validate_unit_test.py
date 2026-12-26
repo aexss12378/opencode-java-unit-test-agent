@@ -26,6 +26,7 @@ from validate_unit_test import (
     check_assertions,
     child_environment,
     run_maven,
+    MutationRun,
     run_mutation_tests,
     surefire_failures,
     maven_test_environment,
@@ -244,11 +245,15 @@ class UnexpectedChangesTest(unittest.TestCase):
             maven.assert_not_called()
 
 
+ALL_DETECTED = MutationRun(0, {"total": 5, "detected": 5, "timed_out": 0, "survived": 0}, [])
+
+
 class MutationStatusTest(unittest.TestCase):
     def validate_with(
         self,
         mutation: object,
         methods: list[dict[str, object]] | None = None,
+        case_methods: dict[str, list[str]] = {"UT-001": ["works"]},  # noqa: B006 - 不會被改動
         **data: object,
     ) -> dict[str, object]:
         with tempfile.TemporaryDirectory() as temporary:
@@ -269,10 +274,10 @@ class MutationStatusTest(unittest.TestCase):
                     return_value={"command": "mvn test", "exit_code": 0, "timed_out": False, "maven_errors": ""},
                 ),
                 patch(
-                    "validate_unit_test.test_summary",
+                    "validate_unit_test.surefire_summary",
                     return_value={"tests": 1, "skipped": 0, "reports": ["TEST-example.FooTest.xml"]},
                 ),
-                patch("validate_unit_test.executed_case_methods", return_value={"UT-001": ["works"]}),
+                patch("validate_unit_test.executed_case_methods", return_value=case_methods),
                 patch("validate_unit_test.recorded_combinations", return_value=methods or []),
                 patch("validate_unit_test.check_assertions", return_value=(1, [])),
                 patch("validate_unit_test.coverage_summary", return_value={"passed": True}),
@@ -283,20 +288,17 @@ class MutationStatusTest(unittest.TestCase):
     def test_survivors_block_validation(self) -> None:
         survivor = {"line": 3, "operator": "界線值", "original": "a > b", "mutated": "a >= b", "hint": "h"}
         result = self.validate_with(
-            {"exit_code": 0, "total": 5, "detected": 4, "timed_out": 0, "survived": 1, "survivors": [survivor]}
+            MutationRun(0, {"total": 5, "detected": 4, "timed_out": 0, "survived": 1}, [survivor])
         )
         self.assertEqual(result["status"], "mutation-survived")
         self.assertEqual(result["mutation_survivors"], [survivor])
         self.assertEqual(result["validation"]["mutation"]["survived"], 1)
 
     def test_all_detected_passes(self) -> None:
-        result = self.validate_with(
-            {"exit_code": 0, "total": 5, "detected": 5, "timed_out": 0, "survived": 0, "survivors": []}
-        )
+        result = self.validate_with(ALL_DETECTED)
         self.assertEqual(result["status"], "validation-passed")
 
     def test_ci_lists_missing_combinations_and_still_runs_mutation_tests(self) -> None:
-        passed = {"exit_code": 0, "total": 5, "detected": 5, "timed_out": 0, "survived": 0, "survivors": []}
         method = {
             "method": "move",
             "parameters": ["boolean", "boolean"],
@@ -304,15 +306,21 @@ class MutationStatusTest(unittest.TestCase):
             "constants": [["false", "true"]] * 2,
             "observed": [["false", "false"]],
         }
-        result = self.validate_with(dict(passed), [method])
+        result = self.validate_with(ALL_DETECTED, [method])
         self.assertEqual(result["status"], "combinations-not-covered")
-        result = self.validate_with(dict(passed), [method], combinations_required=False)
+        result = self.validate_with(ALL_DETECTED, [method], combinations_required=False)
         self.assertEqual(result["status"], "validation-passed")
         self.assertEqual(result["validation"]["combinations"]["missing"][0]["missing_count"], 3)
 
+    def test_case_id_must_belong_to_an_executed_test(self) -> None:
+        result = self.validate_with(ALL_DETECTED, case_methods={})
+        self.assertEqual(result["status"], "test-case-not-executed")
+        self.assertEqual(result["missing_test_cases"], ["UT-001"])
+
     def test_tool_problems_never_pass(self) -> None:
-        self.assertEqual(self.validate_with({"exit_code": 124})["status"], "mutation-timeout")
-        self.assertEqual(self.validate_with({"exit_code": 130})["status"], "cancelled")
+        for exit_code, status in ((124, "mutation-timeout"), (130, "cancelled")):
+            stopped = ALL_DETECTED._replace(exit_code=exit_code)
+            self.assertEqual(self.validate_with(stopped)["status"], status)
         self.assertEqual(
             self.validate_with(RequestError("x"))["status"], "mutation-tool-failed"
         )
@@ -575,6 +583,16 @@ class ResolveWorktreeTest(unittest.TestCase):
                 with self.subTest(value=value), self.assertRaises(WorktreeError):
                     resolve_worktree(repo, f"unit-test-worktrees/{value}")
 
+    def test_project_opened_through_a_symbolic_link(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            write(root / "real/unit-test-worktrees/foo-1/.git", "gitdir: x")
+            (root / "linked").symlink_to(root / "real")
+            self.assertEqual(
+                resolve_worktree(root / "linked", "unit-test-worktrees/foo-1"),
+                root / "real/unit-test-worktrees/foo-1",
+            )
+
 
 @unittest.skipUnless(shutil.which("javac"), "需要 JDK")
 class CaseLocationTest(unittest.TestCase):
@@ -708,7 +726,7 @@ class FooTest {
 
 @unittest.skipUnless(shutil.which("javac") and junit_jars(), "需要 JDK 與本機 Maven 儲存庫的 JUnit 5")
 class MutationToolTest(unittest.TestCase):
-    def mutate(self, test_source: str) -> dict[str, object]:
+    def mutate(self, test_source: str) -> MutationRun:
         return self.run_tool(run_mutation_tests, test_source)
 
     def run_tool(self, tool: Callable[[Target, str], Any], test_source: str) -> Any:
@@ -741,7 +759,7 @@ class MutationToolTest(unittest.TestCase):
             FOO_TEST.replace("SAVED", '"save"').replace("FEE", "5.00").replace("RAW", "5.00025").replace("EXTRA", "")
         )
         result = self.mutate(weak)
-        found = {(item["operator"], item["line"]) for item in result["survivors"]}
+        found = {(item["operator"], item["line"]) for item in result.survivors}
         self.assertEqual(
             found,
             {
@@ -754,7 +772,7 @@ class MutationToolTest(unittest.TestCase):
                 ("取位方式", 21),
             },
         )
-        self.assertEqual(result["detected"] + result["survived"], result["total"])
+        self.assertEqual(result.summary["detected"] + result.summary["survived"], result.summary["total"])
 
     def test_strong_tests_detect_every_change(self) -> None:
         strong = (
@@ -770,8 +788,8 @@ class MutationToolTest(unittest.TestCase):
             )
         )
         result = self.mutate(strong)
-        self.assertEqual(result["survivors"], [])
-        self.assertGreater(result["total"], 0)
+        self.assertEqual(result.survivors, [])
+        self.assertGreater(result.summary["total"], 0)
 
     def test_skipped_check_is_reported_when_no_test_reaches_it(self) -> None:
         source = """package example;
@@ -803,7 +821,7 @@ class FooTest {
 }
 """
         with patch.dict(globals(), {"FOO": source}):
-            survivors = self.mutate(test)["survivors"]
+            survivors = self.mutate(test).survivors
         self.assertIn(
             (5, "略過呼叫", "checked(value)", "value"),
             [(x["line"], x["operator"], x["original"], x["mutated"]) for x in survivors],

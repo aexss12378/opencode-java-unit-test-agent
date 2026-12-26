@@ -4,16 +4,25 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Any
+from typing import NamedTuple
 
 from pull_request_platforms import description_length
+from unit_test_records import (
+    Decision,
+    DescribedRuleIssue,
+    PassedSubmission,
+    ReviewedSurvivor,
+    Submission,
+    ValidationRecord,
+    ValidationStatus,
+)
 from unit_test_rules import expected_changes
 from unit_test_survivors import NO_EFFECT, SPEC_CONFLICT
 
 MAXIMUM_LISTED_SURVIVORS = 3
 MAXIMUM_LISTED_CHANGES = 5
 ISSUE_TEXT = {"incorrect": "AI 認為有誤", "cannot-test": "AI 說測不到"}
-STATUS_TEXT = {
+STATUS_TEXT: dict[ValidationStatus, str] = {
     "lint-failed": "違反固定規則",
     "test-failed": "測試失敗",
     "maven-failed": "Maven 編譯或執行失敗",
@@ -32,25 +41,38 @@ STATUS_TEXT = {
     "environment-failed": "下載或網路問題",
     "unexpected-file-changes": "改到測試檔以外的檔案",
     "validation-passed": "通過",
+    "attempt-limit-reached": "已達驗證次數上限",
+    "cancelled": "驗證被取消",
+    "coverage-report-invalid": "讀不到覆蓋率報告",
+    "mutation-tool-failed": "突變測試工具無法執行",
+    "validation-failed": "驗證沒有完成",
+    "validation-tool-failed": "驗證工具無法執行",
 }
 
 
 @dataclass
 class ClassReport:
     target_class: str
-    submission: dict[str, Any] | None = None
-    validations: list[dict[str, Any]] = field(default_factory=list)
+    submission: Submission | None = None
+    validations: list[ValidationRecord] = field(default_factory=list)
     # 有值表示沒有收進 PR。
     excluded_reason: str | None = None
     # 突變測試沒抓到的改法，附上協調代理的判斷。
-    survivors: list[dict[str, Any]] = field(default_factory=list)
+    survivors: list[ReviewedSurvivor] = field(default_factory=list)
 
     @property
     def name(self) -> str:
         return self.target_class.rsplit(".", 1)[-1]
 
     @property
-    def decisions(self) -> list[dict[str, Any]]:
+    def passed(self) -> PassedSubmission:
+        """只有收進 PR 的類別才有完整的提交內容。"""
+        if self.submission is None or self.submission["outcome"] != "passed":
+            raise ValueError(f"{self.target_class} 沒有通過的提交")
+        return self.submission
+
+    @property
+    def decisions(self) -> list[Decision]:
         """規格矛盾造成的漏測也要工程師決定，和子代理提出的問題列在一起。"""
         if not self.submission:
             return []
@@ -65,12 +87,12 @@ class ClassReport:
         ]
 
     @property
-    def rule_issues(self) -> list[dict[str, str]]:
-        return self.latest.get("rule_issues", [])
+    def rule_issues(self) -> list[DescribedRuleIssue]:
+        return self.latest["rule_issues"] if self.latest else []
 
     @property
-    def latest(self) -> dict[str, Any]:
-        return self.validations[-1] if self.validations else {}
+    def latest(self) -> ValidationRecord | None:
+        return self.validations[-1] if self.validations else None
 
 
 def plain(text: str) -> str:
@@ -90,10 +112,9 @@ def places(locations: list[str]) -> str:
 
 
 def validation_status(report: ClassReport) -> str:
-    if not report.validations:
+    if report.latest is None:
         return "沒有驗證過"
-    status = report.latest["status"]
-    return f"驗證 {len(report.validations)} 次，最後結果：{STATUS_TEXT.get(status, status)}"
+    return f"驗證 {len(report.validations)} 次，最後結果：{STATUS_TEXT[report.latest['status']]}"
 
 
 def rule_issue_lines(reports: list[ClassReport]) -> list[str]:
@@ -123,7 +144,8 @@ def unchecked_combination_lines(included: list[ClassReport]) -> list[str]:
     return [
         f"- {report.name}：{plain(item['name'])} 的組合沒有由工具核對（{plain(item['reason'])}）"
         for report in included
-        for item in report.latest.get("combinations", {}).get("unchecked", [])
+        if report.latest and "combinations" in report.latest
+        for item in report.latest["combinations"]["unchecked"]
     ]
 
 
@@ -157,29 +179,39 @@ def no_effect_lines(included: list[ClassReport]) -> list[str]:
     ]
 
 
-def table_lines(
-    included: list[ClassReport], key: str, text: str, place: str, header: str
-) -> list[str]:
+class Row(NamedTuple):
+    text: str
+    place: str
+    tests: list[str]
+
+
+def rule_rows(report: ClassReport) -> list[Row]:
+    return [Row(item["rule"], item["spec"], item["tests"]) for item in report.passed["rules"]]
+
+
+def assumption_rows(report: ClassReport) -> list[Row]:
+    return [
+        Row(item["behavior"], item["code"], item["tests"])
+        for item in report.passed["assumptions"]
+    ]
+
+
+def table_lines(tables: list[tuple[str, list[Row]]], header: str) -> list[str]:
     lines: list[str] = []
-    for report in included:
-        entries = report.submission[key]
-        if entries:
-            lines += [f"**{report.name}**", "", header, "| --- | --- | --- |"]
+    for name, rows in tables:
+        if rows:
+            lines += [f"**{name}**", "", header, "| --- | --- | --- |"]
             lines += [
-                f"| {plain(entry[text])} | `{entry[place]}` | "
-                f"{'<br>'.join(f'`{name}`' for name in entry['tests'])} |"
-                for entry in entries
+                f"| {plain(row.text)} | `{row.place}` | "
+                f"{'<br>'.join(f'`{test}`' for test in row.tests)} |"
+                for row in rows
             ]
             lines.append("")
     return lines or ["無", ""]
 
 
-def count_lines(included: list[ClassReport], key: str) -> list[str]:
-    lines = [
-        f"- {report.name}：{len(report.submission[key])} 條"
-        for report in included
-        if report.submission[key]
-    ]
+def count_lines(tables: list[tuple[str, list[Row]]]) -> list[str]:
+    lines = [f"- {name}：{len(rows)} 條" for name, rows in tables if rows]
     return [*(lines or ["無"]), ""]
 
 
@@ -201,7 +233,9 @@ def mutation_lines(included: list[ClassReport], excluded: list[ClassReport]) -> 
         "| --- | --- | --- | --- |",
     ]
     for report in included:
-        mutation = report.latest["mutation"]
+        mutation = report.latest.get("mutation") if report.latest else None
+        if mutation is None:
+            raise ValueError(f"{report.target_class} 沒有突變測試結果")
         lines.append(
             f"| {report.name} | {mutation['total']} | {mutation['detected']} | {mutation['survived']} |"
         )
@@ -209,13 +243,15 @@ def mutation_lines(included: list[ClassReport], excluded: list[ClassReport]) -> 
         lines += ["", "收進來的類別沒抓到的改法，理由都在第 1 節。"]
     lines.append("")
     for report in excluded:
+        if report.latest is None or "mutation" not in report.latest:
+            continue
         survivors = report.latest.get("mutation_survivors", [])
         for survivor in survivors[:MAXIMUM_LISTED_SURVIVORS]:
             lines.append(
                 f"- {report.name}（沒有收進這個 PR）第 {survivor['line']} 行沒抓到："
                 f"{plain(survivor['original'])} → {plain(survivor['mutated'])}"
             )
-        omitted = report.latest.get("mutation", {}).get("survived", 0) - len(
+        omitted = report.latest["mutation"]["survived"] - len(
             survivors[:MAXIMUM_LISTED_SURVIVORS]
         )
         if omitted > 0:
@@ -231,14 +267,14 @@ def render(
     *,
     detailed: bool,
 ) -> str:
+    rule_tables = [(report.name, rule_rows(report)) for report in included]
+    assumption_tables = [(report.name, assumption_rows(report)) for report in included]
     if detailed:
-        rules = table_lines(included, "rules", "rule", "spec", "| 規則 | 規格 | 測試 |")
-        assumptions = table_lines(
-            included, "assumptions", "behavior", "code", "| 行為 | 程式 | 測試 |"
-        )
+        rules = table_lines(rule_tables, "| 規則 | 規格 | 測試 |")
+        assumptions = table_lines(assumption_tables, "| 行為 | 程式 | 測試 |")
     else:
-        rules = ["內容超過平台的長度上限，只列數量：", "", *count_lines(included, "rules")]
-        assumptions = count_lines(included, "assumptions")
+        rules = ["內容超過平台的長度上限，只列數量：", "", *count_lines(rule_tables)]
+        assumptions = count_lines(assumption_tables)
     lines = [
         "## 1. 要你決定的事",
         "",
@@ -259,7 +295,7 @@ def render(
         "",
         "沒有收進來的類別：",
         "",
-        *([f"- **{report.name}**：{plain(report.excluded_reason)}" for report in excluded] or ["無"]),
+        *([f"- **{report.name}**：{plain(report.excluded_reason or '')}" for report in excluded] or ["無"]),
     ]
     if skipped:
         reasons = "、".join(f"{plain(reason)} {count} 個" for reason, count in skipped.items())
