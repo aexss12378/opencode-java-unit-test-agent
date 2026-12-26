@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- 只用來讓 Maven 下載固定版本的 PIT，不會加進受測專案。版本由 unit_test_mutation.py 依 Java 版本指定。 -->
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+    <modelVersion>4.0.0</modelVersion>
+    <groupId>opencode</groupId>
+    <artifactId>unit-test-mutation</artifactId>
+    <version>1</version>
+    <packaging>pom</packaging>
+    <properties>
+        <pit.version>1.30.1</pit.version>
+    </properties>
+    <dependencies>
+        <dependency>
+            <groupId>org.pitest</groupId>
+            <artifactId>pitest-command-line</artifactId>
+            <version>${pit.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>org.pitest</groupId>
+            <artifactId>pitest-junit5-plugin</artifactId>
+            <version>1.2.3</version>
+        </dependency>
+    </dependencies>
+</project>
