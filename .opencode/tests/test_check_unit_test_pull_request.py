@@ -164,9 +164,15 @@ class CheckPullRequestTest(unittest.TestCase):
 
 class TemplateTest(unittest.TestCase):
     def test_this_repository_uses_the_published_template(self) -> None:
+        """這個 repo 由 tests.yml 呼叫範本，失敗時「全部檢查通過」才會跟著失敗。"""
+        template = (REPOSITORY / ".opencode/ci/github.yml").read_text(encoding="utf-8")
         self.assertEqual(
             (REPOSITORY / ".github/workflows/unit-test-check.yml").read_text(encoding="utf-8"),
-            (REPOSITORY / ".opencode/ci/github.yml").read_text(encoding="utf-8"),
+            template.replace("\n  pull_request:\n", "\n  workflow_call:\n"),
+        )
+        self.assertIn(
+            "uses: ./.github/workflows/unit-test-check.yml",
+            (REPOSITORY / ".github/workflows/tests.yml").read_text(encoding="utf-8"),
         )
 
 

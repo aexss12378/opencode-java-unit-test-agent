@@ -3,13 +3,13 @@
 name: AI 測試把關
 
 on:
-  pull_request:
+  workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  group: unit-test-check-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
