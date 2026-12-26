@@ -11,6 +11,7 @@ from pathlib import Path
 TOOLS = Path(__file__).resolve().parents[1] / "tools"
 sys.path.insert(0, str(TOOLS))
 
+from unit_test_worktree import append_validation, content_hash
 from pull_request_platforms import (
     AZURE_DESCRIPTION_LIMIT,
     AzureRepository,
@@ -113,9 +114,20 @@ class PublishUnitTestTest(unittest.TestCase):
         self.git("push", "-qu", "origin", "main")
         self.worktree = self.repo / "unit-test-worktrees/foo-1"
         self.git("worktree", "add", "-q", "--detach", str(self.worktree), "HEAD")
-        test = self.worktree / "src/test/java/example/FooTest.java"
-        test.parent.mkdir(parents=True)
-        test.write_text("class FooTest {}\n")
+        self.test = self.worktree / "src/test/java/example/FooTest.java"
+        self.test.parent.mkdir(parents=True)
+        self.test.write_text("class FooTest {}\n")
+        self.record("validation-passed")
+
+    def record(self, status: str, target_class: str = "example.Foo") -> None:
+        append_validation(
+            self.worktree,
+            {
+                "status": status,
+                "target_class": target_class,
+                "test_sha256": content_hash(self.test),
+            },
+        )
 
     def command(self, *arguments: str) -> str:
         return subprocess.run(
@@ -201,10 +213,34 @@ class PublishUnitTestTest(unittest.TestCase):
         self.assertIn("--project=project", create)
         self.assertIn("--repository=app", create)
 
-    def assert_nothing_was_published(self, result: dict[str, object]) -> None:
-        self.assertEqual(result["status"], "publication-failed", result)
+    def assert_nothing_was_published(
+        self, result: dict[str, object], status: str = "publication-failed"
+    ) -> None:
+        self.assertEqual(result["status"], status, result)
         self.assertEqual(self.remote_branches(), ["main"])
         self.assertEqual(self.git("branch", "--list", "opencode/*"), "")
+
+    def test_only_the_latest_validated_content_can_be_published(self) -> None:
+        self.git("config", "opencode.platform", "github")
+
+        self.record("mutation-survived")
+        self.assert_nothing_was_published(self.publish("gh"), "validation-required")
+
+        self.record("validation-passed")
+        self.test.write_text("class FooTest { int changed; }\n")
+        self.assert_nothing_was_published(self.publish("gh"), "validation-required")
+
+        self.record("validation-passed", "example.Other")
+        self.assert_nothing_was_published(self.publish("gh"), "validation-required")
+
+        self.record("validation-passed")
+        self.assertEqual(self.publish("gh")["status"], "draft-pr-created")
+
+    def test_never_validated_test_is_rejected(self) -> None:
+        self.git("config", "opencode.platform", "github")
+        for log in self.repo.glob(".git/worktrees/*/*.jsonl"):
+            log.unlink()
+        self.assert_nothing_was_published(self.publish("gh"), "validation-required")
 
     def test_unknown_host_fails_before_commit_and_push(self) -> None:
         result = self.publish("gh", "glab", "az")

@@ -17,6 +17,12 @@ from pull_request_platforms import (
     PullRequestPublisher,
     select_publisher,
 )
+from unit_test_worktree import (
+    WorktreeError,
+    content_hash,
+    read_validations,
+    resolve_worktree,
+)
 
 GIT_TIMEOUT_SECONDS = 120
 BRANCH_PREFIX = "opencode/unit-test"
@@ -27,6 +33,10 @@ _CANCEL_REQUESTED = False
 
 class RequestError(RuntimeError):
     """可安全回傳給代理的輸入或環境錯誤。"""
+
+
+class ValidationRequiredError(RequestError):
+    """目前的測試檔沒有對應的通過紀錄。"""
 
 
 @dataclass(frozen=True)
@@ -168,7 +178,7 @@ def load_publication(repo: Path, data: dict[str, Any]) -> Publication:
     relative = PurePosixPath(data["worktree"])
     remote, base_branch = upstream(repo)
     return Publication(
-        worktree=repo.joinpath(*relative.parts).resolve(),
+        worktree=resolve_worktree(repo, relative.as_posix()),
         relative_worktree=relative.as_posix(),
         target_class=target_class,
         test_file=candidate_path(target_class).as_posix(),
@@ -176,6 +186,22 @@ def load_publication(repo: Path, data: dict[str, Any]) -> Publication:
         base_branch=base_branch,
         branch=f"{BRANCH_PREFIX}/{relative.name}",
     )
+
+
+def require_validation(publication: Publication) -> None:
+    """只發布最新一次驗證通過、且之後沒有再改過的測試檔。"""
+    validations = [
+        record
+        for record in read_validations(publication.worktree)
+        if record["target_class"] == publication.target_class
+    ]
+    if not validations:
+        raise ValidationRequiredError("候選測試尚未經過 validate_unit_test 驗證")
+    latest = validations[-1]
+    if latest["status"] != "validation-passed":
+        raise ValidationRequiredError(f"最新一次驗證沒有通過：{latest['status']}")
+    if content_hash(publication.worktree / publication.test_file) != latest["test_sha256"]:
+        raise ValidationRequiredError("測試檔在驗證通過後又被修改，必須重新驗證")
 
 
 def commit_candidate(publication: Publication) -> str:
@@ -247,6 +273,7 @@ def create_draft_pr(
 
 
 def publish(publication: Publication) -> dict[str, Any]:
+    require_validation(publication)
     publisher = select_publisher(
         publication.worktree, publication.remote, run=run_command
     )
@@ -266,6 +293,14 @@ def publish(publication: Publication) -> dict[str, Any]:
     }
 
 
+def failure_status(error: Exception) -> str:
+    if cancelled():
+        return "cancelled"
+    if isinstance(error, ValidationRequiredError):
+        return "validation-required"
+    return "publication-failed"
+
+
 def main() -> int:
     install_signal_handlers()
     parser = argparse.ArgumentParser(description=__doc__)
@@ -277,9 +312,9 @@ def main() -> int:
         publication = load_publication(repo, json.load(sys.stdin))
         result = publish(publication)
         successful = True
-    except (RequestError, PlatformError, OSError, UnicodeError) as exc:
+    except (RequestError, WorktreeError, PlatformError, OSError, UnicodeError) as exc:
         result: dict[str, Any] = {
-            "status": "cancelled" if cancelled() else "publication-failed",
+            "status": failure_status(exc),
             "message": str(exc),
         }
         if publication is not None:

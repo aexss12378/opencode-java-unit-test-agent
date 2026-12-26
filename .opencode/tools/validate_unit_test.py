@@ -11,13 +11,25 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from unit_test_worktree import (
+    GIT_TIMEOUT_SECONDS,
+    WorktreeError,
+    append_validation,
+    content_hash,
+    read_validations,
+    resolve_worktree,
+)
+
 MAVEN_TIMEOUT_SECONDS = 600
-GIT_TIMEOUT_SECONDS = 120
+MAXIMUM_ATTEMPTS_VARIABLE = "UNIT_TEST_MAX_ATTEMPTS"
+DEFAULT_MAXIMUM_ATTEMPTS = 10
 MINIMUM_LINE_COVERAGE_PERCENT = 80
 # 只在專案沒有指定 JaCoCo 版本時使用。
 DEFAULT_JACOCO_VERSION = "0.8.15"
@@ -31,7 +43,7 @@ GROOVY_TEST_GOALS = {
 }
 MUTATION_TIMEOUT_SECONDS = 1_200
 MUTATION_WORKERS = min(4, os.cpu_count() or 1)
-MUTATION_TOOLS = Path(__file__).resolve().parent / "mutation"
+JAVA_TOOLS = Path(__file__).resolve().parent / "java"
 # 一次只回報少量缺口，讓小模型能逐一處理；其餘在下次驗證時回報。
 MAXIMUM_REPORTED_SURVIVORS = 10
 MUTATION_HINTS = {
@@ -147,7 +159,7 @@ def load_target(repo: Path, data: dict[str, Any]) -> Target:
     relative_worktree = data["worktree"]
     test_file = candidate_path(target_class).as_posix()
     return Target(
-        worktree=(repo / relative_worktree).resolve(),
+        worktree=resolve_worktree(repo, relative_worktree),
         relative_worktree=relative_worktree,
         target_class=target_class,
         candidate_class=f"{target_class}Test",
@@ -514,7 +526,7 @@ def coverage_summary(project: Path, target_class: str) -> dict[str, Any]:
     }
 
 
-def test_runtime(project: Path, report_name: str) -> tuple[Path, str]:
+def maven_test_environment(project: Path, report_name: str) -> tuple[Path, str]:
     """從 Surefire 報告取得剛才執行測試的 JDK 與 classpath，避免再啟動一次 Maven。"""
     try:
         root = ET.parse(project / "target/surefire-reports" / report_name).getroot()
@@ -556,8 +568,42 @@ def test_runtime(project: Path, report_name: str) -> tuple[Path, str]:
     return Path(java_home) / "bin/java", os.pathsep.join(entries)
 
 
+def executed_methods(project: Path, reports: list[str]) -> set[str]:
+    """Surefire 的案例名稱是方法名稱，參數化測試會再加上參數，例如 `rejects(int)[1]`。"""
+    names: set[str] = set()
+    for report in reports:
+        root = ET.parse(project / "target/surefire-reports" / report).getroot()
+        for case in root.iter():
+            if case.tag.rsplit("}", 1)[-1] == "testcase":
+                match = re.match(r"[\w$]+", case.attrib.get("name", ""))
+                if match is not None:
+                    names.add(match.group())
+    return names
+
+
+def unexecuted_cases(
+    target: Target, data: dict[str, Any], reports: list[str]
+) -> list[str]:
+    """找出只寫在檔案某處、沒有標在任何已執行測試方法旁的案例編號。"""
+    java, _ = maven_test_environment(target.worktree, reports[0])
+    result = run_command(
+        [str(java), str(JAVA_TOOLS / "TestCaseLocator.java"), target.test_file],
+        cwd=target.worktree,
+        timeout=MAVEN_TIMEOUT_SECONDS,
+    )
+    if result.returncode != 0:
+        raise RequestError(f"無法解析候選測試的案例編號：{result.stderr.strip()[-2_000:]}")
+    executed = executed_methods(target.worktree, reports)
+    located = {
+        case_id
+        for case_id, method in (line.split("\t") for line in result.stdout.splitlines())
+        if method in executed
+    }
+    return [case["id"] for case in data["test_cases"] if case["id"] not in located]
+
+
 def run_mutation_tests(target: Target, report_name: str) -> dict[str, Any]:
-    java, classpath = test_runtime(target.worktree, report_name)
+    java, classpath = maven_test_environment(target.worktree, report_name)
     source = PurePosixPath("src/main/java", *target.target_class.split("."))
     with tempfile.TemporaryDirectory(prefix="opencode-mutation-") as work:
         result = run_command(
@@ -565,14 +611,14 @@ def run_mutation_tests(target: Target, report_name: str) -> dict[str, Any]:
                 str(java),
                 "-cp",
                 classpath,
-                str(MUTATION_TOOLS / "MutationTester.java"),
+                str(JAVA_TOOLS / "MutationTester.java"),
                 f"{source}.java",
                 target.target_class,
                 target.candidate_class,
                 classpath,
                 work,
                 str(MUTATION_WORKERS),
-                str(MUTATION_TOOLS / "MutationTestRunner.java"),
+                str(JAVA_TOOLS / "MutationTestRunner.java"),
             ],
             cwd=target.worktree,
             timeout=MUTATION_TIMEOUT_SECONDS,
@@ -679,6 +725,18 @@ def validate(target: Target, data: dict[str, Any]) -> dict[str, Any]:
             validation,
         )
     try:
+        missing = unexecuted_cases(target, data, summary["reports"])
+    except RequestError as exc:
+        return failure("validation-tool-failed", str(exc), target, validation)
+    if missing:
+        return failure(
+            "test-case-not-executed",
+            "這些案例編號沒有標在任何實際執行的測試方法旁：" + ", ".join(missing),
+            target,
+            validation,
+            missing_test_cases=missing,
+        )
+    try:
         coverage = coverage_summary(target.worktree, target.target_class)
     except RequestError as exc:
         return failure("coverage-report-invalid", str(exc), target, validation)
@@ -723,6 +781,78 @@ def validate(target: Target, data: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def maximum_attempts() -> int:
+    value = os.environ.get(MAXIMUM_ATTEMPTS_VARIABLE, "").strip()
+    if not value:
+        return DEFAULT_MAXIMUM_ATTEMPTS
+    if not value.isdecimal() or int(value) < 1:
+        raise RequestError(f"{MAXIMUM_ATTEMPTS_VARIABLE} 必須是大於 0 的整數：{value}")
+    return int(value)
+
+
+def attempt_record(
+    attempt: int,
+    target: Target,
+    test_sha256: str | None,
+    result: dict[str, Any],
+    seconds: float,
+) -> dict[str, Any]:
+    validation = result.get("validation", {})
+    record: dict[str, Any] = {
+        "attempt": attempt,
+        "finished_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "seconds": round(seconds, 1),
+        "target_class": target.target_class,
+        "test_sha256": test_sha256,
+        "status": result["status"],
+    }
+    if "surefire_failures" in result:
+        record["failed_tests"] = len(result["surefire_failures"]["failures"])
+    if "candidate_tests" in validation:
+        record["tests"] = validation["candidate_tests"]["tests"]
+    if "coverage" in validation:
+        record["line_coverage_percent"] = validation["coverage"]["percent"]
+    if "mutation" in validation:
+        record["mutation"] = validation["mutation"]
+    return record
+
+
+def validate_attempt(target: Target, data: dict[str, Any]) -> dict[str, Any]:
+    """執行一次驗證並記錄結果；達到次數上限後不再執行。"""
+    maximum = maximum_attempts()
+    previous = read_validations(target.worktree)
+    used = sum(record["status"] != "cancelled" for record in previous)
+    if used >= maximum:
+        return failure(
+            "attempt-limit-reached",
+            f"已驗證 {used} 次，達到上限 {maximum} 次；請停止並回報最後一次的失敗原因。",
+            target,
+            attempts={"used": used, "maximum": maximum, "remaining": 0},
+        )
+
+    # 執行前先取雜湊：驗證期間若有人改檔，發布時就會比對不符。
+    test_file = target.worktree / target.test_file
+    test_sha256 = content_hash(test_file) if test_file.is_file() else None
+    started = time.monotonic()
+    try:
+        result = validate(target, data)
+    except (RequestError, WorktreeError, OSError, UnicodeError) as exc:
+        status = "cancelled" if cancelled() else "validation-failed"
+        result = failure(status, str(exc), target)
+    if result["status"] != "cancelled":
+        used += 1
+    append_validation(
+        target.worktree,
+        attempt_record(used, target, test_sha256, result, time.monotonic() - started),
+    )
+    result["attempts"] = {
+        "used": used,
+        "maximum": maximum,
+        "remaining": maximum - used,
+    }
+    return result
+
+
 def main() -> int:
     install_signal_handlers()
     parser = argparse.ArgumentParser(description=__doc__)
@@ -733,9 +863,9 @@ def main() -> int:
         repo = Path(args.repo).resolve()
         data = json.load(sys.stdin)
         target = load_target(repo, data)
-        result = validate(target, data)
+        result = validate_attempt(target, data)
         successful = result["status"] == "validation-passed"
-    except (RequestError, OSError, UnicodeError) as exc:
+    except (RequestError, WorktreeError, OSError, UnicodeError) as exc:
         result: dict[str, Any] = {
             "status": "cancelled" if cancelled() else "validation-failed",
             "message": str(exc),

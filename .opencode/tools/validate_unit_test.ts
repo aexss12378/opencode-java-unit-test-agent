@@ -79,7 +79,7 @@ export default tool({
     worktree: tool.schema
       .string()
       .trim()
-      .regex(/^unit-test-worktrees\/[^/]+$/),
+      .regex(/^unit-test-worktrees\/[a-z0-9][a-z0-9-]*$/),
     test_cases: tool.schema
       .array(
         tool.schema.object({
