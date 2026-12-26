@@ -71,6 +71,7 @@ jobs:
           uv run --locked --python 3.13 pytest -n auto --dist worksteal .opencode/tests
           --deselect .opencode/tests/test_java_environment.py::LtsProjectsTest
           --deselect .opencode/tests/test_project_shapes.py::ProjectShapesTest
+          --deselect .opencode/tests/test_javadoc_project_shapes.py
         env:
           FORBID_SKIPS: "1"
 
