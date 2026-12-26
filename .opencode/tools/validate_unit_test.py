@@ -17,7 +17,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
-from typing import Any, NamedTuple, Unpack
+from typing import Any, Unpack
 
 from java_environment import (
     ENVIRONMENT_RETRY_DELAYS,
@@ -40,13 +40,18 @@ from maven_layout import (
 from unit_test_feedback import CONCISE, FeedbackError, concise_result, feedback_mode
 from unit_test_brief import read_brief
 from unit_test_lint import LintEnvironmentError, LintError, LintResult, lint_test
+from unit_test_mutation import (
+    MutationError,
+    MutationNetworkError,
+    MutationRun,
+    branching_methods,
+    run_mutation_tests,
+)
 from unit_test_records import (
     CandidateTests,
     Coverage,
     FailureDetails,
-    MutationSummary,
     SurefireFailures,
-    Survivor,
     Validation,
     ValidationRecord,
     ValidationResult,
@@ -94,22 +99,8 @@ UNCOUNTED_STATUSES = {
     "rules-not-covered",
 }
 MINIMUM_LINE_COVERAGE_PERCENT = 80
-MUTATION_TIMEOUT_SECONDS = 1_200
-MUTATION_WORKERS = min(4, os.cpu_count() or 1)
+JACOCO_XML = "target/site/jacoco/jacoco.xml"
 JAVA_TOOLS = Path(__file__).resolve().parent / "java"
-MUTATION_HINTS = {
-    "界線值": "補一個輸入剛好等於界線值的案例。",
-    "相等條件": "補一個相等與一個不相等的案例，並驗證兩者結果不同。",
-    "算術運算": "使用會讓兩種運算得到不同結果的數值，並驗證確切結果。",
-    "相反運算": "使用會讓兩種運算得到不同結果的數值，並驗證確切結果。",
-    "忽略條件": "補一個只有這個條件成立（或不成立）的案例。",
-    "取位方式": "改用取位前後會不同的數值，例如第三位小數為 5 以上，並驗證確切結果。",
-    "移除呼叫": "驗證這個呼叫確實發生，且參數正確。",
-    "無條件執行": "在條件不成立的案例中，驗證這個呼叫沒有發生。",
-    "傳入參數": "驗證相依物件收到的確切參數值，不要使用 any() 或 anyString()。",
-    "回傳值": "驗證確切的回傳值。",
-    "略過呼叫": "補一個會被這個呼叫擋下或改變結果的案例，並驗證確切的例外或結果。",
-}
 
 _ACTIVE_PROCESS: subprocess.Popen[str] | None = None
 _CANCEL_REQUESTED = False
@@ -472,7 +463,7 @@ def surefire_summary(project: Path, candidate_class: str) -> CandidateTests:
 
 
 def coverage_summary(project: Path, target_class: str) -> Coverage:
-    report = project / "target/site/jacoco/jacoco.xml"
+    report = project / JACOCO_XML
     execution_data = project / "target/jacoco.exec"
     if not execution_data.is_file():
         raise RequestError("Maven test 結束，但找不到 target/jacoco.exec")
@@ -549,7 +540,7 @@ def coverage_summary(project: Path, target_class: str) -> Coverage:
         "minimum_percent": MINIMUM_LINE_COVERAGE_PERCENT,
         "passed": covered * 100 >= MINIMUM_LINE_COVERAGE_PERCENT * total,
         "missed_lines": missed_lines,
-        "xml": "target/site/jacoco/jacoco.xml",
+        "xml": JACOCO_XML,
         "exec": "target/jacoco.exec",
     }
 
@@ -575,15 +566,15 @@ def maven_test_environment(project: Path, report_name: str) -> tuple[Path, str, 
     def find_jar(prefix: str) -> Path | None:
         return next((Path(entry) for entry in entries if Path(entry).name.startswith(prefix)), None)
 
-    runner = JAVA_TOOLS / "MutationTestRunner.java"
+    runner = JAVA_TOOLS / "CandidateTestRunner.java"
     engine = find_jar("junit-platform-engine-")
     if find_jar("junit-platform-launcher-") is not None:
         pass
     elif engine is None:
         # 與 Surefire 相同：沒有 JUnit Platform 時，才以 JUnit 4 執行。
         if find_jar("junit-4.") is None:
-            raise RequestError("突變測試只支援 JUnit 4 與 JUnit Platform（JUnit 5 以上）")
-        runner = JAVA_TOOLS / "junit4/MutationTestRunner.java"
+            raise RequestError("驗證只支援 JUnit 4 與 JUnit Platform（JUnit 5 以上）")
+        runner = JAVA_TOOLS / "junit4/CandidateTestRunner.java"
     else:
         # Surefire 會自行下載與 engine 同版本的 launcher，但不列入測試 classpath。
         version = engine.parent.name
@@ -717,61 +708,24 @@ def recorded_combinations(
     return methods
 
 
-class MutationRun(NamedTuple):
-    exit_code: int
-    summary: MutationSummary
-    survivors: list[Survivor]
-
-
-def run_mutation_tests(
+def run_mutation(
     target: Target, report_name: str, source_encoding: str = "UTF-8"
 ) -> MutationRun:
     java_home, classpath, runner = maven_test_environment(target.project, report_name)
-    with tempfile.TemporaryDirectory(prefix="opencode-mutation-") as work:
-        result = run_java_tool(
-            java_home,
-            "MutationTester",
-            [
-                target_source(target),
-                target.target_class,
-                target.candidate_class,
-                classpath,
-                work,
-                str(MUTATION_WORKERS),
-                str(runner),
-            ],
-            cwd=target.worktree,
-            timeout=MUTATION_TIMEOUT_SECONDS,
-            source_encoding=source_encoding,
-        )
-    if result.returncode in (124, 130):
-        nothing: MutationSummary = {"total": 0, "detected": 0, "timed_out": 0, "survived": 0}
-        return MutationRun(result.returncode, nothing, [])
-    try:
-        report = json.loads(result.stdout)
-    except json.JSONDecodeError as exc:
-        detail = result.stderr.strip()[-2_000:]
-        raise RequestError(f"突變測試沒有回傳有效結果：{detail}") from exc
-    if "error" in report:
-        raise RequestError(report["error"])
-    survivors: list[Survivor] = [
-        {
-            "id": f"M-{number:02d}",
-            "line": survivor["line"],
-            "operator": survivor["operator"],
-            "original": survivor["original"],
-            "mutated": survivor["mutated"],
-            "hint": MUTATION_HINTS[survivor["operator"]],
-        }
-        for number, survivor in enumerate(report["survivors"], start=1)
-    ]
-    summary: MutationSummary = {
-        "total": report["total"],
-        "detected": report["killed"] + report["timed_out"],
-        "timed_out": report["timed_out"],
-        "survived": len(survivors),
-    }
-    return MutationRun(0, summary, survivors)
+    return run_mutation_tests(
+        target.worktree,
+        target.project,
+        target_source(target),
+        target.target_class,
+        target.candidate_class,
+        java_home,
+        classpath,
+        runner,
+        branching_methods(target.project / JACOCO_XML, target.target_class),
+        run_command,
+        child_environment(),
+        source_encoding,
+    )
 
 
 def run_lint(target: Target, java: JavaEnvironment) -> LintResult:
@@ -973,12 +927,21 @@ def validate(target: Target, data: dict[str, Any]) -> ValidationResult:
         )
 
     try:
-        exit_code, mutation, survivors = run_mutation_tests(
+        exit_code, mutation, survivors = run_mutation(
             target, summary["reports"][0], java.settings.source_encoding
         )
-    except RequestError as exc:
+    except (RequestError, MutationError) as exc:
+        if cancelled():
+            return failure("cancelled", "單元測試工作已取消。", target, validation=validation)
+        if isinstance(exc, MutationNetworkError):
+            return failure(
+                "environment-failed",
+                f"因下載或網路問題無法取得突變測試工具，不是候選測試的錯誤，也不計入修正次數。請停止並回報：{exc}",
+                target,
+                validation=validation,
+            )
         return failure("mutation-tool-failed", str(exc), target, validation=validation)
-    if exit_code == 130:
+    if exit_code == 130 or cancelled():
         return failure("cancelled", "單元測試工作已取消。", target, validation=validation)
     if exit_code == 124:
         return failure("mutation-timeout", "突變測試逾時。", target, validation=validation)

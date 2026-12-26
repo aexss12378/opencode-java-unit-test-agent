@@ -131,7 +131,7 @@ tools: Read, Glob, Grep, Edit, Write, mcp__unit-test__read_unit_test_brief, mcp_
    - `validation-failed`：`message` 指出測試檔或案例編號的問題時修正後重驗；其他情況停止並原樣回報。
    - `test-cases-removed`：先前驗證過的案例不得刪除。補回 `removed_test_cases`；案例寫錯時，修正同一編號的內容。
    - `coverage-below-threshold`：可依外部規格或目前可觀察行為補案例；JaCoCo 行號本身不是行為依據。
-   - `mutation-survived`：驗證工具故意改壞受測類別，但測試仍全部通過。`mutation_survivors` 逐項列出編號 `id`、行號 `line`、原本寫法 `original`、改壞後寫法 `mutated` 與補強方向 `hint`。逐項新增或加強案例，使測試在改壞後會失敗。預期結果仍須依外部規格決定，不得只因 `original` 是目前寫法就當成正確。最多列 10 項，總數見 `validation.mutation.survived`。
+   - `mutation-survived`：驗證工具故意改壞受測類別，但測試仍全部通過。`mutation_survivors` 逐項列出編號 `id`、行號 `line`、該行原本的程式 `original`、改壞的方式 `mutated`（PIT 的英文說明，用「；」分隔多種改法）與補強方向 `hint`。逐項新增或加強案例，使測試在改壞後會失敗。預期結果仍須依外部規格決定，不得只因 `original` 是目前寫法就當成正確。最多列 10 項，總數見 `validation.mutation.survived`。
    - 突變測試剩下的項目，先逐一嘗試補測試。只有兩種理由可以不補，並在 `submit_unit_test` 的 `survivors` 逐項寫明：`no-effect` 是改壞後從外面看不出差別，要指出是哪段程式造成，例如「被呼叫的方法沒有用到這個參數」；`spec-conflict` 是規格互相矛盾或和程式衝突，不知道哪個結果才對。「很難測」「覆蓋率已達標」不是理由。不得為了通過而寫入沒有依據的斷言。
    - 說不出上述理由，而且連續兩次驗證後 `validation.mutation.survived` 都沒有減少時，停止並以 `blocked` 回報。
    - `unexpected-file-changes`：工作樹出現唯一測試檔以外的變更。停止並原樣回報 `unexpected_files`，不得自行還原或覆寫那些檔案。

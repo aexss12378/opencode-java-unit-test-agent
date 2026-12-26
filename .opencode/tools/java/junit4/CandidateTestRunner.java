@@ -1,10 +1,10 @@
 import org.junit.runner.JUnitCore;
 import org.junit.runner.Result;
 
-/** JUnit 4 版的 {@code MutationTestRunner}，結束碼意義相同。只能使用 Java 8 的語法與 API。 */
-public final class MutationTestRunner {
+/** JUnit 4 版的 {@code CandidateTestRunner}，結束碼意義相同。只能使用 Java 8 的語法與 API。 */
+public final class CandidateTestRunner {
 
-    private MutationTestRunner() {
+    private CandidateTestRunner() {
     }
 
     public static void main(String[] arguments) throws ClassNotFoundException {

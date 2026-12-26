@@ -100,7 +100,8 @@ jobs:
         run: |
           mkdir -p cache-key/.mvn/wrapper
           sha256sum .opencode/tests/test_java_environment.py .opencode/tools/java_environment.py \
-            .opencode/tools/unit_test_lint.py > cache-key/.mvn/wrapper/maven-wrapper.properties
+            .opencode/tools/unit_test_lint.py .opencode/tools/unit_test_mutation.py \
+            .opencode/tools/pit/pom.xml > cache-key/.mvn/wrapper/maven-wrapper.properties
           echo '${{ matrix.test }}' >> cache-key/.mvn/wrapper/maven-wrapper.properties
       # 最後安裝的 17 會成為 JAVA_HOME，確認工具會自己找到專案需要的版本。
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
@@ -128,6 +129,7 @@ jobs:
         run: |
           mkdir -p cache-key/.mvn/wrapper
           sha256sum .opencode/tests/test_project_shapes.py .opencode/tools/lint/pom.xml \
+            .opencode/tools/unit_test_mutation.py .opencode/tools/pit/pom.xml \
             > cache-key/.mvn/wrapper/maven-wrapper.properties
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:

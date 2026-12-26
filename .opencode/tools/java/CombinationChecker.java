@@ -6,8 +6,10 @@ import com.sun.source.util.SourcePositions;
 import com.sun.source.util.TreePath;
 import com.sun.source.util.TreePathScanner;
 import com.sun.source.util.Trees;
+import java.io.File;
 import java.io.IOException;
 import java.io.StringWriter;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -16,6 +18,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import javax.lang.model.element.Element;
 import javax.lang.model.element.ElementKind;
@@ -25,6 +28,8 @@ import javax.lang.model.type.DeclaredType;
 import javax.lang.model.type.TypeKind;
 import javax.lang.model.type.TypeMirror;
 import javax.tools.JavaCompiler;
+import javax.tools.JavaFileObject;
+import javax.tools.SimpleJavaFileObject;
 import javax.tools.StandardJavaFileManager;
 import javax.tools.StandardLocation;
 import javax.tools.ToolProvider;
@@ -36,10 +41,11 @@ import javax.tools.ToolProvider;
  * 只能使用 Java 8 的語法與 API，因為它會以受測專案的 JDK 編譯與執行。
  *
  * <p>參數依序為：原始檔、候選測試類別、測試 classpath、暫存目錄、
- * {@code MutationTestRunner.java} 的路徑。結果以單行 JSON 寫到標準輸出。
+ * {@code CandidateTestRunner.java} 的路徑。結果以單行 JSON 寫到標準輸出。
  */
 public final class CombinationChecker {
 
+    private static final long TIMEOUT_MILLIS = 120_000;
     private static final String RECORDER_PACKAGE = "opencodecombinations";
     private static final String RECORDER = "package " + RECORDER_PACKAGE + ";\n"
             + "public final class Recorder {\n"
@@ -86,7 +92,7 @@ public final class CombinationChecker {
         Path work = Paths.get(arguments[3]);
         Path runnerSource = Paths.get(arguments[4]);
 
-        String source = MutationTester.readTarget(sourceFile);
+        String source = readTarget(sourceFile);
         List<Method> methods = methods(sourceFile, source, classpath);
         if (methods.isEmpty()) {
             System.out.println("{\"methods\":[]}");
@@ -103,25 +109,22 @@ public final class CombinationChecker {
         Path classes = Files.createDirectories(work.resolve("classes"));
         String recorded = work.resolve("recorded.txt").toString();
         String separator = System.getProperty("path.separator");
-        String error = MutationTester.compile(
-                runnerSource, MutationTester.read(runnerSource), classpath, runner);
+        String error = compile(
+                runnerSource, read(runnerSource), classpath, runner);
         if (error == null) {
-            error = MutationTester.compile(
+            error = compile(
                     work.resolve("Recorder.java"), RECORDER, classpath, classes);
         }
         if (error == null) {
-            error = MutationTester.compile(
+            error = compile(
                     sourceFile, instrumented.toString(), classes + separator + classpath, classes);
         }
         if (error != null) {
-            MutationTester.fail("無法編譯用來記錄參數的受測類別：" + error);
+            fail("無法編譯用來記錄參數的受測類別：" + error);
             return;
         }
-        MutationTester.Outcome outcome = MutationTester.run(
-                candidateClass, classpath, runner, classes, MutationTester.BASELINE_TIMEOUT_MILLIS,
-                "-D" + RECORDER_PACKAGE + "=" + recorded);
-        if (outcome != MutationTester.Outcome.SURVIVED) {
-            MutationTester.fail("候選測試在 Maven 通過，但在記錄參數的環境中沒有通過");
+        if (!passes(candidateClass, classpath, runner, classes, "-D" + RECORDER_PACKAGE + "=" + recorded)) {
+            fail("候選測試在 Maven 通過，但在記錄參數的環境中沒有通過");
             return;
         }
 
@@ -138,7 +141,7 @@ public final class CombinationChecker {
         List<String> results = new ArrayList<>();
         for (int index = 0; index < methods.size(); index++) {
             Method method = methods.get(index);
-            results.add("{\"method\":" + MutationTester.quote(method.name)
+            results.add("{\"method\":" + quote(method.name)
                     + ",\"line\":" + method.line
                     + ",\"parameters\":" + array(method.parameters)
                     + ",\"types\":" + array(method.types)
@@ -150,7 +153,7 @@ public final class CombinationChecker {
     }
 
     private static String array(List<String> values) {
-        return values.stream().map(MutationTester::quote).collect(Collectors.joining(",", "[", "]"));
+        return values.stream().map(CombinationChecker::quote).collect(Collectors.joining(",", "[", "]"));
     }
 
     /** 找出參數含有 enum 或 boolean 的非 private 方法；private 方法只能經由它們執行。 */
@@ -158,10 +161,10 @@ public final class CombinationChecker {
         JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
         StandardJavaFileManager files =
                 compiler.getStandardFileManager(null, null, StandardCharsets.UTF_8);
-        files.setLocation(StandardLocation.CLASS_PATH, MutationTester.classpathFiles(classpath));
+        files.setLocation(StandardLocation.CLASS_PATH, classpathFiles(classpath));
         JavacTask task = (JavacTask) compiler.getTask(
-                new StringWriter(), files, null, MutationTester.options(classpath), null,
-                Collections.singletonList(MutationTester.memorySource(file, source)));
+                new StringWriter(), files, null, options(classpath), null,
+                Collections.singletonList(memorySource(file, source)));
         CompilationUnitTree unit = task.parse().iterator().next();
         // 分析之後 Lombok 會加入原始碼沒有的方法，因此先記下實際寫出的方法。
         List<TreePath> written = new ArrayList<>();
@@ -227,5 +230,114 @@ public final class CombinationChecker {
             method.types.add(name);
             method.constants.add(constants);
         }
+    }
+
+    private static String read(Path file) throws IOException {
+        return new String(Files.readAllBytes(file), StandardCharsets.UTF_8);
+    }
+
+    /** 受測專案的原始碼不一定是 UTF-8。 */
+    private static String readTarget(Path file) throws IOException {
+        return new String(Files.readAllBytes(file),
+                Charset.forName(System.getProperty("opencode.sourceEncoding", "UTF-8")));
+    }
+
+    private static void fail(String message) {
+        System.out.println("{\"error\":" + quote(message) + "}");
+    }
+
+    /** 執行候選測試；全部通過時回傳 {@code true}。 */
+    private static boolean passes(
+            String candidateClass, String classpath, Path runner, Path classes, String jvmOption
+    ) throws IOException, InterruptedException {
+        File discard = new File("/dev/null");
+        Process process = new ProcessBuilder(
+                Paths.get(System.getProperty("java.home"), "bin", "java").toString(),
+                "-XX:TieredStopAtLevel=1",
+                jvmOption,
+                "-cp",
+                String.join(File.pathSeparator, classes.toString(), classpath, runner.toString()),
+                "CandidateTestRunner",
+                candidateClass)
+                .redirectOutput(discard)
+                .redirectError(discard)
+                .start();
+        if (!process.waitFor(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS)) {
+            process.destroyForcibly().waitFor();
+            return false;
+        }
+        return process.exitValue() == 0;
+    }
+
+    private static List<String> options(String classpath) {
+        // 不輸出行號資訊，才能用位元組碼判斷兩個版本是否相同。
+        List<String> options = new ArrayList<>(
+                Arrays.asList("-nowarn", "-g:none", "-parameters"));
+        // Lombok 會改寫受測類別本身，不啟用就無法單獨編譯；其他處理器產生的類別已在 target/classes。
+        String lombok = lombokJar(classpath);
+        if (lombok == null) {
+            options.add("-proc:none");
+        } else {
+            options.addAll(Arrays.asList("-processorpath", lombok));
+        }
+        return options;
+    }
+
+    private static List<File> classpathFiles(String classpath) {
+        return Arrays.stream(classpath.split(File.pathSeparator))
+                .filter(entry -> !entry.isEmpty())
+                .map(File::new)
+                .collect(Collectors.toList());
+    }
+
+    private static String lombokJar(String classpath) {
+        for (String entry : classpath.split(File.pathSeparator)) {
+            if (new File(entry).getName().matches("lombok-\\d.*\\.jar")) {
+                return entry;
+            }
+        }
+        return null;
+    }
+
+    /** 內容來自記憶體，但沿用原始檔的路徑，Lombok 才找得到專案的 {@code lombok.config}。 */
+    private static JavaFileObject memorySource(Path file, String source) {
+        return new SimpleJavaFileObject(file.toUri(), JavaFileObject.Kind.SOURCE) {
+            @Override
+            public CharSequence getCharContent(boolean ignoreEncodingErrors) {
+                return source;
+            }
+        };
+    }
+
+    /** 編譯成功時回傳 {@code null}，失敗時回傳編譯器訊息。 */
+    private static String compile(Path file, String source, String classpath, Path output)
+            throws IOException {
+        JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
+        StringWriter messages = new StringWriter();
+        try (StandardJavaFileManager files =
+                     compiler.getStandardFileManager(null, null, StandardCharsets.UTF_8)) {
+            // Java 8 在呼叫 setLocation 後會忽略 -classpath 選項，因此兩者都直接設定。
+            files.setLocation(StandardLocation.CLASS_PATH, classpathFiles(classpath));
+            files.setLocation(StandardLocation.CLASS_OUTPUT, Collections.singletonList(output.toFile()));
+            boolean successful = compiler.getTask(
+                    messages, files, null, options(classpath), null,
+                    Collections.singletonList(memorySource(file, source))
+            ).call();
+            return successful ? null : messages.toString().trim();
+        }
+    }
+
+    private static String quote(String value) {
+        StringBuilder result = new StringBuilder("\"");
+        for (char character : value.toCharArray()) {
+            if (character == '"' || character == '\\') {
+                result.append('\\').append(character);
+            } else if (character < 0x20 || character > 0x7e) {
+                result.append(String.format("\\u%04x", (int) character));
+            } else {
+                result.append(character);
+            }
+        }
+        return result.append('"').toString();
     }
 }
