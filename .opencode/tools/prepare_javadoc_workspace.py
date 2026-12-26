@@ -17,27 +17,40 @@ import uuid
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from java_environment import JavaEnvironmentError, resolve_java
+
 
 class PrepareError(RuntimeError):
     pass
 
 
-def command(arguments: list[str], *, cwd: Path, message: str) -> str:
+def run_command(
+    arguments: list[str],
+    *,
+    cwd: Path,
+    timeout: int = 120,
+    env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
     try:
-        result = subprocess.run(
+        return subprocess.run(
             arguments,
             cwd=cwd,
             capture_output=True,
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=120,
+            timeout=timeout,
             check=False,
+            env=env,
         )
     except FileNotFoundError as error:
         raise PrepareError(f"找不到必要指令：{arguments[0]}") from error
     except subprocess.TimeoutExpired as error:
         raise PrepareError(f"指令逾時：{' '.join(arguments)}") from error
+
+
+def command(arguments: list[str], *, cwd: Path, message: str) -> str:
+    result = run_command(arguments, cwd=cwd)
     if result.returncode != 0:
         detail = (result.stdout + result.stderr).strip()[-4_000:]
         raise PrepareError(message + (f"：{detail}" if detail else ""))
@@ -149,6 +162,8 @@ def prepare(repo: Path, payload: dict[str, Any]) -> dict[str, Any]:
     )
     try:
         files = java_files(worktree, target)
+        # 缺少 JDK 時在這裡就停止，不要等代理寫完 Javadoc 才發現無法驗證。
+        resolve_java(worktree, run_command)
         state = {
             "version": 2,
             "run_id": run_id,
@@ -191,7 +206,7 @@ def main() -> int:
         if not isinstance(payload, dict):
             raise PrepareError("輸入必須是 JSON 物件")
         result = prepare(arguments.repo.resolve(), payload)
-    except (PrepareError, json.JSONDecodeError, OSError) as error:
+    except (PrepareError, JavaEnvironmentError, json.JSONDecodeError, OSError) as error:
         result = {"status": "rejected", "message": str(error)}
     print(json.dumps(result, ensure_ascii=False))
     return 0
