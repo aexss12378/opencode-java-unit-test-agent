@@ -72,9 +72,6 @@ class JavaEnvironment:
             and _numbers(self.plugin_versions[plugin]) < _numbers(minimum)
         }
 
-    def variables(self) -> dict[str, str]:
-        return {**os.environ, "JAVA_HOME": str(self.home), "CI": "true", "TERM": "dumb"}
-
     def summary(self) -> dict[str, object]:
         result: dict[str, object] = {
             "required_version": self.required,
