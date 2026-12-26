@@ -289,7 +289,7 @@ class LtsProjectsTest(unittest.TestCase):
 
     def setUp(self) -> None:
         # 第一次執行要下載很多套件，容易被 Maven Central 限流。只有下載問題會重試，其他失敗不受影響。
-        for module in ("java_environment", "unit_test_lint", "validate_unit_test"):
+        for module in ("java_environment", "validate_unit_test"):
             patcher = patch(f"{module}.ENVIRONMENT_RETRY_DELAYS", (5, 20, 60, 120, 240))
             patcher.start()
             self.addCleanup(patcher.stop)
