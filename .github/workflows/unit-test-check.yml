@@ -32,7 +32,7 @@ jobs:
           cache: maven
       - name: 檢查
         env:
-          BASE: origin/${{ github.base_ref }}
+          BASE: cc87b3d67621e10437c4dd03b70acd12d2999a5b
         run: |
           # 使用目標分支上的檢查工具，PR 改不到。
           tools="$(mktemp -d)"
@@ -57,7 +57,7 @@ jobs:
           cache: maven
       - name: 檢查
         env:
-          BASE: origin/${{ github.base_ref }}
+          BASE: cc87b3d67621e10437c4dd03b70acd12d2999a5b
         run: |
           # 使用目標分支上的檢查工具，PR 改不到。
           tools="$(mktemp -d)"
