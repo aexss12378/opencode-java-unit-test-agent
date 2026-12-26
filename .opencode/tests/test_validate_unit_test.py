@@ -18,6 +18,8 @@ from validate_unit_test import (
     JAVA_TOOLS,
     RequestError,
     Target,
+    child_environment,
+    run_maven,
     run_mutation_tests,
     surefire_failures,
     maven_test_environment,
@@ -337,6 +339,36 @@ class AttemptLimitTest(unittest.TestCase):
         for value in ("0", "-1", "many"):
             with self.assertRaisesRegex(RequestError, MAXIMUM_ATTEMPTS_VARIABLE):
                 self.attempt({"status": "validation-passed"}, maximum=value)
+
+
+class ChildEnvironmentTest(unittest.TestCase):
+    SECRETS = {
+        "GH_TOKEN": "secret",
+        "GITLAB_TOKEN": "secret",
+        "AZURE_DEVOPS_EXT_PAT": "secret",
+        "OPENROUTER_API_KEY": "secret",
+        "MVNW_PASSWORD": "secret",
+    }
+
+    def test_only_needed_variables_are_passed(self) -> None:
+        needed = {"PATH": "/bin", "https_proxy": "http://proxy", "MAVEN_OPTS": "-Xmx1g"}
+        with patch.dict(os.environ, {**self.SECRETS, **needed}, clear=True):
+            self.assertEqual(child_environment(), {**needed, "CI": "true", "TERM": "dumb"})
+        extra = {"UNIT_TEST_ENV_PASSTHROUGH": "NEXUS_USER, NEXUS_PASS", "NEXUS_PASS": "x"}
+        with patch.dict(os.environ, {**self.SECRETS, **extra}, clear=True):
+            self.assertEqual(child_environment(), {"NEXUS_PASS": "x", "CI": "true", "TERM": "dumb"})
+
+    def test_maven_process_cannot_see_credentials(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            write(root / "pom.xml", "<project/>")
+            write(root / "mvnw", "#!/bin/sh\nenv > seen.txt\n")
+            (root / "mvnw").chmod(0o755)
+            with patch.dict(os.environ, self.SECRETS):
+                run_maven(root, "example.FooTest")
+            seen = (root / "seen.txt").read_text(encoding="utf-8")
+        self.assertIn("PATH=", seen)
+        self.assertNotIn("secret", seen)
 
 
 class ResolveWorktreeTest(unittest.TestCase):

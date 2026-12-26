@@ -28,6 +28,15 @@ from unit_test_worktree import (
 )
 
 MAVEN_TIMEOUT_SECONDS = 600
+# 候選測試是 AI 寫的程式，會被實際執行，因此只傳入 Maven 與 JVM 需要的環境變數。
+ALLOWED_ENVIRONMENT = {
+    "PATH", "HOME", "USER", "LANG", "TMPDIR", "TZ",
+    "JAVA_HOME", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS",
+    "MAVEN_HOME", "M2_HOME", "MAVEN_OPTS", "MAVEN_ARGS", "MAVEN_USER_HOME", "MVNW_REPOURL",
+    "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY",
+    "SSL_CERT_FILE", "SSL_CERT_DIR",
+}
+EXTRA_ENVIRONMENT_VARIABLE = "UNIT_TEST_ENV_PASSTHROUGH"
 MAXIMUM_ATTEMPTS_VARIABLE = "UNIT_TEST_MAX_ATTEMPTS"
 DEFAULT_MAXIMUM_ATTEMPTS = 10
 MINIMUM_LINE_COVERAGE_PERCENT = 80
@@ -145,6 +154,21 @@ def run_command(
         return subprocess.CompletedProcess(command, return_code, stdout, stderr)
     finally:
         _ACTIVE_PROCESS = None
+
+
+def child_environment() -> dict[str, str]:
+    extra = {
+        name.strip()
+        for name in os.environ.get(EXTRA_ENVIRONMENT_VARIABLE, "").split(",")
+        if name.strip()
+    }
+    environment = {
+        name: value
+        for name, value in os.environ.items()
+        # proxy 變數慣例上大小寫都有人使用。
+        if name in extra or name.upper() in ALLOWED_ENVIRONMENT or name.startswith("LC_")
+    }
+    return {**environment, "CI": "true", "TERM": "dumb"}
 
 
 def candidate_path(target_class: str) -> PurePosixPath:
@@ -322,7 +346,7 @@ def run_maven(project: Path, candidate_class: str) -> dict[str, Any]:
             ],
             cwd=project,
             timeout=MAVEN_TIMEOUT_SECONDS,
-            env={**os.environ, "CI": "true", "TERM": "dumb"},
+            env=child_environment(),
         )
     finally:
         pom.unlink(missing_ok=True)
@@ -590,6 +614,7 @@ def unexecuted_cases(
         [str(java), str(JAVA_TOOLS / "TestCaseLocator.java"), target.test_file],
         cwd=target.worktree,
         timeout=MAVEN_TIMEOUT_SECONDS,
+        env=child_environment(),
     )
     if result.returncode != 0:
         raise RequestError(f"無法解析候選測試的案例編號：{result.stderr.strip()[-2_000:]}")
@@ -622,6 +647,7 @@ def run_mutation_tests(target: Target, report_name: str) -> dict[str, Any]:
             ],
             cwd=target.worktree,
             timeout=MUTATION_TIMEOUT_SECONDS,
+            env=child_environment(),
         )
     if result.returncode in (124, 130):
         return {"exit_code": result.returncode}
