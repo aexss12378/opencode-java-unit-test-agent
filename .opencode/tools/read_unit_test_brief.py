@@ -9,14 +9,26 @@ from pathlib import Path
 from typing import Any
 
 from unit_test_brief import brief_batch, read_brief
-from unit_test_worktree import WorktreeError, resolve_worktree
+from unit_test_survivors import REJECTED, reviewed
+from unit_test_worktree import WorktreeError, read_record, resolve_worktree, submission_file
 
 
 def read(repo: Path, data: dict[str, Any]) -> dict[str, Any]:
-    brief = read_brief(resolve_worktree(repo, data["worktree"]))
+    worktree = resolve_worktree(repo, data["worktree"])
+    brief = read_brief(worktree)
     if brief is None or brief["target_class"] != data["target_class"]:
         raise WorktreeError("這個工作樹沒有此型別的任務單")
-    return {"status": "brief", **brief_batch(brief, data["batch"])}
+    result = {"status": "brief", **brief_batch(brief, data["batch"])}
+    submission = read_record(submission_file(worktree))
+    if data["batch"] == 1 and submission and submission["outcome"] == "passed":
+        returned = [
+            {name: item[name] for name in ("line", "original", "mutated", "reason")}
+            for item in reviewed(worktree, submission)
+            if item.get("verdict") == REJECTED
+        ]
+        if returned:
+            result["returned_survivors"] = returned
+    return result
 
 
 def main() -> int:

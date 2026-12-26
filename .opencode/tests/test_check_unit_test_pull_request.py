@@ -13,6 +13,7 @@ REPOSITORY = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPOSITORY / ".opencode/tools"))
 
 from check_unit_test_pull_request import check_pull_request
+from unit_test_survivors import COMMIT_KEY, commit_lines, split_confirmed
 from validate_unit_test import RequestError
 
 TEST_PATH = "src/test/java/example/FooTest.java"
@@ -41,9 +42,9 @@ class CheckPullRequestTest(unittest.TestCase):
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text(content, encoding="utf-8")
 
-    def commit(self) -> None:
+    def commit(self, message: str = "change") -> None:
         self.git("add", "--all")
-        self.git("commit", "-qm", "change")
+        self.git("commit", "-qm", message)
 
     def check(self, result: dict[str, object] | None = None) -> tuple[bool, str, object]:
         output = io.StringIO()
@@ -92,6 +93,35 @@ class CheckPullRequestTest(unittest.TestCase):
         self.assertTrue(passed)
         self.assertIn("move(State, Event) 共 4 組，有 1 組沒測：A × X", output)
         self.assertFalse(validate.call_args.args[1]["combinations_required"])
+
+    def test_only_survivors_confirmed_in_the_commit_are_accepted(self) -> None:
+        survivor = {"id": "M-01", "line": 3, "operator": "條件", "original": "a < b", "mutated": "a <= b", "hint": "h"}
+        result = {"status": "mutation-survived", "message": "", "mutation_survivors": [survivor]}
+        self.write(TEST_PATH, "class FooTest { /* UT-001 */ }")
+        self.commit()
+        self.assertFalse(self.check(result)[0])
+
+        self.write(TEST_PATH, "class FooTest { /* UT-001 確認過 */ }")
+        self.commit("\n".join(["test", "", *commit_lines([{**survivor, "verdict": "no-effect"}])]))
+        passed, output, _ = self.check(result)
+        self.assertTrue(passed)
+        self.assertIn("第 3 行 a < b → a <= b 沒抓到", output)
+
+        # 正式程式改過行號，或同一行多出一個，都要重新確認。
+        for survivors in ([{**survivor, "line": 4}], [survivor, {**survivor, "id": "M-02"}]):
+            passed, output, _ = self.check({**result, "mutation_survivors": survivors})
+            self.assertFalse(passed)
+            self.assertIn("也沒有確認紀錄", output)
+
+    def test_unreadable_or_rejected_confirmations_do_not_count(self) -> None:
+        survivor = {"line": 3, "operator": "條件", "original": "a", "mutated": "b"}
+        for line in (
+            *commit_lines([{**survivor, "verdict": "rejected"}]),
+            f"{COMMIT_KEY}[]",
+            f"{COMMIT_KEY}not json",
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(split_confirmed([survivor], line), ([], [survivor]))
 
     def test_test_without_case_ids_fails(self) -> None:
         self.write(TEST_PATH, "class FooTest {}")

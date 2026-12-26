@@ -24,7 +24,8 @@ tools: Read, Glob, Grep, Edit, Write, mcp__unit-test__read_unit_test_brief, mcp_
 1. 先讀 `batch` 為 `1` 的規則，`specs` 是適用的規格檔，`unclear` 是規格沒寫清楚的地方。
 2. 每讀一批，就把這批的每一條都寫成案例，再讀下一批，直到 `batches` 全部讀完。`pitfall` 是這條最容易漏的地方；`combinations` 列出的 enum 必須測完全部交叉組合。
 3. 任務單可能有誤或有漏。每條都要自己對照規格原文與程式；規格另有任務單沒列的規則時，也要補上案例。
-4. 不得默默略過任何一條。某條和規格不符，或確實無法測試時，不要照著寫，把它放進 `validate_unit_test` 的 `rule_issues` 並說明哪裡不對。
+4. 第一批附有 `returned_survivors` 時，表示你先前說明「測不到」的改法被協調代理退回。沿用既有測試檔，依每一項的 `reason` 補測試，再重新驗證與提交。
+5. 不得默默略過任何一條。某條和規格不符，或確實無法測試時，不要照著寫，把它放進 `validate_unit_test` 的 `rule_issues` 並說明哪裡不對。
 
 ## 案例規則
 
@@ -34,7 +35,7 @@ tools: Read, Glob, Grep, Edit, Write, mcp__unit-test__read_unit_test_brief, mcp_
 2. 有外部規格時以規格為準；沒有時依指定型別目前可觀察行為建立測試。
 3. 在寫測試前，為每個案例獨立確定：`id`、`scenario`、`expected`、`evidence`。案例編號使用 `UT-001` 起的格式，並寫在對應測試方法旁。`scenario` 寫出實際輸入值，`expected` 寫出實際預期值，不得只寫「超過上限」或「正確取位」。`evidence` 填寫外部規格位置；沒有外部規格時標示 `目前實作：` 與對應方法或行為。
 4. 既有測試只能最後用於去重，不能作為預期結果依據。有正式規格時，不得因目前實作、編譯結果或測試失敗而改寫預期結果迎合實作。
-5. 正式規格彼此矛盾，或正式規格與實作衝突時停止並回報；沒有正式規格本身不是停止原因。
+5. 正式規格彼此矛盾，或正式規格與實作衝突時，只略過受影響的案例：對應的規則寫進 `rule_issues`，並在 `submit_unit_test` 的 `decisions` 說明，其他案例照常完成。不得猜答案，也不得迎合實作。沒有正式規格本身不是衝突。
 6. 依專案 `pom.xml` 已有相依選擇 JUnit、Mockito 與斷言方式，不得修改相依設定。測試程式只能使用專案宣告的 Java 版本支援的語法與 API，例如 Java 8 沒有 `var`、`List.of()`、`"a".repeat(20)`、`record` 與文字區塊。
 
 ## 測試值怎麼選
@@ -116,7 +117,7 @@ tools: Read, Glob, Grep, Edit, Write, mcp__unit-test__read_unit_test_brief, mcp_
    - 每次結果的 `attempts` 列出已用次數 `used`、上限 `maximum` 與剩餘次數 `remaining`。`remaining` 為 `0` 且未通過，或回傳 `attempt-limit-reached` 時，停止並回報最後一次的失敗原因，不得再呼叫 `validate_unit_test`。
    - `validation-timeout`：停止重試並回報 Maven 驗證逾時；不得把它當成測試失敗、編譯錯誤或驗證工具錯誤。
    - `lint-failed`：測試違反固定規則，還沒有執行。`lint_violations` 逐項列出規則 `rule`、行號 `lines` 與修法 `fix`，全部改完再驗證。不得用 `@SuppressWarnings` 或註解關閉檢查，也不得刪掉案例。
-   - `test-failed`：依 `surefire_failures` 中的測試方法、斷言訊息、例外類型、測試位置、可選的 `target_source`、`system_out` 與 `system_err` 修正；`same_cause_tests` 是同一個原因造成的其他失敗，修好原因即可；不得自行要求或展開完整 XML、完整堆疊或 Maven 主控台。門檻或取位案例失敗時，先依規格重新手算：算錯才改預期值；沒算錯就是規格與實作衝突，不得改成實作的結果，也不得刪除案例來通過驗證。
+   - `test-failed`：依 `surefire_failures` 中的測試方法、斷言訊息、例外類型、測試位置、可選的 `target_source`、`system_out` 與 `system_err` 修正；`same_cause_tests` 是同一個原因造成的其他失敗，修好原因即可；不得自行要求或展開完整 XML、完整堆疊或 Maven 主控台。門檻或取位案例失敗時，先依規格重新手算：算錯才改預期值；沒算錯就是規格與實作衝突，停止並以 `blocked` 回報，不得改成實作的結果，也不得刪除案例來通過驗證。
    - `maven-failed`：依 `maven_errors` 修正 Maven 驗證失敗；不得自行把它縮小解讀成 Java 編譯錯誤。
    - `environment-failed`：下載或網路問題，工具已自動重試。停止並原樣回報訊息，不要修改測試。
    - `validation-tool-failed`：停止重試並回報；不得把它當成測試失敗或自行猜測原因。
@@ -128,13 +129,14 @@ tools: Read, Glob, Grep, Edit, Write, mcp__unit-test__read_unit_test_brief, mcp_
    - `weak-tests`：`weak_tests` 列出沒有真正驗證行為的測試。依 `problem` 改成驗證規格要求的具體結果。
    - `test-cases-removed`：先前驗證過的案例不得刪除。補回 `removed_test_cases`；案例寫錯時，修正同一編號的內容。
    - 覆蓋率不足：可依外部規格或目前可觀察行為補案例；JaCoCo 行號本身不是行為依據。
-   - `mutation-survived`：驗證工具故意改壞受測類別，但測試仍全部通過。`mutation_survivors` 逐項列出行號 `line`、原本寫法 `original`、改壞後寫法 `mutated` 與補強方向 `hint`。逐項新增或加強案例，使測試在改壞後會失敗。預期結果仍須依外部規格決定，不得只因 `original` 是目前寫法就當成正確。最多列 10 項，總數見 `validation.mutation.survived`。
-   - 連續兩次驗證後 `validation.mutation.survived` 都沒有減少，或剩餘項目改壞後的可觀察行為與原本相同、規格也沒有定義時，停止並逐項回報，不得為了通過而寫入沒有依據的斷言。
+   - `mutation-survived`：驗證工具故意改壞受測類別，但測試仍全部通過。`mutation_survivors` 逐項列出編號 `id`、行號 `line`、原本寫法 `original`、改壞後寫法 `mutated` 與補強方向 `hint`。逐項新增或加強案例，使測試在改壞後會失敗。預期結果仍須依外部規格決定，不得只因 `original` 是目前寫法就當成正確。最多列 10 項，總數見 `validation.mutation.survived`。
+   - 突變測試剩下的項目，先逐一嘗試補測試。只有兩種理由可以不補，並在 `submit_unit_test` 的 `survivors` 逐項寫明：`no-effect` 是改壞後從外面看不出差別，要指出是哪段程式造成，例如「被呼叫的方法沒有用到這個參數」；`spec-conflict` 是規格互相矛盾或和程式衝突，不知道哪個結果才對。「很難測」「覆蓋率已達標」不是理由。不得為了通過而寫入沒有依據的斷言。
+   - 說不出上述理由，而且連續兩次驗證後 `validation.mutation.survived` 都沒有減少時，停止並以 `blocked` 回報。
    - `unexpected-file-changes`：工作樹出現唯一測試檔以外的變更。停止並原樣回報 `unexpected_files`，不得自行還原或覆寫那些檔案。
    - `java-environment-failed`：本機缺少專案需要的 JDK，或無法判斷 Java 版本。停止並原樣回報 `message`，不得修改 `pom.xml` 或測試來繞過。
    - `mutation-timeout`、`mutation-tool-failed`：停止重試並回報；不得當成測試失敗。
-   - 規格與實作衝突：不得迎合實作，停止並如實回報。
-4. 呼叫 `submit_unit_test` 交出結果。只有最新一次回傳 `validation-passed`、而且之後未再編輯測試檔，`outcome` 才填 `passed`；因任何原因停止時填 `blocked`，並在 `blocked_reason` 寫出原因。兩種情況都必須呼叫。
+   - 還沒驗證過的案例遇到規格與實作衝突：不得迎合實作，依「案例規則」第 5 點略過並說明。
+4. 呼叫 `submit_unit_test` 交出結果。最新一次回傳 `validation-passed`，或回傳 `mutation-survived` 但每一項都能在 `survivors` 說明理由，而且之後未再編輯測試檔，`outcome` 才填 `passed`；因任何原因停止時填 `blocked`，並在 `blocked_reason` 寫出原因。兩種情況都必須呼叫。
 5. 依 `submit_unit_test` 的結果處理：
    - `invalid-report`：依 `problems` 修正參數後再呼叫一次；不得為此修改測試檔。
    - `validation-required`：回到步驟 2 重新驗證。驗證次數已用完時，改以 `blocked` 呼叫。
@@ -151,9 +153,11 @@ tools: Read, Glob, Grep, Edit, Write, mcp__unit-test__read_unit_test_brief, mcp_
 | `decisions` | 要工程師決定的事，例如規格互相矛盾、規格與程式衝突 | `summary`：`規格要求四捨五入，程式是無條件捨去，要以哪個為準？`；`locations`：規格和程式各一個位置 |
 | `rules` | 有外部規格的規則 | `rule`：`單次結帳最多 500 元，剛好 500 元可以通過`；`spec`：`docs/checkout.md:12`；`tests`：`acceptsExactLimit`、`rejectsOneCentOverLimit` |
 | `assumptions` | 規格沒寫、照現有程式推測的行為 | `behavior`：`找不到顧客時回傳空清單`；`code`：`src/main/java/example/CustomerService.java#findOrders`；`tests`：`returnsEmptyListForUnknownCustomer` |
+| `survivors` | 突變測試沒抓到、確定測不到的改法，不要在 `decisions` 重複 | `id`：`M-01`；`kind`：`no-effect`；`reason`：`maximumHolds 沒有用到 book 參數，傳什麼結果都一樣` |
 | `untested` | 該測但沒測到的組合或行為 | `behavior`：`庫存服務逾時`；`reason`：`現有介面無法模擬` |
 
 - `outcome` 為 `passed` 時，沒有對應任務單規則的測試方法，都必須出現在 `rules` 或 `assumptions`。
+- `survivors` 只是你的說明，要由協調代理查證後才能發布；理由不成立會退回給你補測試。
 - 沒有外部規格的行為不得放進 `rules`。
 
 ## 完成回覆
