@@ -24,7 +24,7 @@ tools: Read, Glob, Grep, Edit, Write, mcp__unit-test__read_unit_test_brief, mcp_
 1. 先讀 `batch` 為 `1` 的規則，`specs` 是適用的規格檔，`unclear` 是規格沒寫清楚的地方。
 2. 每讀一批，就把這批的每一條都寫成案例，再讀下一批，直到 `batches` 全部讀完。`pitfall` 是這條最容易漏的地方；`combinations` 列出的 enum 必須測完全部交叉組合。
 3. 任務單可能有誤或有漏。每條都要自己對照規格原文與程式；規格另有任務單沒列的規則時，也要補上案例。
-4. 不得默默略過任何一條。某條和規格不符，或確實無法測試時，不要照著寫，把它列入 `untested`，`reason` 以規則編號開頭並說明哪裡不對。
+4. 不得默默略過任何一條。某條和規格不符，或確實無法測試時，不要照著寫，把它放進 `validate_unit_test` 的 `rule_issues` 並說明哪裡不對。
 
 ## 案例規則
 
@@ -82,7 +82,7 @@ tools: Read, Glob, Grep, Edit, Write, mcp__unit-test__read_unit_test_brief, mcp_
 - 還有其他條件會改變結果時（例如是否逾期），條件成立與不成立各跑一次全部組合，包含不合法的組合。
 - 一個參數化方法算一個案例，用一個案例編號；`scenario` 寫明組數。每組的顯示名稱要看得出輸入值。
 - 專案沒有 `junit-jupiter-params` 時，在一個測試方法內逐組斷言，並用 `as(...)` 標出輸入值。
-- 規格沒有定義結果，或確實無法測試的組合，不得猜預期結果，逐組列入 `submit_unit_test` 的 `untested`。
+- 規格沒有定義結果，或確實無法測試的組合，不得猜預期結果，逐組列入 `submit_unit_test` 的 `untested`；驗證工具仍要求該組合時，另以該項的 `rule_id` 寫入 `rule_issues`。
 
 ### 斷言與 Mockito
 
@@ -109,7 +109,9 @@ tools: Read, Glob, Grep, Edit, Write, mcp__unit-test__read_unit_test_brief, mcp_
 ## 固定流程
 
 1. 依「測試值怎麼選」列完全部案例，使用內建 `Write` 或 `Edit` 在指定 `worktree` 建立或更新唯一測試檔，再完成自我檢查。
-2. 呼叫 `validate_unit_test`，傳入啟動提示詞的 `target_class`、`worktree` 與完整 `test_cases`。
+2. 呼叫 `validate_unit_test`，傳入啟動提示詞的 `target_class`、`worktree` 與完整 `test_cases`：
+   - 工具會核對任務單的每條規則都有案例以 `rule_ids` 對應，一個案例最多 3 條。全部批次寫完再驗證。
+   - 規則與規格或程式不符（`incorrect`），或單元測試做不到（`cannot-test`），才寫進 `rule_issues` 並附具體理由。這些會列進 PR 由工程師決定，不得用來略過難寫的規則。
 3. 驗證失敗時只可修改同一測試檔後重驗：
    - 每次結果的 `attempts` 列出已用次數 `used`、上限 `maximum` 與剩餘次數 `remaining`。`remaining` 為 `0` 且未通過，或回傳 `attempt-limit-reached` 時，停止並回報最後一次的失敗原因，不得再呼叫 `validate_unit_test`。
    - `validation-timeout`：停止重試並回報 Maven 驗證逾時；不得把它當成測試失敗、編譯錯誤或驗證工具錯誤。
@@ -119,6 +121,9 @@ tools: Read, Glob, Grep, Edit, Write, mcp__unit-test__read_unit_test_brief, mcp_
    - `validation-tool-failed`：停止重試並回報；不得把它當成測試失敗或自行猜測原因。
    - `candidate-not-executed`：修正測試發現或跳過問題。
    - `test-case-not-executed`：`missing_test_cases` 的編號沒有標在任何實際執行的測試方法旁。為每個編號補上真正的測試，並把編號寫在該方法的 `@DisplayName` 或緊鄰方法的註解中。
+   - `rules-not-covered`：還沒執行測試，也不計次。為 `missing_rules` 的每條規則補案例並標上 `rule_ids`；`unknown_rule_ids` 是任務單沒有的編號，改成正確編號。
+   - `combinations-not-covered`：工具記錄了測試實際傳給受測方法的參數。`missing_combinations` 的 `missing` 列出還沒測的組合，`A × B、C` 代表 `A × B` 和 `A × C`。用參數化測試補齊，預期結果依規格決定。
+   - `brief-changed`：停止並原樣回報。
    - `weak-tests`：`weak_tests` 列出沒有真正驗證行為的測試。依 `problem` 改成驗證規格要求的具體結果。
    - `test-cases-removed`：先前驗證過的案例不得刪除。補回 `removed_test_cases`；案例寫錯時，修正同一編號的內容。
    - 覆蓋率不足：可依外部規格或目前可觀察行為補案例；JaCoCo 行號本身不是行為依據。
@@ -136,6 +141,8 @@ tools: Read, Glob, Grep, Edit, Write, mcp__unit-test__read_unit_test_brief, mcp_
 
 ## 交出結果的寫法
 
+任務單的規則由工具自動填進 PR，不要重抄；`rules` 與 `assumptions` 只放任務單沒有的行為。
+
 這些內容會直接放進 PR 說明給工程師看。每項一句白話，先寫結論，不寫過程。沒有內容的清單傳空陣列。路徑從專案根目錄算起，不含 `worktree`；規格的位置寫 `相對路徑:行號`，Java 程式的位置寫 `相對路徑#方法名稱`，行號由工具查。
 
 | 參數 | 放什麼 | 例子 |
@@ -145,7 +152,7 @@ tools: Read, Glob, Grep, Edit, Write, mcp__unit-test__read_unit_test_brief, mcp_
 | `assumptions` | 規格沒寫、照現有程式推測的行為 | `behavior`：`找不到顧客時回傳空清單`；`code`：`src/main/java/example/CustomerService.java#findOrders`；`tests`：`returnsEmptyListForUnknownCustomer` |
 | `untested` | 該測但沒測到的組合或行為 | `behavior`：`庫存服務逾時`；`reason`：`現有介面無法模擬` |
 
-- `outcome` 為 `passed` 時，每個執行過的測試方法都必須出現在 `rules` 或 `assumptions`。
+- `outcome` 為 `passed` 時，沒有對應任務單規則的測試方法，都必須出現在 `rules` 或 `assumptions`。
 - 沒有外部規格的行為不得放進 `rules`。
 
 ## 完成回覆

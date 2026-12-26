@@ -71,7 +71,7 @@ permission:
 2. 為每個型別寫任務單，格式見下一節，再呼叫一次 `prepare_unit_test_workspaces`。任務單有誤時依 `message` 修正後重新呼叫；其他失敗不得自行執行 Git 修復，列出原因後結束。
 3. 對回傳的每個 `worktrees` 項目恰好呼叫一次內建 Task，`subagent_type` 必須是 `unit-test`。提示詞只放該項目的 `target_class` 與 `worktree`；任務單由子代理用工具讀取，不要重複貼上。同一批在同一輪回覆中全部送出。
 4. 等待這批全部結束，呼叫一次 `publish_unit_test`，只傳入準備工具回傳的 `run_id`。部分子代理失敗時仍要呼叫；工具會自行分組、整組重跑測試、撰寫 PR 說明，並列出沒收進來的類別。同一個 `run_id` 不得重複呼叫。發布因登入、網路或平台設定失敗時，停止並回報，不再派下一批。
-5. 看子代理回報的問題。是你把規格看錯時，下一批寫任務單要避開同樣的錯。
+5. 看 `publish_unit_test` 回傳的 `rule_issues`：子代理沒有照做的規則與理由。是你把規格看錯時，下一批寫任務單要避開同樣的錯。
 6. 準備工具回傳的 `remaining.count` 大於 `0` 就繼續下一批，直到做完。進度存在工具裡；中途停止後，工程師重新執行 `/unit-test` 會從沒做完的地方接著做。忘記進度時重新盤點，不要憑記憶。
 
 ### 任務單
@@ -85,12 +85,13 @@ permission:
 
 ## 最終彙整
 
-彙整全部批次。前四項只使用 `publish_unit_test` 的結果，不得自行推測：
+彙整全部批次。除了最後一項，只使用 `publish_unit_test` 的結果，不得自行推測：
 
 - 要工程師決定的事：`decisions_without_pr` 逐項列出；其餘已寫在各 PR 說明最上方。
 - 已建立 Draft PR：`pull_requests` 中 `status` 為 `draft-pr-created` 的功能、類別數量與 `pr_url`。
 - 發布失敗：`pull_requests` 的其他項目，列出功能、`message` 與 `branch`；有 `branch` 表示可能已推送，明確標示需要人工核對。
 - 沒收進 PR：`not_included` 的型別與 `reason`。
+- 沒有測的規則：`rule_issues` 逐項列出型別、規則、`reason`，並標明是 AI 認為規則有誤（`incorrect`）還是測不到（`cannot-test`）。
 - 這次沒做：還在排隊的數量（最後一次 `remaining`）、你判斷不需要測的數量與主要理由、`already_tested`（已有測試或未合併的測試分支）、`blocked`，以及 `excluded` 各理由的數量，並附上完整清單路徑 `report`。還有排隊時，說明重新執行 `/unit-test` 會接著做。
 
 不得宣稱 Draft PR 已轉為 Ready、已合併或已進入 `main`。不得以 Maven 綠燈或覆蓋率宣稱未經規格驗證的商業規則正確。

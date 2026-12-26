@@ -335,6 +335,12 @@ def publish(repo: Path, run_id: str) -> dict[str, Any]:
             for item in reports.values()
             if item.excluded_reason
         ],
+        # 協調代理據此修正下一批任務單。
+        "rule_issues": [
+            {"target_class": item.target_class, **issue}
+            for item in reports.values()
+            for issue in item.rule_issues
+        ],
         # 沒有任何 PR 可以列出這些問題，必須由協調代理轉告。
         "decisions_without_pr": [
             {"target_class": item.target_class, **decision}

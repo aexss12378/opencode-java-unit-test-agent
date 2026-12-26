@@ -36,6 +36,9 @@ class Input(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
 
+RuleId = Annotated[str, Field(pattern=r"^R-[0-9]{2,}$")]
+
+
 class TestCase(Input):
     id: str = Field(pattern=r"^UT-[0-9]{3,}$")
     scenario: str = Field(
@@ -48,6 +51,21 @@ class TestCase(Input):
         min_length=1,
         max_length=4000,
         description="外部規格位置，或以「目前實作：」標示的行為依據",
+    )
+    rule_ids: list[RuleId] = Field(
+        default=[],
+        max_length=3,
+        description="這個案例驗證任務單的哪幾條規則；沒有任務單時省略",
+    )
+
+
+class RuleIssue(Input):
+    rule_id: Annotated[str, Field(pattern=r"^[RC]-[0-9]{2,}$")]
+    kind: Literal["incorrect", "cannot-test"] = Field(
+        description="incorrect：規則與規格或程式不符；cannot-test：單元測試做不到"
+    )
+    reason: str = Field(
+        min_length=10, max_length=200, description="具體理由，會列進 PR 給工程師決定"
     )
 
 
@@ -273,7 +291,11 @@ async def read_unit_test_context(
 async def validate_unit_test(
     target_class: TargetClass,
     worktree: Worktree,
-    test_cases: Annotated[list[TestCase], Field(min_length=1, max_length=50)],
+    test_cases: Annotated[list[TestCase], Field(min_length=1, max_length=100)],
+    rule_issues: Annotated[
+        list[RuleIssue],
+        Field(max_length=100, description="沒有測試的規則與理由；不得用來略過能測的規則"),
+    ] = [],
 ) -> str:
     """在 prepare 建立的 detached worktree 中驗證單一 Java 型別測試檔，核對 Maven、Surefire 與 JaCoCo。"""
     return await run_backend(
@@ -282,6 +304,7 @@ async def validate_unit_test(
             "target_class": target_class,
             "worktree": worktree,
             "test_cases": [case.model_dump() for case in test_cases],
+            "rule_issues": [issue.model_dump() for issue in rule_issues],
         },
     )
 

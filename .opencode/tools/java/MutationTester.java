@@ -68,7 +68,7 @@ import javax.tools.ToolProvider;
  */
 public final class MutationTester {
 
-    private static final long BASELINE_TIMEOUT_MILLIS = 120_000;
+    static final long BASELINE_TIMEOUT_MILLIS = 120_000;
     private static final long MINIMUM_TIMEOUT_MILLIS = 10_000;
 
     private static final Map<Tree.Kind, String> BOUNDARY = mapOf(
@@ -121,7 +121,7 @@ public final class MutationTester {
         }
     }
 
-    private enum Outcome { KILLED, SURVIVED, TIMED_OUT }
+    enum Outcome { KILLED, SURVIVED, TIMED_OUT }
 
     private MutationTester() {
     }
@@ -135,7 +135,7 @@ public final class MutationTester {
         return result;
     }
 
-    private static String read(Path file) throws IOException {
+    static String read(Path file) throws IOException {
         return new String(Files.readAllBytes(file), StandardCharsets.UTF_8);
     }
 
@@ -220,23 +220,26 @@ public final class MutationTester {
         );
     }
 
-    private static void fail(String message) {
+    static void fail(String message) {
         System.out.println("{\"error\":" + quote(message) + "}");
     }
 
-    private static Outcome run(
-            String candidateClass, String classpath, Path runner, Path classes, long timeoutMillis
+    static Outcome run(
+            String candidateClass, String classpath, Path runner, Path classes, long timeoutMillis,
+            String... jvmOptions
     ) throws IOException, InterruptedException {
         String separator = System.getProperty("path.separator");
         File discard = new File("/dev/null");
-        Process process = new ProcessBuilder(
+        List<String> command = new ArrayList<>(Arrays.asList(
                 Paths.get(System.getProperty("java.home"), "bin", "java").toString(),
-                "-XX:TieredStopAtLevel=1",
+                "-XX:TieredStopAtLevel=1"));
+        command.addAll(Arrays.asList(jvmOptions));
+        command.addAll(Arrays.asList(
                 "-cp",
                 String.join(separator, classes.toString(), classpath, runner.toString()),
                 "MutationTestRunner",
-                candidateClass
-        )
+                candidateClass));
+        Process process = new ProcessBuilder(command)
                 .redirectOutput(discard)
                 .redirectError(discard)
                 .start();
@@ -247,7 +250,7 @@ public final class MutationTester {
         return process.exitValue() == 0 ? Outcome.SURVIVED : Outcome.KILLED;
     }
 
-    private static List<String> options(String classpath) {
+    static List<String> options(String classpath) {
         // 不輸出行號資訊，才能用位元組碼判斷兩個版本是否相同。
         List<String> options = new ArrayList<>(
                 Arrays.asList("-nowarn", "-g:none", "-parameters"));
@@ -261,7 +264,7 @@ public final class MutationTester {
         return options;
     }
 
-    private static List<File> classpathFiles(String classpath) {
+    static List<File> classpathFiles(String classpath) {
         return Arrays.stream(classpath.split(File.pathSeparator))
                 .filter(entry -> !entry.isEmpty())
                 .map(File::new)
@@ -278,7 +281,7 @@ public final class MutationTester {
     }
 
     /** 內容來自記憶體，但沿用原始檔的路徑，Lombok 才找得到專案的 {@code lombok.config}。 */
-    private static JavaFileObject memorySource(Path file, String source) {
+    static JavaFileObject memorySource(Path file, String source) {
         return new SimpleJavaFileObject(file.toUri(), JavaFileObject.Kind.SOURCE) {
             @Override
             public CharSequence getCharContent(boolean ignoreEncodingErrors) {
@@ -288,7 +291,7 @@ public final class MutationTester {
     }
 
     /** 編譯成功時回傳 {@code null}，失敗時回傳編譯器訊息。 */
-    private static String compile(Path file, String source, String classpath, Path output)
+    static String compile(Path file, String source, String classpath, Path output)
             throws IOException {
         JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
         StringWriter messages = new StringWriter();
@@ -333,7 +336,7 @@ public final class MutationTester {
                 + ",\"mutated\":" + quote(mutant.mutated) + "}";
     }
 
-    private static String quote(String value) {
+    static String quote(String value) {
         StringBuilder result = new StringBuilder("\"");
         for (char character : value.toCharArray()) {
             if (character == '"' || character == '\\') {

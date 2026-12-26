@@ -30,7 +30,13 @@ from unit_test_plan import (
     unpublished_runs,
 )
 from unit_test_pr_body import ClassReport, plain, pull_request_body
-from unit_test_worktree import append_validation, content_hash, submission_file
+from unit_test_worktree import (
+    append_validation,
+    brief_file,
+    content_hash,
+    submission_file,
+    write_record,
+)
 from pull_request_platforms import (
     AZURE_DESCRIPTION_LIMIT,
     AzureRepository,
@@ -248,6 +254,7 @@ class SubmitAndPublishTest(unittest.TestCase):
                 "target_class": name,
                 "test_sha256": content_hash(self.candidate(name)),
                 "mutation": {"total": 9, "detected": 9, "survived": 0},
+                "rule_tests": {},
                 **extra,
             },
         )
@@ -506,6 +513,43 @@ class SubmitAndPublishTest(unittest.TestCase):
                 self.assertIn(expected, "\n".join(result["problems"]))
         self.assertEqual(self.submit(name)["status"], "test-committed")
 
+    def test_brief_rules_are_filled_in_from_validated_tests(self) -> None:
+        name = "shop.order.OrderPolicy"
+        self.prepare(name)
+        worktree = self.repo / self.worktrees[name]
+        write_record(
+            brief_file(worktree),
+            {
+                "rules": [
+                    {"id": "R-01", "rule": "上限 500", "source": "docs/rules.md:1", "basis": "spec"},
+                    {
+                        "id": "R-02",
+                        "rule": "找不到時回傳空值",
+                        "source": "src/main/java/shop/order/OrderPolicy.java#X",
+                        "basis": "code",
+                    },
+                    {"id": "R-03", "rule": "沒測到", "source": "docs/rules.md:2", "basis": "spec"},
+                ]
+            },
+        )
+        self.validated(name)
+        issue = {"rule_id": "R-03", "kind": "incorrect", "reason": "規格第二行沒有這條", "rule": "沒測到"}
+        self.record(
+            name,
+            "validation-passed",
+            rule_tests={"R-01": ["works"], "R-02": ["works"]},
+            rule_issues=[issue],
+        )
+        self.assertEqual(self.submit(name, rules=[])["status"], "test-committed")
+        submission = json.loads(submission_file(worktree).read_text("utf-8"))
+        self.assertEqual(
+            submission["rules"], [{"rule": "上限 500", "spec": "docs/rules.md:1", "tests": ["works"]}]
+        )
+        self.assertEqual(submission["assumptions"][0]["code"], "src/main/java/shop/order/OrderPolicy.java:1")
+        result = self.publish("gh")
+        self.assertEqual(result["rule_issues"], [{"target_class": name, **issue}])
+        self.assertIn("AI 認為有誤", self.bodies()[0])
+
     def test_unusable_platform_fails_before_creating_branches(self) -> None:
         for platform, installed, expected in (
             ("gitlab", (), "glab"),
@@ -682,6 +726,29 @@ class PullRequestBodyTest(unittest.TestCase):
         self.assertIn("以哪個為準？", body)
         self.assertIn("- Foo9：30 條", body)
         self.assertIn("## 5. 沒有測到的部分", body)
+
+    def test_unverified_rules_and_changed_expectations_need_a_decision(self) -> None:
+        report = self.report("Foo")
+        report.validations = [
+            {"status": "test-failed", "expected": {"UT-001": "1.01", "UT-002": "拒絕"}},
+            {
+                **report.validations[0],
+                "expected": {"UT-001": "1.00", "UT-002": " 拒絕 "},
+                "rule_issues": [
+                    {"rule_id": "R-02", "kind": "cannot-test", "reason": "需要真的資料庫", "rule": "重試三次"}
+                ],
+                "combinations": {
+                    "checked": [],
+                    "unchecked": [{"rule_id": "R-03", "name": "A × B", "reason": "沒有這種參數"}],
+                },
+            },
+        ]
+        body = pull_request_body([report], [], {}, 4, None)
+        decisions = body.split("## 2.")[0]
+        self.assertIn("規則「重試三次」：AI 說測不到，理由是「需要真的資料庫」", decisions)
+        self.assertIn("UT-001：測試失敗後，AI 把預期結果從「1.01」改成「1.00」", decisions)
+        self.assertNotIn("UT-002", decisions)
+        self.assertIn("A × B 的組合沒有由工具核對（沒有這種參數）", body.split("## 5.")[1])
 
     def test_text_from_the_model_cannot_change_the_page(self) -> None:
         self.assertEqual(

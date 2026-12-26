@@ -1,0 +1,102 @@
+from __future__ import annotations
+
+import sys
+import unittest
+from pathlib import Path
+from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+
+from unit_test_rules import check_combinations, expected_changes
+
+STATUS = "example.Status"
+EVENT = "example.Event"
+CONSTANTS = {STATUS: ["OPEN", "CLOSED"], EVENT: ["PAY", "SHIP", "STOP"], "boolean": ["false", "true"]}
+
+
+def method(types: list[str], *observed: list[str]) -> dict[str, Any]:
+    return {
+        "method": "next",
+        "line": 1,
+        "parameters": [f"p{index}" for index in range(len(types))],
+        "types": types,
+        "constants": [CONSTANTS[name] for name in types],
+        "observed": list(observed),
+    }
+
+
+def brief(*combinations: str) -> dict[str, Any]:
+    return {
+        "rules": [
+            {"id": "R-01", "rule": "r", "source": "docs/a.md:1", "basis": "spec", "combinations": list(combinations)}
+        ]
+    }
+
+
+class CombinationTest(unittest.TestCase):
+    def test_without_a_brief_every_combination_is_required(self) -> None:
+        record, missing = check_combinations(
+            None, [method([STATUS, EVENT], ["OPEN", "PAY"], ["OPEN", "SHIP"]), method([STATUS])], []
+        )
+        self.assertEqual(
+            missing,
+            [
+                {
+                    "rule_id": "C-01",
+                    "name": "next(p0, p1)",
+                    "total": 6,
+                    "missing_count": 4,
+                    "missing": ["OPEN × STOP", "CLOSED × PAY、SHIP、STOP"],
+                }
+            ],
+        )
+        self.assertEqual(record["checked"][0]["covered"], 2)
+
+    def test_brief_decides_which_parameters_matter(self) -> None:
+        observed = [[status, "true", event] for status in CONSTANTS[STATUS] for event in CONSTANTS[EVENT]]
+        methods = [method([STATUS, "boolean", EVENT], *observed)]
+        record, missing = check_combinations(brief(EVENT, STATUS), methods, [])
+        self.assertEqual(missing, [])
+        self.assertEqual(
+            record["checked"], [{"rule_id": "R-01", "name": "Event × Status", "total": 6, "covered": 6}]
+        )
+
+    def test_same_type_twice_uses_both_parameters(self) -> None:
+        methods = [method([STATUS, STATUS], ["OPEN", "CLOSED"])]
+        _, missing = check_combinations(brief(STATUS, STATUS), methods, [])
+        self.assertEqual(missing[0]["missing"], ["OPEN × OPEN", "CLOSED × OPEN、CLOSED"])
+
+    def test_explained_combinations_are_recorded_but_do_not_block(self) -> None:
+        issue = {"rule_id": "C-01", "kind": "cannot-test", "reason": "x"}
+        record, missing = check_combinations(None, [method([STATUS, EVENT])], [issue])
+        self.assertEqual(missing, [])
+        self.assertEqual((record["checked"][0]["covered"], record["checked"][0]["total"]), (0, 6))
+
+    def test_combinations_that_cannot_be_observed_are_disclosed(self) -> None:
+        record, missing = check_combinations(brief(STATUS, EVENT), [method([STATUS])], [])
+        self.assertEqual(missing, [])
+        self.assertEqual(record["unchecked"][0]["rule_id"], "R-01")
+
+        huge = method([STATUS] * 8)
+        record, missing = check_combinations(None, [huge], [])
+        self.assertEqual(missing, [])
+        self.assertIn("256", record["unchecked"][0]["reason"])
+
+
+class ExpectedChangeTest(unittest.TestCase):
+    def test_only_changes_after_a_failed_test_are_reported(self) -> None:
+        def attempt(status: str, expected: str) -> dict[str, Any]:
+            return {"status": status, "expected": {"UT-001": expected}}
+
+        self.assertEqual(expected_changes([attempt("maven-failed", "1"), attempt("test-failed", "2")]), [])
+        self.assertEqual(
+            expected_changes([attempt("test-failed", "1"), attempt("test-failed", "2"), attempt("x", "1")]), []
+        )
+        self.assertEqual(
+            expected_changes([attempt("test-failed", "1"), attempt("x", "2")]),
+            [{"id": "UT-001", "before": "1", "after": "2"}],
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

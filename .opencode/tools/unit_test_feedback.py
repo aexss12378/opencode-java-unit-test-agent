@@ -158,10 +158,13 @@ def concise_result(result: dict[str, Any], worktree: Path) -> dict[str, Any]:
         "mutation_survivors",
         "weak_tests",
         "missing_test_cases",
+        "missing_rules",
+        "unknown_rule_ids",
+        "missing_combinations",
         "removed_test_cases",
         "unexpected_files",
     ):
-        if name not in result:
+        if not result.get(name):
             continue
         items = [
             {
