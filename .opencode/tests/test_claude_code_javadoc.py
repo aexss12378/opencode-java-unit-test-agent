@@ -6,6 +6,7 @@ import re
 import sys
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -51,6 +52,10 @@ def document(repo: Path, worktree: str, path: str, *names: str) -> None:
     apply(repo, {"worktree": worktree, "path": path, "changes": changes})
 
 
+def paths(batch: dict[str, Any]) -> list[str]:
+    return [re.findall(r"^path: (.+)$", prompt, re.M)[0] for prompt in batch["prompts"]]
+
+
 def report(repo: Path, worktree: str, path: str, status: str, **extra: object) -> str:
     result = submit(repo, {"worktree": worktree, "path": path, "status": status, **extra})
     return str(result["status"])
@@ -60,7 +65,7 @@ def test_reported_results_are_used_for_validation(repo: Path) -> None:
     worktree = prepare(repo, {})["worktree"]
     target = {"worktree": worktree}
     batch = next_files(repo, target)
-    assert batch["files"] == [MODULE, SAMPLE]
+    assert paths(batch) == [MODULE, SAMPLE]
     assert batch["remaining_after_batch"] == 0
 
     document(repo, worktree, SAMPLE, "Sample")
@@ -99,7 +104,7 @@ def test_silent_workers_are_dispatched_again_then_listed_as_failed(repo: Path) -
     worktree = prepare(repo, {"target_path": MODULE})["worktree"]
     target = {"worktree": worktree}
     for _ in range(MAX_DISPATCHES):
-        assert next_files(repo, target)["files"] == [MODULE]
+        assert paths(next_files(repo, target)) == [MODULE]
     assert next_files(repo, target) == {"status": "all-reported", "completed": 0, "failed": 1}
     assert "都沒有回報" in validate(repo, target)["failed_files"][0]["reason"]
 
@@ -114,11 +119,11 @@ def test_large_projects_are_dispatched_in_batches(repo: Path) -> None:
     worktree = prepare(repo, {})["worktree"]
     files = load_state(repo, worktree)["files"]
     first = next_files(repo, {"worktree": worktree})
-    assert first["files"] == files[:BATCH_SIZE]
+    assert paths(first) == files[:BATCH_SIZE]
     assert first["remaining_after_batch"] == len(files) - BATCH_SIZE
-    for path in first["files"]:
+    for path in paths(first):
         assert report(repo, worktree, path, "failed", message="測試") == "recorded"
-    assert next_files(repo, {"worktree": worktree})["files"] == files[BATCH_SIZE:]
+    assert paths(next_files(repo, {"worktree": worktree})) == files[BATCH_SIZE:]
 
 
 def decision(root: Path, agent: str | None, tool: str, **arguments: object) -> str | None:
@@ -169,6 +174,34 @@ def test_only_the_main_conversation_coordinates(tmp_path: Path) -> None:
         assert denied is not None and denied[0] == "deny"
 
 
+def test_compacted_worker_must_read_again_before_writing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
+    root = tmp_path.resolve()
+    target = {"worktree": WORKTREE, "path": SAMPLE}
+    write, write_part = "mcp__javadoc__apply_javadocs", "mcp__javadoc__submit_javadoc_part"
+
+    def compact(agent: str) -> None:
+        event = {"hook_event_name": "PreCompact", "agent_type": agent, "agent_id": "a1"}
+        assert guard.decide(event, root) is None
+
+    compact("Explore")
+    assert decision(root, WORKER, write, **target) == "allow"
+    compact(WORKER)
+    assert decision(root, WORKER, write, **target) == "deny"
+    assert decision(root, WORKER, "Read", file_path=f"{WORKTREE}/pom.xml") == "allow"
+    assert decision(root, WORKER, write, **target) == "deny"
+    assert decision(root, WORKER, "Read", file_path=f"{WORKTREE}/{SAMPLE}") == "allow"
+    assert decision(root, WORKER, write, **target) == "allow"
+    # 大檔案要重讀的是自己那一份。
+    assert decision(root, WORKER, write_part, **target, part=2) == "deny"
+    assert decision(root, WORKER, "mcp__javadoc__read_javadoc_part", **target, part=2) == "allow"
+    assert decision(root, WORKER, write_part, **target, part=2) == "allow"
+    compact(WORKER)
+    assert decision(root, WORKER, write_part, **target, part=2) == "deny"
+
+
 def test_settings_run_the_guard_for_every_javadoc_tool() -> None:
     settings = json.loads((ROOT / ".claude/settings.json").read_text("utf-8"))
     matchers = [
@@ -178,6 +211,9 @@ def test_settings_run_the_guard_for_every_javadoc_tool() -> None:
     ]
     for tool in [*guard.WORKER_TOOLS, *guard.COORDINATION_TOOLS, "Read", "Glob", "Grep", "Edit", "Write", "Bash", "Agent"]:
         assert any(re.fullmatch(matcher, tool) for matcher in matchers), tool
+    [compact] = settings["hooks"]["PreCompact"]
+    assert "matcher" not in compact
+    assert "javadoc_guard.py" in compact["hooks"][0]["command"]
 
 
 def header(file: str) -> str:

@@ -400,10 +400,14 @@ def check_source(
 def style_problems(
     source: bytes,
     declarations: list[Declaration],
-    blocked: list[BlockedDeclaration],
+    skipped: set[int],
     violations: list[StyleViolation],
+    labels: list[Declaration] | None = None,
 ) -> str:
-    """整理成「問題：宣告@行號」；略過看不到的宣告，以及已回報規格衝突的宣告。"""
+    """整理成「問題：宣告@行號」；略過看不到的宣告，以及 skipped 指定的宣告（以順序表示）。
+
+    大檔案的子代理看到的是原始檔案，要用 labels 提供原始檔案的宣告，回報那裡的行號。
+    """
     starts = sorted(
         (
             source.count(
@@ -414,15 +418,15 @@ def style_problems(
         )
         for index, item in enumerate(declarations)
     )
-    skipped = {(item["line"], item["name"]) for item in blocked}
     problems: dict[str, list[str]] = {}
     for violation in violations:
         owners = [index for line, index in starts if line <= violation["line"]]
         if not owners:
             problems.setdefault(violation["message"], []).append(f"第 {violation['line']} 行")
             continue
-        owner = declarations[owners[-1]]
-        if owner.visible and (owner.line, owner.name) not in skipped:
+        index = owners[-1]
+        if declarations[index].visible and index not in skipped:
+            owner = (labels or declarations)[index]
             names = problems.setdefault(violation["message"], [])
             name = f"{owner.name}@{owner.line}"
             if name not in names:
@@ -433,10 +437,22 @@ def style_problems(
     )
 
 
+def shorten(problems: str) -> str:
+    if len(problems) <= MAX_PROBLEM_CHARACTERS:
+        return problems
+    return f"{problems[:MAX_PROBLEM_CHARACTERS]}…（其餘省略，修正後會再列出）"
+
+
 def check_files(
-    worktree: Path, state: State, conflicts: dict[str, list[Any]]
+    worktree: Path,
+    state: State,
+    conflicts: dict[str, list[Any]],
+    unfinished: dict[str, list[Any]],
 ) -> tuple[dict[str, list[BlockedDeclaration]], dict[str, str]]:
-    """逐檔檢查，回傳通過的檔案（附規格衝突）與沒通過的檔案（附原因）。"""
+    """逐檔檢查，回傳通過的檔案（附規格衝突）與沒通過的檔案（附原因）。
+
+    unfinished 是大檔案裡已知沒寫完、會另外列出的宣告，不再算成漏寫。
+    """
     checked: dict[str, tuple[list[Declaration], list[BlockedDeclaration]]] = {}
     failed: dict[str, str] = {}
     for path, reported in conflicts.items():
@@ -447,13 +463,15 @@ def check_files(
     violations = check_style(worktree, list(checked), state["style_tool"], run_command)
     passed: dict[str, list[BlockedDeclaration]] = {}
     for path, (declarations, blocked) in checked.items():
+        known = {(item["line"], item["name"]) for item in [*blocked, *unfinished.get(path, [])]}
+        skipped = {
+            index for index, item in enumerate(declarations) if (item.line, item.name) in known
+        }
         problems = style_problems(
-            (worktree / path).read_bytes(), declarations, blocked, violations.get(path, [])
+            (worktree / path).read_bytes(), declarations, skipped, violations.get(path, [])
         )
         if problems:
-            if len(problems) > MAX_PROBLEM_CHARACTERS:
-                problems = f"{problems[:MAX_PROBLEM_CHARACTERS]}…（其餘省略，修正後會再列出）"
-            failed[path] = f"{path} 的 Javadoc 不符合規範：\n{problems}"
+            failed[path] = f"{path} 的 Javadoc 不符合規範：\n{shorten(problems)}"
         else:
             passed[path] = blocked
     return passed, failed
@@ -484,10 +502,14 @@ def validate(repo: Path, payload: dict[str, Any]) -> dict[str, Any]:
         blocked = item.get("blocked_declarations", [])
         if not isinstance(blocked, list):
             raise ValidationError("blocked_declarations 必須是陣列")
+        unfinished = item.get("unfinished_declarations", [])
+        if not isinstance(unfinished, list):
+            raise ValidationError("unfinished_declarations 必須是陣列")
         outcomes[path] = {
             "status": status,
             "message": str(item.get("message", "")),
             "blocked": blocked,
+            "unfinished": unfinished,
         }
     if set(outcomes) != expected:
         raise ValidationError(f"尚未回報所有檔案：{sorted(expected - set(outcomes))[:10]}")
@@ -519,12 +541,21 @@ def validate(repo: Path, payload: dict[str, Any]) -> dict[str, Any]:
             for path, outcome in outcomes.items()
             if outcome["status"] == "completed"
         },
+        {path: outcome["unfinished"] for path, outcome in outcomes.items()},
     )
     for path, reason in problems.items():
         reject_file(path, f"檔案驗證失敗：{reason}")
     for path, file_blocked in passed.items():
         completed.add(path)
         blocked_report.extend(file_blocked)
+        # 大檔案有幾份沒完成時保留其餘內容，但要讓審查者知道缺了哪些。
+        missing: dict[str, list[str]] = {}
+        for item in outcomes[path]["unfinished"]:
+            missing.setdefault(item["reason"], []).append(f"{item['name']}@{item['line']}")
+        for reason, names in missing.items():
+            failed.append(
+                {"path": path, "reason": f"部分宣告沒寫完（{reason}），其餘已更新：{'、'.join(names)}"}
+            )
 
     changed = [
         line

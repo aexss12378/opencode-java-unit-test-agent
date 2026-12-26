@@ -20,6 +20,16 @@
           }
         ]
       }
+    ],
+    "PreCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -B \"$CLAUDE_PROJECT_DIR/.claude/hooks/javadoc_guard.py\""
+          }
+        ]
+      }
     ]
   }
 }

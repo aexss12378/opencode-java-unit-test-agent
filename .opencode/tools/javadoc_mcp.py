@@ -24,6 +24,9 @@ SourcePath = Annotated[
 ]
 
 
+PartNumber = Annotated[int, Field(ge=1, description="提示詞指定的 part")]
+
+
 class Input(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
@@ -70,7 +73,7 @@ async def prepare_javadocs(
 
 @server.tool(structured_output=False)
 async def next_javadoc_files(worktree: Worktree) -> str:
-    """取得下一批要派工的檔案；上一批子代理全部結束後才能再次呼叫。"""
+    """取得下一批子代理的提示詞；上一批子代理全部結束後才能再次呼叫。"""
     return await run_backend("next_javadoc_files.py", {"worktree": worktree})
 
 
@@ -113,6 +116,48 @@ async def submit_javadoc(
             "status": status,
             "message": message,
             "blocked_declarations": [item.model_dump() for item in blocked_declarations],
+        },
+    )
+
+
+@server.tool(structured_output=False)
+async def read_javadoc_part(worktree: Worktree, path: SourcePath, part: PartNumber) -> str:
+    """大檔案專用：讀取這一份要處理的宣告全文、一起讀的成員，以及呼叫到的宣告的說明。"""
+    result = await run_backend(
+        "read_javadoc_part.py", {"worktree": worktree, "path": path, "part": part}
+    )
+    return str(json.loads(result).get("brief", result))
+
+
+@server.tool(structured_output=False)
+async def submit_javadoc_part(
+    worktree: Worktree,
+    path: SourcePath,
+    part: PartNumber,
+    changes: Annotated[
+        list[Change], Field(max_length=100, description="要新增或整段取代的 Javadoc")
+    ] = [],  # noqa: B006 - 只會轉成 JSON，不會被改動
+    blocked_declarations: Annotated[
+        list[BlockedDeclaration],
+        Field(description="規格與原始碼衝突而沒有修改的宣告"),
+    ] = [],  # noqa: B006
+    failure: Annotated[
+        str, Field(max_length=4000, description="只在確實無法完成時填寫：具體原因")
+    ] = "",
+) -> str:
+    """大檔案專用：分批交回這一份的 Javadoc，由工具保存。
+
+    已交的會保留；回傳 incomplete 時只補交列出的宣告，回傳 recorded 才算完成。
+    """
+    return await run_backend(
+        "submit_javadoc_part.py",
+        {
+            "worktree": worktree,
+            "path": path,
+            "part": part,
+            "changes": [change.model_dump() for change in changes],
+            "blocked_declarations": [item.model_dump() for item in blocked_declarations],
+            "failure": failure,
         },
     )
 
