@@ -86,7 +86,7 @@ public final class CombinationChecker {
         Path work = Paths.get(arguments[3]);
         Path runnerSource = Paths.get(arguments[4]);
 
-        String source = MutationTester.read(sourceFile);
+        String source = MutationTester.readTarget(sourceFile);
         List<Method> methods = methods(sourceFile, source, classpath);
         if (methods.isEmpty()) {
             System.out.println("{\"methods\":[]}");

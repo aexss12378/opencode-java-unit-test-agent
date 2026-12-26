@@ -18,6 +18,7 @@ from unit_test_worktree import (
     read_validations,
     write_submission,
 )
+from maven_layout import is_specification, read_source
 from unit_test_brief import read_brief
 from unit_test_records import (
     Assumption,
@@ -113,8 +114,14 @@ def resolve_location(worktree: Path, location: str) -> str:
     if match is None or match[4] is None:
         return location
     path = worktree / match[1]
-    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    lines = read_lines(path)
     return f"{match[1]}:{declaration_line(lines, match[4])}"
+
+
+def read_lines(path: Path) -> list[str]:
+    if path.suffix == ".java":
+        return read_source(path).splitlines()
+    return path.read_text(encoding="utf-8", errors="replace").splitlines()
 
 
 def location_problem(worktree: Path, location: str) -> str | None:
@@ -126,7 +133,7 @@ def location_problem(worktree: Path, location: str) -> str | None:
     path = (worktree / match[1]).resolve()
     if not path.is_relative_to(worktree) or not path.is_file():
         return f"找不到檔案：{location}"
-    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    lines = read_lines(path)
     if match[4] is not None:
         found = declaration_line(lines, match[4])
         return None if found else f"檔案裡沒有這個名稱：{location}"
@@ -135,10 +142,6 @@ def location_problem(worktree: Path, location: str) -> str | None:
     if not 1 <= start <= end <= len(lines):
         return f"行號超出範圍（檔案共 {len(lines)} 行）：{location}"
     return None
-
-
-def is_specification(location: str) -> bool:
-    return location.startswith(("README", "docs/", "src/main/resources/"))
 
 
 def brief_entries(
@@ -173,14 +176,14 @@ def report_problems(
         locations += [item["spec"] for item in data["rules"]]
         locations += [item["code"] for item in data["assumptions"]]
         problems = [
-            f"規格位置必須在 README*、docs/ 或 src/main/resources/，沒有規格的行為請改放 assumptions：{item['spec']}"
+            f"規格位置必須在專案或模組的 README*、docs/ 或 src/main/resources/，沒有規格的行為請改放 assumptions：{item['spec']}"
             for item in data["rules"]
             if not is_specification(item["spec"])
         ]
         linked = {name for names in rule_tests.values() for name in names}
         listed = {name for item in entries for name in item["tests"]}
-        reports = surefire_summary(target.worktree, target.candidate_class)["reports"]
-        executed = executed_methods(target.worktree, reports)
+        reports = surefire_summary(target.project, target.candidate_class)["reports"]
+        executed = executed_methods(target.project, reports)
     problems += filter(
         None, (location_problem(target.worktree, place) for place in dict.fromkeys(locations))
     )

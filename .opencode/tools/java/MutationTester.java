@@ -22,6 +22,7 @@ import com.sun.source.util.Trees;
 import java.io.File;
 import java.io.IOException;
 import java.io.StringWriter;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -139,6 +140,12 @@ public final class MutationTester {
         return new String(Files.readAllBytes(file), StandardCharsets.UTF_8);
     }
 
+    /** 受測專案的原始碼不一定是 UTF-8。 */
+    static String readTarget(Path file) throws IOException {
+        return new String(Files.readAllBytes(file),
+                Charset.forName(System.getProperty("opencode.sourceEncoding", "UTF-8")));
+    }
+
     public static void main(String[] arguments) throws Exception {
         Path sourceFile = Paths.get(arguments[0]);
         String targetClass = arguments[1];
@@ -156,7 +163,7 @@ public final class MutationTester {
             return;
         }
 
-        String source = read(sourceFile);
+        String source = readTarget(sourceFile);
         Path baseline = Files.createDirectories(work.resolve("baseline"));
         String baselineError = compile(sourceFile, source, classpath, baseline);
         if (baselineError != null) {

@@ -22,15 +22,15 @@ import sys
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 import tree_sitter_java
 from tree_sitter import Language, Node, Parser
+from maven_layout import SOURCE_ROOT, find_module, read_source, source_modules
 from unit_test_worktree import WorktreeError, resolve_worktree, validation_log
 
 LANGUAGE = Language(tree_sitter_java.language())
-SOURCE_ROOT = "src/main/java"
 CONTEXT_LOG_NAME = "opencode-unit-test-context.jsonl"
 CLASS_NAME = re.compile(r"[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*")
 # OpenCode 會截斷超過 50 KB 的工具輸出，留一點空間給說明文字。
@@ -139,7 +139,7 @@ class JavaFile:
     root: Node = field(init=False)
 
     def __post_init__(self) -> None:
-        self.source = self.path.read_bytes()
+        self.source = read_source(self.path).encode()
         self.root = Parser(LANGUAGE).parse(self.source).root_node
 
     @property
@@ -155,22 +155,40 @@ class JavaFile:
 
 
 class Project:
-    def __init__(self, worktree: Path) -> None:
-        self.sources = (worktree / SOURCE_ROOT).resolve()
+    def __init__(self, worktree: Path, target_module: PurePosixPath) -> None:
+        # 受測類別所在的模組排最前面，其他模組有同名類別時以它為準。
+        self.roots = [
+            (worktree / module / SOURCE_ROOT).resolve()
+            for module in sorted(
+                source_modules(worktree), key=lambda module: module != target_module
+            )
+        ]
         self.files: dict[str, JavaFile] = {}
+
+    def path_of(self, name: str) -> Path | None:
+        relative = PurePosixPath(*name.split(".")).with_suffix(".java")
+        return next(
+            (
+                root / relative
+                for root in self.roots
+                if (root / relative).is_file() and (root / relative).resolve().is_relative_to(root)
+            ),
+            None,
+        )
 
     def locate(self, name: str) -> str | None:
         """回傳宣告此名稱的檔案類別全名；巢狀型別對應到外層類別。"""
         parts = name.split(".")
         for size in range(len(parts), 0, -1):
-            path = self.sources.joinpath(*parts[:size]).with_suffix(".java")
-            if path.is_file() and path.resolve().is_relative_to(self.sources):
+            if self.path_of(".".join(parts[:size])) is not None:
                 return ".".join(parts[:size])
         return None
 
     def load(self, name: str) -> JavaFile:
         if name not in self.files:
-            path = self.sources.joinpath(*name.split(".")).with_suffix(".java")
+            path = self.path_of(name)
+            if path is None:
+                raise ContextError(f"正式原始碼中找不到 {name}")
             self.files[name] = JavaFile(name, path)
         return self.files[name]
 
@@ -448,15 +466,15 @@ def read(repo: Path, payload: dict[str, Any], mode: str) -> str:
         raise ContextError("類別名稱格式不正確")
 
     entry = {"target_class": target_class, "mode": mode, "omitted": omitted}
-    project = Project(worktree)
     try:
+        project = Project(worktree, find_module(worktree, target_class))
         if omitted:
             context = read_omitted(project, omitted)
         elif project.locate(target_class) == target_class:
             context = build_context(project, project.load(target_class), mode)
         else:
             raise ContextError(f"正式原始碼中找不到 {target_class}")
-    except ContextError:
+    except (ContextError, WorktreeError):
         record(worktree, {**entry, "ok": False, "bytes": 0})
         raise
     record(worktree, {**entry, "ok": True, "bytes": len(context.encode())})

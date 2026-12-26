@@ -30,7 +30,7 @@ WORKER_TOOLS = {
     f"{MCP_PREFIX}submit_unit_test",
 }
 SOURCE_PATH = re.compile(r"(?:.+/)?src/main/java/.+")
-TEST_PATH = re.compile(r"unit-test-worktrees/[^/]+/src/test/.+")
+TEST_PATH = re.compile(r"unit-test-worktrees/[^/]+/(?:(?!src/)[^/]+/)*src/test/.+")
 
 
 def decide_read(
@@ -80,7 +80,7 @@ def decide(data: dict[str, Any], root: Path) -> tuple[str, str] | None:
         path = relative_path(root, cwd, arguments["file_path"])
         if path and TEST_PATH.fullmatch(path):
             return "allow", ""
-        return "deny", "只能修改 unit-test-worktrees/*/src/test/** 的測試檔。"
+        return "deny", "只能修改 unit-test-worktrees/ 內各模組 src/test/ 的測試檔。"
     return "deny", f"{WORKER} 不得使用 {tool}。"
 
 

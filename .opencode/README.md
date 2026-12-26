@@ -19,9 +19,10 @@
 | 檔案 | 工作 | 目前設定 |
 | --- | --- | --- |
 | `.claude/agents/unit-test.md` | 寫一個類別的測試 | `haiku` |
+| `.claude/agents/javadoc-orchestrator.md` | 分派檔案 | `inherit` |
 | `.claude/agents/javadoc-worker.md` | 寫一個檔案的 Javadoc | `haiku` |
 
-`/unit-test` 由主對話決定要測什麼、列出規則、查證理由，用的是主對話目前的模型，執行前用 `/model` 切換。`/javadoc` 的派工也由主對話負責。
+`/unit-test` 由主對話決定要測什麼、列出規則、查證理由，用的是主對話目前的模型，執行前用 `/model` 切換。
 
 下列環境變數要在開啟 Claude Code 前設定：
 
@@ -54,6 +55,19 @@
 
 通過下列檢查，測試才會存成 commit。
 
+### 專案跑得起來
+
+派工前，每個模組先試跑一次：編譯正式程式，再執行一個空白測試，確認拿得到測試結果和覆蓋率。跑不起來就停止並說明原因，例如編譯失敗、沒有 JUnit、使用 TestNG。同一個提交只試跑一次。
+
+不用調整專案，工具會自己處理：
+
+- **多模組**：找出受測類別所在的模組，從最上層連同相依的模組一起編譯，只執行候選測試。多個模組有同名類別時不處理。
+- **`pom.xml` 不在根目錄**，或沒有 `mvnw`：改用本機的 `mvn`。
+- **設定成略過測試、忽略測試失敗，或寫死 `argLine`**：只在驗證時改掉。
+- **原始碼不是 UTF-8**，例如 Big5：依 `pom.xml` 宣告的編碼讀取。測試檔裡的中文要寫成 `\uXXXX`，否則編譯後會變亂碼，工具會擋下。
+
+`pom.xml` 的調整只存在驗證期間：單一模組寫在暫存檔；多模組直接改工作樹裡的檔案，跑完立刻還原。
+
 ### 測試與涵蓋率
 
 測試要全部通過，行覆蓋率至少 80%。不能跳過測試（例如 `@Disabled`），也不能刪掉先前驗證過的案例。
@@ -62,7 +76,7 @@
 
 這項在派工前檢查：
 
-- 根目錄 `README*` 與 `docs/` 的全部文字檔（Markdown、AsciiDoc、reStructuredText、`.txt`、`.feature`）都要交給協調代理。沒有讀完，或讀完後規格又改過，就不能派工。
+- 根目錄和各模組的 `README*` 與 `docs/` 的全部文字檔（Markdown、AsciiDoc、reStructuredText、`.txt`、`.feature`）都要交給協調代理。沒有讀完，或讀完後規格又改過，就不能派工。
 - 每份規格都要有規則引用，或逐份說明為什麼用不到。說用不到、內文卻提到受測類別名稱的，會列在 PR 最上方請工程師確認。
 - PDF、Word、Excel、PowerPoint 與 HTML 讀不出文字，會列在 PR 的「沒有測到的部分」。
 - 同一份檔案裡漏掉其中一條規則、圖片裡的規則，以及 `src/main/resources` 的規格檢查不到。
@@ -147,7 +161,7 @@
 - 檢查規則在 `.opencode/tools/javadoc/checkstyle.xml`，全部使用 Checkstyle 內建的檢查。Checkstyle 由專案自己的 Maven 下載（第一次約 20 MB），不會加進專案的 `pom.xml`。
 - 只支援 `/** */`，不支援 Java 23 起的 `///` Markdown 寫法。
 
-派工由執行 `/javadoc` 的主對話負責，只有一層子代理；協調用的工具只有主對話能呼叫。子代理只能讀取這次的 worktree，也只能透過工具改 Javadoc，由 `.claude/hooks/javadoc_guard.py` 強制限制。
+子代理只能讀取這次的 worktree，也只能透過工具改 Javadoc，由 `.claude/hooks/javadoc_guard.py` 強制限制。
 
 ## Java 版本
 
@@ -167,7 +181,7 @@ git config opencode.javaHome /path/to/jdk-17
 
 指定後一律使用這個 JDK，版本和專案宣告的不同時會在結果註明。
 
-這個設定只存在本機的 `.git/config`，不會被提交。Lombok、Mockito 等套件是否支援所用的 JDK，仍由專案自己的版本決定。Javadoc 流程（`/javadoc`）以同樣方式選 JDK，用來執行 Maven 編譯與 Javadoc 檢查。多模組專案以根目錄 `pom.xml` 宣告的版本為準。
+這個設定只存在本機的 `.git/config`，不會被提交。Lombok、Mockito 等套件是否支援所用的 JDK，仍由專案自己的版本決定。Javadoc 流程（`/javadoc`）以同樣方式選 JDK，用來執行 Maven 編譯與 Javadoc 檢查。多模組專案，單元測試以受測類別所在模組宣告的版本為準，Javadoc 以根目錄 `pom.xml` 為準。
 
 目前使用的語法解析器（tree-sitter-java 0.23.5，尚無更新版）不認得 Java 25 的兩種新語法：`super()` 或 `this()` 之前先寫其他敘述，以及 `import module`。Javadoc 流程遇到這種檔案會列為未完成並保留原樣，不影響其他檔案。
 

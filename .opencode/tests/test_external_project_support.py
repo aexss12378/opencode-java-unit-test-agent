@@ -13,11 +13,15 @@ from unittest.mock import patch
 TOOLS = Path(__file__).resolve().parents[1] / "tools"
 sys.path.insert(0, str(TOOLS))
 
+from unit_test_fixtures import skip_probe
 from java_environment import JavaEnvironment
 from prepare_unit_test_workspaces import prepare
-from validate_unit_test import DEFAULT_JACOCO_VERSION, run_maven, validation_pom
+from java_environment import DEFAULT_JACOCO_VERSION, JACOCO_PLUGIN
+from maven_isolation import separate_pom, target_pom
+from validate_unit_test import run_maven
 
 JAVA = JavaEnvironment(Path("/jdk"), 17, 17, {})
+JACOCO_0_8_12 = JavaEnvironment(Path("/jdk"), 17, 17, {JACOCO_PLUGIN: "0.8.12"})
 NAMESPACE = {"m": "http://maven.apache.org/POM/4.0.0"}
 
 
@@ -33,7 +37,7 @@ def execution(*goals: str) -> str:
 
 
 class ValidationPomTest(unittest.TestCase):
-    def generate(self, build: str) -> ET.Element:
+    def generate(self, build: str, java: JavaEnvironment = JAVA) -> ET.Element:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             source = root / "pom.xml"
@@ -41,7 +45,9 @@ class ValidationPomTest(unittest.TestCase):
                 f'<project xmlns="{NAMESPACE["m"]}">{build}</project>', encoding="utf-8"
             )
             before = source.read_bytes()
-            generated = ET.parse(validation_pom(root, "example.FooTest")).getroot()
+            with separate_pom(root, target_pom(root, "example.FooTest", java)) as path:
+                generated = ET.parse(path).getroot()
+            self.assertEqual([item.name for item in root.iterdir()], ["pom.xml"])
             self.assertEqual(source.read_bytes(), before)
             return generated
 
@@ -71,7 +77,7 @@ class ValidationPomTest(unittest.TestCase):
             f"<version>0.8.12</version><executions>{execution('prepare-agent')}</executions>",
         )
         jacoco = self.find(
-            self.generate(f"<build><plugins>{declared}</plugins></build>"),
+            self.generate(f"<build><plugins>{declared}</plugins></build>", JACOCO_0_8_12),
             "jacoco-maven-plugin",
         )
         self.assertEqual(self.goals(jacoco), ["prepare-agent"])
@@ -81,11 +87,12 @@ class ValidationPomTest(unittest.TestCase):
         managed = plugin("org.jacoco", "jacoco-maven-plugin", "<version>0.8.12</version>")
         jacoco = self.find(
             self.generate(
-                f"<build><pluginManagement><plugins>{managed}</plugins></pluginManagement></build>"
+                f"<build><pluginManagement><plugins>{managed}</plugins></pluginManagement></build>",
+                JACOCO_0_8_12,
             ),
             "jacoco-maven-plugin",
         )
-        self.assertIsNone(jacoco.find("m:version", NAMESPACE))
+        self.assertEqual(jacoco.findtext("m:version", namespaces=NAMESPACE), "0.8.12")
         self.assertEqual(self.goals(jacoco), ["prepare-agent"])
 
     def test_skips_groovy_tests_but_keeps_groovy_main_code(self) -> None:
@@ -112,7 +119,7 @@ class ValidationPomTest(unittest.TestCase):
                 run_maven(root, "example.FooTest", JAVA)
         command = run.call_args.args[0]
         self.assertNotIn("-ntp", command)
-        self.assertEqual(command[-2:], ["test", "org.jacoco:jacoco-maven-plugin:report"])
+        self.assertEqual(command[-2:], ["test", f"org.jacoco:jacoco-maven-plugin:{DEFAULT_JACOCO_VERSION}:report"])
 
 
 class PrepareWorktreeTest(unittest.TestCase):
@@ -121,7 +128,7 @@ class PrepareWorktreeTest(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.repo = Path(temporary.name).resolve()
         self.git("init", "-q")
-        # 這組測試只看工作樹，暫存專案沒有 pom.xml。
+        # 這組測試只看工作樹。
         patcher = patch("prepare_unit_test_workspaces.resolve_java", return_value=JAVA)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -135,8 +142,13 @@ class PrepareWorktreeTest(unittest.TestCase):
 
     def commit(self, gitignore: str) -> None:
         (self.repo / ".gitignore").write_text(gitignore, encoding="utf-8")
+        source = self.repo / "src/main/java/example/Foo.java"
+        source.parent.mkdir(parents=True)
+        source.write_text("package example;\nclass Foo {}\n", encoding="utf-8")
+        (self.repo / "pom.xml").write_text("<project/>", encoding="utf-8")
         self.git("add", ".")
         self.git("commit", "-qm", "init")
+        skip_probe(self.repo)
 
     def test_excludes_worktrees_locally_without_touching_gitignore(self) -> None:
         self.commit("target/")

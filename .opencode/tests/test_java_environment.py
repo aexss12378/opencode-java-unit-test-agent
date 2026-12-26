@@ -19,10 +19,12 @@ import java_environment
 from java_environment import (
     JACOCO_PLUGIN,
     SUREFIRE_PLUGIN,
+    BuildSettings,
     JavaEnvironment,
     JavaEnvironmentError,
     inspect_project,
     jacoco_minimum,
+    read_build_settings,
     read_effective_pom,
     resolve_java,
 )
@@ -76,6 +78,59 @@ class EffectivePomTest(unittest.TestCase):
             self.assertEqual(read_effective_pom(pom), (None, {}))
 
 
+class BuildSettingsTest(unittest.TestCase):
+    def surefire(self, surefire: str = "", jacoco: str = "") -> dict[str, str]:
+        with tempfile.TemporaryDirectory() as temporary:
+            pom = Path(temporary) / "pom.xml"
+            write(
+                pom,
+                "<project><build><plugins>"
+                f"<plugin><artifactId>maven-surefire-plugin</artifactId>{surefire}</plugin>"
+                f"<plugin><artifactId>jacoco-maven-plugin</artifactId>{jacoco}</plugin>"
+                "</plugins></build></project>",
+            )
+            settings = read_build_settings(pom).surefire
+        self.assertEqual({key: settings.pop(key) for key in ALWAYS}, ALWAYS)
+        return settings
+
+    def test_coverage_agent_survives_a_fixed_arg_line(self) -> None:
+        def configuration(value: str) -> str:
+            return f"<configuration><argLine>{value}</argLine></configuration>"
+
+        for value in ("@{argLine} -Xmx1g", "${argLine} -Xmx1g"):
+            self.assertEqual(self.surefire(configuration(value)), {})
+        self.assertEqual(
+            self.surefire(configuration("-Xmx1g")), {"argLine": "@{argLine} -Xmx1g"}
+        )
+        custom = "<configuration><propertyName>agent</propertyName></configuration>"
+        self.assertEqual(self.surefire(configuration("${agent} -Xmx1g"), custom), {})
+        self.assertEqual(
+            self.surefire(configuration("-Xmx1g"), custom), {"argLine": "@{agent} -Xmx1g"}
+        )
+
+    def test_execution_settings_win(self) -> None:
+        self.assertEqual(
+            self.surefire(
+                "<configuration><forkCount>1</forkCount></configuration><executions><execution>"
+                "<id>default-test</id><configuration><forkCount>0</forkCount></configuration>"
+                "</execution></executions>"
+            ),
+            {"forkCount": "1"},
+        )
+
+    def test_source_encoding(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            pom = Path(temporary) / "pom.xml"
+            write(pom, "<project/>")
+            self.assertEqual(read_build_settings(pom).source_encoding, "UTF-8")
+            write(
+                pom,
+                "<project><properties><project.build.sourceEncoding>MS950"
+                "</project.build.sourceEncoding></properties></project>",
+            )
+            self.assertEqual(read_build_settings(pom).source_encoding, "MS950")
+
+
 class JacocoVersionTest(unittest.TestCase):
     def test_minimum_never_understates_versions_between_lts(self) -> None:
         self.assertIsNone(jacoco_minimum(8))
@@ -115,7 +170,7 @@ class ResolveJavaTest(unittest.TestCase):
                 "configured_java_home",
                 return_value=jdk(configured) if configured else None,
             ),
-            patch.object(java_environment, "inspect_project", return_value=(required, {})),
+            patch.object(java_environment, "inspect_project", return_value=(required, {}, BuildSettings())),
         ):
             return resolve_java(Path("/project"), run_command)
 
@@ -148,6 +203,9 @@ class ResolveJavaTest(unittest.TestCase):
             self.resolve(11, [])
 
 
+ALWAYS = {"skip": "false", "skipTests": "false", "testFailureIgnore": "false"}
+
+
 class InspectProjectTest(unittest.TestCase):
     def inspect_with(self, *outcomes: tuple[int, str]) -> tuple[object, int]:
         remaining = list(outcomes)
@@ -169,7 +227,7 @@ class InspectProjectTest(unittest.TestCase):
         ):
             with self.subTest(message=message):
                 result, remaining = self.inspect_with((1, message), (0, ""))
-                self.assertEqual((result, remaining), ((None, {}), 0))
+                self.assertEqual((result, remaining), ((None, {}, BuildSettings(surefire=ALWAYS)), 0))
 
     def test_other_failures_are_not_retried(self) -> None:
         with self.assertRaisesRegex(JavaEnvironmentError, "Non-parseable POM"):
