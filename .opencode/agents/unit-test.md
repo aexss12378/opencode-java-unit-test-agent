@@ -25,6 +25,7 @@ permission:
   websearch: deny
   skill: deny
   question: deny
+  rank_unit_test_targets: deny
   prepare_unit_test_workspaces: deny
   validate_unit_test: allow
   publish_unit_test: allow
