@@ -290,6 +290,25 @@ def render(indentation: bytes, body: str, newline: bytes) -> bytes:
     return newline.join(lines)
 
 
+def replace_javadocs(source: bytes, changes: list[tuple[Declaration, str]]) -> bytes:
+    """新增或整段取代這些宣告的 Javadoc，其他內容不變。"""
+    newline = b"\r\n" if b"\r\n" in source else b"\n"
+    edits = []
+    for declaration, body in changes:
+        anchor = declaration.javadoc_start if declaration.has_javadoc else declaration.start
+        assert anchor is not None
+        indentation = indentation_at(source, anchor)
+        replacement = render(indentation, normalize_javadoc(body), newline)
+        if declaration.has_javadoc:
+            assert declaration.javadoc_end is not None
+            edits.append((anchor, declaration.javadoc_end, replacement))
+        else:
+            edits.append((declaration.start, declaration.start, replacement + newline + indentation))
+    for start, end, replacement in sorted(edits, reverse=True):
+        source = source[:start] + replacement + source[end:]
+    return source
+
+
 def apply(repo: Path, payload: dict[str, Any]) -> dict[str, Any]:
     worktree_name, path_value, changes = (
         payload.get("worktree"),
@@ -315,8 +334,7 @@ def apply(repo: Path, payload: dict[str, Any]) -> dict[str, Any]:
         raise ApplyError("檔案含 Javadoc 以外的變更")
 
     declarations = scan(source, path)
-    newline = b"\r\n" if b"\r\n" in source else b"\n"
-    edits = []
+    replacements = []
     identities = set()
     for change in changes:
         if not isinstance(change, dict):
@@ -330,20 +348,9 @@ def apply(repo: Path, payload: dict[str, Any]) -> dict[str, Any]:
         matches = [item for item in declarations if item.line == line and item.name == name]
         if len(matches) != 1:
             raise ApplyError(f"無法唯一找到第 {line} 行的宣告 {name}")
-        declaration = matches[0]
-        anchor = declaration.javadoc_start if declaration.has_javadoc else declaration.start
-        assert anchor is not None
-        indentation = indentation_at(source, anchor)
-        replacement = render(indentation, normalize_javadoc(body), newline)
-        if declaration.has_javadoc:
-            assert declaration.javadoc_end is not None
-            edits.append((anchor, declaration.javadoc_end, replacement))
-        else:
-            edits.append((declaration.start, declaration.start, replacement + newline + indentation))
+        replacements.append((matches[0], body))
 
-    updated = source
-    for start, end, replacement in sorted(edits, reverse=True):
-        updated = updated[:start] + replacement + updated[end:]
+    updated = replace_javadocs(source, replacements)
     current = scan(updated, path)
     descriptor, temporary_name = tempfile.mkstemp(dir=source_path.parent)
     temporary = Path(temporary_name)

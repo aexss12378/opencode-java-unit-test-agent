@@ -125,7 +125,7 @@ def problems(tmp_path: Path, source: str, project_java: int, name: str = "Sample
     (tmp_path / name).write_text(source, encoding="utf-8")
     declarations = scan(source.encode(), name)
     found = check_style(tmp_path, [name], style_tool(project_java), run_command)
-    text = style_problems(source.encode(), declarations, [], found.get(name, []))
+    text = style_problems(source.encode(), declarations, set(), found.get(name, []))
     result: dict[int, str] = {}
     for line in text.splitlines():
         message, _, names = line.removeprefix("- ").rpartition("：")
@@ -191,8 +191,7 @@ def test_blocked_declarations_are_not_reported(tmp_path: Path) -> None:
     (tmp_path / "Sample.java").write_text(source)
     found = check_style(tmp_path, ["Sample.java"], style_tool(), run_command)
     declarations = scan(source.encode(), "Sample.java")
-    conflict = {"path": "Sample.java", "line": 2, "name": "Sample", "reason": "x"}
-    assert style_problems(source.encode(), declarations, [conflict], found["Sample.java"]) == ""
+    assert style_problems(source.encode(), declarations, {0}, found["Sample.java"]) == ""
 
 
 def test_a_broken_tool_is_not_a_pass(tmp_path: Path) -> None:

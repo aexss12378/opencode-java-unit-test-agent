@@ -17,7 +17,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from javadoc_records import Outcome, State
+from javadoc_records import Outcome, PartResult, State
 from javadoc_style import StyleError
 from validate_javadocs import (
     ValidationError,
@@ -29,12 +29,15 @@ from validate_javadocs import (
 )
 
 
-def save_outcome(repo: Path, state: State, outcome: Outcome) -> None:
-    destination = outcome_file(repo, state, outcome["path"])
+def save_record(destination: Path, record: Outcome | PartResult) -> None:
     destination.parent.mkdir(exist_ok=True)
     temporary = destination.with_name(f"{destination.name}.{os.getpid()}.tmp")
-    temporary.write_text(json.dumps(outcome, ensure_ascii=False), encoding="utf-8")
+    temporary.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
     os.replace(temporary, destination)
+
+
+def save_outcome(repo: Path, state: State, outcome: Outcome) -> None:
+    save_record(outcome_file(repo, state, outcome["path"]), outcome)
 
 
 def submit(repo: Path, payload: dict[str, Any]) -> dict[str, Any]:
@@ -58,7 +61,7 @@ def submit(repo: Path, payload: dict[str, Any]) -> dict[str, Any]:
         raise ValidationError("無法完成時必須在 message 說明具體原因")
     if status == "completed":
         worktree = resolve_worktree(repo, worktree_name)
-        _, problems = check_files(worktree, state, {path: conflicts})
+        _, problems = check_files(worktree, state, {path: conflicts}, {})
         if problems:
             return {"status": "incomplete", "message": problems[path]}
     save_outcome(
