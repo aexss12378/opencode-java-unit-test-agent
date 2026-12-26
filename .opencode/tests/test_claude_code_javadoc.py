@@ -22,7 +22,6 @@ from submit_javadoc import submit
 from validate_javadocs import ValidationError, load_state, scan, validate
 
 WORKER = "javadoc-worker"
-ORCHESTRATOR = "javadoc-orchestrator"
 WORKTREE = "javadoc-worktrees/00000000-0000-0000-0000-000000000000"
 SAMPLE = "src/main/java/example/Sample.java"
 MODULE = "module-a/src/main/java/example/Module.java"
@@ -123,9 +122,10 @@ def test_large_projects_are_dispatched_in_batches(repo: Path) -> None:
 
 
 def decision(root: Path, agent: str | None, tool: str, **arguments: object) -> str | None:
-    data = {"tool_name": tool, "tool_input": arguments, "cwd": str(root)}
+    """agent 為 None 代表主對話；Claude Code 只在子代理附上 agent_id。"""
+    data: dict[str, object] = {"tool_name": tool, "tool_input": arguments, "cwd": str(root)}
     if agent:
-        data["agent_type"] = agent
+        data |= {"agent_type": agent, "agent_id": "a1"}
     result = guard.decide(data, root)
     return result and result[0]
 
@@ -147,17 +147,26 @@ def test_worker_only_reads_the_worktree(tmp_path: Path) -> None:
         assert decision(root, WORKER, tool, file_path=source) == "deny"
 
 
-def test_each_agent_only_gets_its_own_tools(tmp_path: Path) -> None:
-    for tool, owner in guard.RESTRICTED_TOOLS.items():
-        for agent in (WORKER, ORCHESTRATOR, "unit-test", None):
-            assert decision(tmp_path, agent, tool) == ("allow" if agent == owner else "deny")
-    assert decision(tmp_path, ORCHESTRATOR, "Agent", subagent_type=WORKER) == "allow"
-    assert decision(tmp_path, ORCHESTRATOR, "Agent", subagent_type="unit-test") == "deny"
-    assert decision(tmp_path, WORKER, "Agent", subagent_type=WORKER) == "deny"
-    assert decision(tmp_path, ORCHESTRATOR, "Read", file_path=SAMPLE) == "deny"
-    for agent in (WORKER, ORCHESTRATOR):
-        assert decision(tmp_path, agent, "Bash", command="ls") == "deny"
+def test_worker_only_gets_its_own_tools(tmp_path: Path) -> None:
+    for tool in ("Bash", "Agent", "NotebookEdit"):
+        assert decision(tmp_path, WORKER, tool) == "deny"
+    for tool in guard.WORKER_TOOLS:
+        for agent in (WORKER, "unit-test", None):
+            assert decision(tmp_path, agent, tool) == ("allow" if agent == WORKER else "deny")
     assert decision(tmp_path, None, "Bash", command="ls") is None
+
+
+def test_only_the_main_conversation_coordinates(tmp_path: Path) -> None:
+    for tool in guard.COORDINATION_TOOLS:
+        # 主對話不直接放行：/javadoc 以外的時候仍要詢問工程師。
+        assert decision(tmp_path, None, tool) is None
+        for agent in (WORKER, "Explore"):
+            assert decision(tmp_path, agent, tool) == "deny"
+        # 用 claude --agent 啟動的主對話有 agent_type，但沒有 agent_id。
+        data = {"tool_name": tool, "tool_input": {}, "cwd": str(tmp_path)}
+        assert guard.decide({**data, "agent_type": "reviewer"}, tmp_path) is None
+        denied = guard.decide({**data, "agent_type": WORKER}, tmp_path)
+        assert denied is not None and denied[0] == "deny"
 
 
 def test_settings_run_the_guard_for_every_javadoc_tool() -> None:
@@ -167,8 +176,12 @@ def test_settings_run_the_guard_for_every_javadoc_tool() -> None:
         for entry in settings["hooks"]["PreToolUse"]
         if any("javadoc_guard.py" in hook["command"] for hook in entry["hooks"])
     ]
-    for tool in [*guard.RESTRICTED_TOOLS, "Read", "Glob", "Grep", "Edit", "Write", "Bash", "Agent"]:
+    for tool in [*guard.WORKER_TOOLS, *guard.COORDINATION_TOOLS, "Read", "Glob", "Grep", "Edit", "Write", "Bash", "Agent"]:
         assert any(re.fullmatch(matcher, tool) for matcher in matchers), tool
+
+
+def header(file: str) -> str:
+    return (ROOT / file).read_text("utf-8").split("---\n")[1]
 
 
 def test_agents_and_guard_match_the_mcp_server() -> None:
@@ -176,8 +189,17 @@ def test_agents_and_guard_match_the_mcp_server() -> None:
     import javadoc_mcp
 
     provided = {f"mcp__javadoc__{tool.name}" for tool in asyncio.run(javadoc_mcp.server.list_tools())}
-    assert set(guard.RESTRICTED_TOOLS) == provided
-    for agent in (WORKER, ORCHESTRATOR):
-        header = (ROOT / f".claude/agents/{agent}.md").read_text("utf-8").split("---\n")[1]
-        owned = {tool for tool, owner in guard.RESTRICTED_TOOLS.items() if owner == agent}
-        assert set(re.findall(r"mcp__javadoc__\w+", header)) == owned
+    assert guard.WORKER_TOOLS | guard.COORDINATION_TOOLS == provided
+    for file, owned in (
+        (".claude/agents/javadoc-worker.md", guard.WORKER_TOOLS),
+        (".claude/commands/javadoc.md", guard.COORDINATION_TOOLS),
+    ):
+        assert set(re.findall(r"mcp__javadoc__\w+", header(file))) == owned
+
+
+def test_coordination_needs_only_one_layer_of_subagents() -> None:
+    """有些環境只准一層子代理；協調者自己也是子代理時就派不出工作。"""
+    command = header(".claude/commands/javadoc.md")
+    assert "context:" not in command
+    assert "Agent(javadoc-worker)" in command
+    assert "Agent" not in header(".claude/agents/javadoc-worker.md")
