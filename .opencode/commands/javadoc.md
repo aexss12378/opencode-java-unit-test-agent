@@ -1,5 +1,5 @@
 ---
-description: 更新整個 Maven 專案或指定單一 Java 檔案的 Javadoc，驗證後建立 GitHub Draft PR
+description: 更新整個 Maven 專案或指定單一 Java 檔案的 Javadoc，驗證後建立 Draft PR
 agent: javadoc-writer
 subtask: false
 ---

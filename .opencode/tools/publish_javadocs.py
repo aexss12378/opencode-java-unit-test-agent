@@ -6,20 +6,20 @@
 # ]
 # ///
 
-"""以可替換發布介面提交、推送並建立 GitHub Draft PR。"""
+"""以可替換發布介面提交、推送並建立 Draft PR。"""
 
 from __future__ import annotations
 
 import argparse
 import json
 import os
-import re
 import subprocess
 import sys
 import tempfile
-from abc import ABC, abstractmethod
 from pathlib import Path, PurePosixPath
 from typing import Any
+
+from pull_request_platforms import PlatformError, select_publisher
 
 
 class JavadocError(RuntimeError):
@@ -107,61 +107,6 @@ def resolve_worktree(repo: Path, relative: str) -> Path:
     return worktree
 
 
-class PullRequestPublisher(ABC):
-    @abstractmethod
-    def create_draft(
-        self, *, worktree: Path, base: str, head: str, title: str, body: str
-    ) -> str:
-        """建立 Draft PR 並回傳網址。"""
-
-    @abstractmethod
-    def verify(self, *, worktree: Path, url: str, expected_sha: str) -> dict[str, Any]:
-        """驗證 PR 狀態與分支提交。"""
-
-
-class GitHubPublisher(PullRequestPublisher):
-    def create_draft(
-        self, *, worktree: Path, base: str, head: str, title: str, body: str
-    ) -> str:
-        output = checked_command(
-            [
-                "gh",
-                "pr",
-                "create",
-                "--draft",
-                "--base",
-                base,
-                "--head",
-                head,
-                "--title",
-                title,
-                "--body",
-                body,
-            ],
-            cwd=worktree,
-            timeout=180,
-            message="無法建立 GitHub Draft PR",
-        )
-        match = re.search(r"https://\S+", output)
-        if not match:
-            raise JavadocError("GitHub 未回傳 Draft PR 網址")
-        return match.group(0)
-
-    def verify(self, *, worktree: Path, url: str, expected_sha: str) -> dict[str, Any]:
-        output = checked_command(
-            ["gh", "pr", "view", url, "--json", "url,isDraft,headRefOid"],
-            cwd=worktree,
-            timeout=120,
-            message="無法驗證 GitHub Draft PR",
-        )
-        value = json.loads(output)
-        if value.get("isDraft") is not True:
-            raise JavadocError("建立的 PR 不是 Draft")
-        if value.get("headRefOid") != expected_sha:
-            raise JavadocError("Draft PR 的提交 SHA 與本機不一致")
-        return value
-
-
 def pr_body(state: dict[str, Any]) -> str:
     validation = state["validation"]
     changed = validation["changed_files"]
@@ -192,11 +137,11 @@ def pr_body(state: dict[str, Any]) -> str:
 
 def publish(repo: Path, payload: dict[str, Any]) -> dict[str, Any]:
     worktree_name = payload.get("worktree")
-    publisher_name = payload.get("publisher", "github")
+    publisher_name = payload.get("publisher", "auto")
     if not isinstance(worktree_name, str):
         raise JavadocError("worktree 必須是字串")
-    if publisher_name != "github":
-        raise JavadocError("目前只實作 GitHub 發布介面")
+    if not isinstance(publisher_name, str):
+        raise JavadocError("publisher 必須是字串")
     state = load_state(repo, worktree_name)
     if state.get("status") != "validated" or not isinstance(
         state.get("validation"), dict
@@ -231,6 +176,8 @@ def publish(repo: Path, payload: dict[str, Any]) -> dict[str, Any]:
             "failed_files": state["validation"]["failed_files"],
         }
 
+    publisher = select_publisher(worktree, "origin", publisher_name)
+    publisher.check_ready(worktree)
     git(worktree, "add", "--", *changed, message="無法暫存 Javadoc 檔案")
     staged = [
         line
@@ -266,7 +213,6 @@ def publish(repo: Path, payload: dict[str, Any]) -> dict[str, Any]:
     if remote_sha != commit_sha:
         raise JavadocError("遠端分支 SHA 與本機提交不一致")
 
-    publisher = GitHubPublisher()
     url = publisher.create_draft(
         worktree=worktree,
         base=state["default_branch"],
@@ -280,7 +226,7 @@ def publish(repo: Path, payload: dict[str, Any]) -> dict[str, Any]:
         "status": "published",
         "url": url,
         "commit_sha": commit_sha,
-        "publisher": "github",
+        "publisher": publisher.name,
     }
     save_state(repo, state)
     cleanup_warning = None
@@ -316,7 +262,7 @@ def main() -> int:
         if not isinstance(payload, dict):
             raise JavadocError("輸入必須是 JSON 物件")
         result = publish(arguments.repo.resolve(), payload)
-    except (JavadocError, json.JSONDecodeError, OSError) as error:
+    except (JavadocError, PlatformError, json.JSONDecodeError, OSError) as error:
         result = {"status": "rejected", "message": str(error)}
     print(json.dumps(result, ensure_ascii=False))
     return 0

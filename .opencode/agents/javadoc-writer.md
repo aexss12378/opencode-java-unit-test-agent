@@ -1,5 +1,5 @@
 ---
-description: 為 Maven 專案的正式 Java 原始碼更新 Javadoc，以逐檔子代理處理、驗證，並建立單一 GitHub Draft PR。
+description: 為 Maven 專案的正式 Java 原始碼更新 Javadoc，以逐檔子代理處理、驗證，並建立單一 Draft PR。
 mode: primary
 model: openrouter/qwen/qwen3.6-35b-a3b
 temperature: 0.1
