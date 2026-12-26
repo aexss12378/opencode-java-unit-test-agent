@@ -47,6 +47,8 @@ jobs:
           distribution: temurin
           java-version: "17"
           cache: maven
+      # 下載 Maven 本身被限流時多等一下；下載成功後就會留在快取。
+      - run: for delay in 30 60 120 0; do ./mvnw -v && break; sleep "$delay"; done
       - name: Java 測試
         run: ./mvnw -B -ntp test
       - name: 下載突變測試要用的 Lombok

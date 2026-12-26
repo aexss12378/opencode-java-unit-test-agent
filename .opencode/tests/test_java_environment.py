@@ -287,6 +287,13 @@ WEAK = "assertEquals(true, new Fee().total(10) > 0);"
 class LtsProjectsTest(unittest.TestCase):
     """各版本互相獨立，可用 -k <測試名稱> 分開平行執行。"""
 
+    def setUp(self) -> None:
+        # 第一次執行要下載很多套件，容易被 Maven Central 限流。只有下載問題會重試，其他失敗不受影響。
+        for module in ("java_environment", "unit_test_lint", "validate_unit_test"):
+            patcher = patch(f"{module}.ENVIRONMENT_RETRY_DELAYS", (5, 20, 60, 120, 240))
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
     def check(self, version: int, junit4: bool = False) -> None:
         test_source = JUNIT_4_TEST if junit4 else JUNIT_5_TEST
         with tempfile.TemporaryDirectory() as temporary:
