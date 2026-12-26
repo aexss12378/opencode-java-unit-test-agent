@@ -65,7 +65,7 @@
 /unit-test
 ```
 
-分成兩層 AI：協調代理先看懂專案、決定要測什麼，再分批派給 `unit-test` 子代理寫測試。
+執行 `/unit-test` 的主對話就是協調代理：先看懂專案、決定要測什麼，再分批派給 `unit-test` 子代理寫測試。只派一層，子代理不能再派子代理。
 
 1. **盤點**：`rank_unit_test_targets` 工具掃描 `src/main/java`，每個候選型別只留一行摘要，不呼叫模型，也不會把整個專案的原始碼交給 AI。
 2. **決定**：協調代理看清單和規格文件，需要時才打開個別原始碼，決定哪些要測、先後順序，以及哪些不用測和理由。沒有數量上限，核心的先做。漏掉任何一個候選，`plan_unit_tests` 工具就不接受。
@@ -104,17 +104,19 @@
 cat "$(git rev-parse --git-common-dir)/opencode-unit-test-plan.md"
 ```
 
-### 兩層用不同的模型
+### 協調和撰寫用不同的模型
 
 協調代理要判斷和寫任務單，適合較強的模型；子代理照任務單寫，可用較小的模型。
 
-模型寫在 `.claude/agents/unit-test-orchestrator.md` 與 `.claude/agents/unit-test.md` 開頭的 `model`，可填 `inherit`（沿用主對話的模型）、`opus`、`sonnet`、`haiku`、`fable` 或完整模型名稱。目前協調代理沿用主對話的模型，子代理用 Haiku。Claude Code 只正式支援 Claude 模型。
+協調代理用主對話目前的模型，執行前用 `/model` 切換。子代理的模型寫在 `.claude/agents/unit-test.md` 開頭的 `model`，可填 `inherit`（沿用主對話的模型）、`opus`、`sonnet`、`haiku`、`fable` 或完整模型名稱，目前用 Haiku。Claude Code 只正式支援 Claude 模型。
 
 要比較任務單有沒有幫助時，開啟 Claude Code 前設定環境變數 `UNIT_TEST_BRIEF=off`，子代理就只會拿到規格檔位置，拿不到規則清單。
 
 ### 驗證與發布
 
 `.opencode/tools` 的 Python 工具由 `unit_test_mcp.py` 包成 MCP 給 Claude Code 使用。子代理只能修改 `unit-test-worktrees/*/src/test/**`，也不能執行 shell，由 `.claude/hooks/unit_test_guard.py` 強制限制。
+
+協調用的工具只有主對話能呼叫，任何代理都不能用編輯工具改 `.git` 裡的驗證與確認紀錄。主對話執行 `/unit-test` 時不能使用 shell，其他權限和平常一樣；它若自己改了測試檔，內容就和驗證紀錄不符，提交與發布工具會拒絕。
 
 每個型別都在獨立的 Git worktree 寫測試、各自驗證，通過後存成一個 commit。每批結束後，發布工具依功能合併成 Draft PR，不會一個類別開一個 PR：
 
