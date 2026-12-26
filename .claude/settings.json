@@ -7,7 +7,16 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/unit_test_guard.py\" || exit 2"
+            "command": "python3 -B \"$CLAUDE_PROJECT_DIR/.claude/hooks/unit_test_guard.py\" || exit 2"
+          }
+        ]
+      },
+      {
+        "matcher": "Read|Glob|Grep|Edit|Write|NotebookEdit|Bash|Agent|mcp__javadoc__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -B \"$CLAUDE_PROJECT_DIR/.claude/hooks/javadoc_guard.py\" || exit 2"
           }
         ]
       }

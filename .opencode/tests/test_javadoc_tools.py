@@ -210,35 +210,6 @@ class JavadocToolsTest(unittest.TestCase):
         self.assertEqual(list((repo / "javadoc-worktrees").iterdir()), [])
         self.assertEqual(command("git", "branch", "--list", "opencode/*", cwd=repo), "")
 
-    def test_writer_delegates_control_flow_to_orchestrator(self) -> None:
-        writer = (TOOLS.parent / "agents/javadoc-writer.md").read_text(
-            encoding="utf-8"
-        )
-        self.assertIn("呼叫一次 `run_javadocs`", writer)
-        self.assertNotIn("run_in_background", writer)
-        self.assertNotIn("background_output", writer)
-
-    def test_orchestrator_runs_workers_in_prepared_worktree(self) -> None:
-        plugin = (TOOLS.parent / "plugins/javadoc-orchestrator.ts").read_text(
-            encoding="utf-8"
-        )
-        self.assertIn("const workerDirectory = path.resolve(root, worktree)", plugin)
-        self.assertIn("query: { directory: workerDirectory }", plugin)
-        self.assertNotIn("query: { directory: root }", plugin)
-
-    def test_worker_uses_project_javadoc_skill(self) -> None:
-        worker = (TOOLS.parent / "agents/javadoc-worker.md").read_text(
-            encoding="utf-8"
-        )
-        skill = (TOOLS.parent / "skills/javadoc/SKILL.md").read_text(
-            encoding="utf-8"
-        )
-        self.assertIn('skill:\n    "*": deny\n    javadoc: allow', worker)
-        self.assertIn("先載入 `javadoc` Skill", worker)
-        self.assertIn("reasoning:\n  enabled: false", worker)
-        self.assertTrue(skill.startswith("---\nname: javadoc\n"))
-        self.assertIn("不得將單一實作、工廠方法或呼叫方式推廣", skill)
-
     def test_apply_validate_and_publish_javadoc_only_diff(self) -> None:
         temporary, repo = self.make_repo()
         self.addCleanup(temporary.cleanup)
