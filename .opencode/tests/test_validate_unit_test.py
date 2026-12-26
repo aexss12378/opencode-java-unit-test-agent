@@ -832,7 +832,7 @@ class FooTest {
         with patch.dict(globals(), {"FOO": source}):
             methods = self.run_tool(recorded_combinations, test)
         self.assertEqual(
-            methods,
+            [{key: method[key] for key in method if key not in ("objects", "states")} for method in methods[:1]],
             [
                 {
                     "method": "next",
@@ -844,6 +844,108 @@ class FooTest {
                 }
             ],
         )
+
+    def test_object_states_seen_by_methods_and_constant_rules_are_recorded(self) -> None:
+        source = """package example;
+
+import java.util.function.Predicate;
+
+public final class Foo {
+    public enum Kind { PLAIN, RARE }
+
+    public static final class Info {
+        private final Kind kind;
+
+        Info(Kind kind) { this.kind = kind; }
+    }
+
+    public static final class Book {
+        private final Info info;
+
+        Book(Kind kind) { this.info = new Info(kind); }
+
+        public boolean isRare() { return info.kind == Kind.RARE; }
+
+        public boolean hasOwner() { throw new IllegalStateException(); }
+    }
+
+    public static final Predicate<Book> RULE = book -> {
+        return !book.isRare();
+    };
+
+    private final boolean open;
+
+    public Foo(boolean open) { this.open = open; }
+
+    public boolean lend(Book book) { return open && RULE.test(book); }
+}
+"""
+        test = """package example;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+import org.junit.jupiter.api.Test;
+
+class FooTest {
+    @Test
+    void lend() {
+        assertEquals(true, new Foo(true).lend(new Foo.Book(Foo.Kind.PLAIN)));
+        assertEquals(false, new Foo(false).lend(new Foo.Book(Foo.Kind.RARE)));
+    }
+}
+"""
+        with patch.dict(globals(), {"FOO": source}):
+            methods = self.run_tool(recorded_combinations, test)
+        seen = {
+            (method["method"], state["object"], state["property"], state["value"])
+            for method in methods
+            for state in method["states"]
+        }
+        self.assertEqual(
+            seen,
+            {
+                # 前一個條件不成立時，規則就不會執行，因此沒有收到 RARE。
+                ("RULE", "book", "info.kind", "PLAIN"),
+                ("RULE", "book", "isRare()", "false"),
+                ("isRare", "this", "info.kind", "PLAIN"),
+                ("isRare", "this", "isRare()", "false"),
+                ("lend", "book", "info.kind", "PLAIN"),
+                ("lend", "book", "info.kind", "RARE"),
+                ("lend", "book", "isRare()", "false"),
+                ("lend", "book", "isRare()", "true"),
+                ("lend", "this", "open", "true"),
+                ("lend", "this", "open", "false"),
+            },
+        )
+
+    def test_reading_states_never_makes_validation_fail(self) -> None:
+        source = """package example;
+
+public final class Foo {
+    public static int reads;
+
+    public boolean isReady() { reads++; return true; }
+
+    public int size(String text) { return text.length(); }
+}
+"""
+        test = """package example;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+import org.junit.jupiter.api.Test;
+
+class FooTest {
+    @Test
+    void size() {
+        assertEquals(1, new Foo().size("a"));
+        assertEquals(0, Foo.reads);
+    }
+}
+"""
+        with patch.dict(globals(), {"FOO": source}):
+            methods = self.run_tool(recorded_combinations, test)
+        self.assertEqual({str(method["states"]) for method in methods}, {"None"})
 
     def test_null_checks_are_ignored_but_the_rest_of_the_line_is_not(self) -> None:
         source = """package example;

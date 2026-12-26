@@ -83,6 +83,50 @@ class CombinationTest(unittest.TestCase):
         self.assertIn("256", record["unchecked"][0]["reason"])
 
 
+class StateTest(unittest.TestCase):
+    def methods(self, *values: str) -> list[dict[str, Any]]:
+        states = [
+            {"object": "book", "property": "info.kind", "value": value, "constants": ["PLAIN", "RARE"]}
+            for value in values
+        ]
+        return [{**method([]), "objects": ["note", "book"], "states": states}]
+
+    def test_every_value_must_be_seen(self) -> None:
+        record, missing = check_combinations(None, self.methods("PLAIN"), [])
+        self.assertEqual(
+            missing,
+            [
+                {
+                    "rule_id": "S-02",
+                    "name": "next 的 book",
+                    "total": 2,
+                    "missing_count": 1,
+                    "missing": ["info.kind = RARE"],
+                }
+            ],
+        )
+        self.assertEqual(record["checked"][0]["covered"], 1)
+        self.assertEqual(check_combinations(None, self.methods("PLAIN", "RARE"), [])[1], [])
+
+    def test_explained_states_do_not_block(self) -> None:
+        issue = {"rule_id": "S-02", "kind": "cannot-test", "reason": "x"}
+        self.assertEqual(check_combinations(None, self.methods("PLAIN"), [issue])[1], [])
+
+    def test_single_parameter_is_checked_but_combined_ones_are_not_repeated(self) -> None:
+        state = {"object": "p0", "property": "", "value": "OPEN", "constants": CONSTANTS[STATUS]}
+        single = {**method([STATUS], ["OPEN"]), "objects": ["p0"], "states": [state]}
+        _, missing = check_combinations(None, [single], [])
+        self.assertEqual(missing[0]["missing"], ["CLOSED"])
+        both = {**method([STATUS, EVENT]), "objects": ["p0", "p1"], "states": [state]}
+        _, missing = check_combinations(None, [both], [])
+        self.assertEqual([item["rule_id"] for item in missing], ["C-01"])
+
+    def test_unreadable_states_are_disclosed(self) -> None:
+        record, missing = check_combinations(None, [{**method([]), "objects": ["book"], "states": None}], [])
+        self.assertEqual(missing, [])
+        self.assertEqual(record["unchecked"][0]["name"], "物件狀態")
+
+
 class ExpectedChangeTest(unittest.TestCase):
     def test_only_changes_after_a_failed_test_are_reported(self) -> None:
         def attempt(status: str, expected: str) -> dict[str, Any]:

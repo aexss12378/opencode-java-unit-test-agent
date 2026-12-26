@@ -53,7 +53,7 @@ class TestCase(Input):
 
 
 class RuleIssue(Input):
-    rule_id: Annotated[str, Field(pattern=r"^[RC]-[0-9]{2,}$")]
+    rule_id: Annotated[str, Field(pattern=r"^[RCS]-[0-9]{2,}$")]
     kind: Literal["incorrect", "cannot-test"] = Field(
         description="incorrect：規則與規格或程式不符；cannot-test：單元測試做不到"
     )

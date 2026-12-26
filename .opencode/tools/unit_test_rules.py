@@ -1,4 +1,4 @@
-"""核對候選測試有沒有涵蓋任務單的每條規則，以及可列舉的參數組合。
+"""核對候選測試有沒有涵蓋任務單的每條規則、可列舉的參數組合，以及物件的狀態。
 
 任務單由協調代理產生，存在工作樹的 Git 目錄；子代理只能引用規則編號，不能修改內容。
 這裡只能確認「有測到」，無法判斷預期值是否符合規格。
@@ -46,9 +46,10 @@ def rule_problems(
         for rule_id, rule in rules.items()
         if rule_id not in tested | explained
     ]
-    # C- 開頭是工具自行算出的組合，不在任務單內。
+    # C-（組合）和 S-（物件狀態）是工具自行算出的項目，不在任務單內。
     unknown = sorted(
-        (tested | {rule_id for rule_id in explained if not rule_id.startswith("C-")}) - set(rules)
+        (tested | {rule_id for rule_id in explained if not rule_id.startswith(("C-", "S-"))})
+        - set(rules)
     )
     return missing, unknown
 
@@ -59,7 +60,10 @@ def described_issues(
     """補上規則內容，讓工程師不必回頭查編號。"""
     rules = {rule_id: rule["rule"] for rule_id, rule in brief_rules(brief).items()}
     rules.update(
-        {item["rule_id"]: f"{item['name']} 的全部組合" for item in (combinations["checked"] if combinations else [])}
+        {
+            item["rule_id"]: f"{item['name']} 的全部{'狀態' if item['rule_id'].startswith('S-') else '組合'}"
+            for item in (combinations["checked"] if combinations else [])
+        }
     )
     return [
         {
@@ -110,10 +114,68 @@ def grouped(combinations: list[tuple[str, ...]]) -> list[str]:
     return [" × ".join((*prefix, "、".join(last))) for prefix, last in groups.items()]
 
 
+def check_states(
+    methods: list[dict[str, Any]], combined: set[int], explained: set[str]
+) -> tuple[Combinations, list[MissingCombination]]:
+    """核對每個方法收到的物件，enum 與 boolean 狀態是否每個值都出現過；不要求交叉組合。
+
+    只有一個 enum 或 boolean 參數時也在這裡核對；`combined` 的方法已核對過參數組合。
+    """
+    if any(method.get("states", []) is None for method in methods):
+        reason = "讀取物件狀態時無法編譯或執行候選測試"
+        return {"checked": [], "unchecked": [{"rule_id": "S-00", "name": "物件狀態", "reason": reason}]}, []
+    checked: list[CheckedCombination] = []
+    missing: list[MissingCombination] = []
+    # 編號依原始碼順序，補測試之後不會改變，才能在 rule_issues 引用。
+    entries = [
+        (index, method, name)
+        for index, method in enumerate(methods)
+        for name in method.get("objects", [])
+    ]
+    for number, (index, method, target) in enumerate(entries, start=1):
+        seen: dict[str, set[str]] = {}
+        constants: dict[str, list[str]] = {}
+        for state in method["states"]:
+            if state["object"] != target or (not state["property"] and index in combined):
+                continue
+            seen.setdefault(state["property"], set()).add(state["value"])
+            constants[state["property"]] = state["constants"]
+        if not seen:
+            continue
+        rule_id = f"S-{number:02d}"
+        name = f"{method['method']} 的 {target}"
+        total = sum(map(len, constants.values()))
+        lines = []
+        for property_name, values in constants.items():
+            untested = [value for value in values if value not in seen[property_name]]
+            if untested:
+                lines.append(" = ".join(filter(None, (property_name, "、".join(untested)))))
+        covered = sum(map(len, seen.values()))
+        checked.append({"rule_id": rule_id, "name": name, "total": total, "covered": covered})
+        if lines and rule_id not in explained:
+            missing.append(missing_item(rule_id, name, total, total - covered, lines))
+    return {"checked": checked, "unchecked": []}, missing
+
+
+def missing_item(
+    rule_id: str, name: str, total: int, count: int, lines: list[str]
+) -> MissingCombination:
+    item: MissingCombination = {
+        "rule_id": rule_id,
+        "name": name,
+        "total": total,
+        "missing_count": count,
+        "missing": lines[:MAXIMUM_MISSING_LINES],
+    }
+    if len(lines) > MAXIMUM_MISSING_LINES:
+        item["omitted_lines"] = len(lines) - MAXIMUM_MISSING_LINES
+    return item
+
+
 def check_combinations(
     brief: Brief | None, methods: list[dict[str, Any]], issues: list[RuleIssue]
 ) -> tuple[Combinations, list[MissingCombination]]:
-    """比對應有與實際執行過的組合，回傳紀錄與必須補測的項目。
+    """比對應有與實際執行過的組合和物件狀態，回傳紀錄與必須補測的項目。
 
     任務單有指定組合時以任務單為準；其餘方法有兩個以上 enum 或 boolean 參數時自動核對。
     """
@@ -173,18 +235,13 @@ def check_combinations(
             {"rule_id": rule_id, "name": name, "total": total, "covered": total - len(untested)}
         )
         if untested and rule_id not in explained:
-            lines = grouped(untested)
-            item: MissingCombination = {
-                "rule_id": rule_id,
-                "name": name,
-                "total": total,
-                "missing_count": len(untested),
-                "missing": lines[:MAXIMUM_MISSING_LINES],
-            }
-            if len(lines) > MAXIMUM_MISSING_LINES:
-                item["omitted_lines"] = len(lines) - MAXIMUM_MISSING_LINES
-            missing.append(item)
-    return {"checked": checked, "unchecked": unchecked}, missing
+            missing.append(missing_item(rule_id, name, total, len(untested), grouped(untested)))
+    combined = handled | {index for index, _ in automatic}
+    states, missing_states = check_states(methods, combined, explained)
+    return {
+        "checked": checked + states["checked"],
+        "unchecked": unchecked + states["unchecked"],
+    }, missing + missing_states
 
 
 def expected_changes(validations: list[ValidationRecord]) -> list[dict[str, str]]:
