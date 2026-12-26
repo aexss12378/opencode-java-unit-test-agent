@@ -246,6 +246,41 @@
         </properties>
     </rule>
 
+    <!--
+      $stubs 是「替身.方法」的名單，只收回傳值和 Mockito 預設值不同的設定：這時少查一次，結果就會不同，不必再驗證呼叫。
+      回傳 false、0、null 或空集合時，有沒有查詢從結果看不出來，所以不限制。
+      會改變狀態又有回傳值的方法（例如 save）看名稱排除，名稱看不出來的不回報，寧可漏掉也不誤擋。
+    -->
+    <rule name="VerifiedQuery" language="java" class="net.sourceforge.pmd.lang.rule.xpath.XPathRule"
+          message="不要驗證查詢有沒有被呼叫，已設定的回傳值會反映在結果。刪掉這行，改為斷言結果；要確認次數（例如快取）才寫 times(1)。">
+        <description>只是換一種查法、結果不變時，這種測試也會失敗。</description>
+        <priority>3</priority>
+        <properties>
+            <property name="xpath">
+                <value><![CDATA[
+                    let $defaults := //(NullLiteral | BooleanLiteral[@True = false()] | NumericLiteral[@Image = ('0', '0L', '0.0')]
+                            | MethodCall[matches(@MethodName, '^(empty.*|of|none)$')][ArgumentList[not(*)]]),
+                        $stubs := (
+                            //MethodCall[ArgumentList/*[not(. intersect $defaults)]]
+                                /*[1][self::MethodCall[@MethodName = ('when', 'given')]]
+                                /ArgumentList/MethodCall/concat(*[1]/@Name, '.', @MethodName),
+                            //MethodCall/*[1][self::MethodCall[@MethodName = ('when', 'given')]]
+                                [*[1][self::MethodCall]/ArgumentList/*[not(. intersect $defaults)]]
+                                /concat(ArgumentList/*[1]/@Name, '.', ../@MethodName)
+                        )
+                    return //MethodCall
+                        [matches(@MethodName, '^(find|get|is|has|exists|count|query|search|list|lookup|load|fetch|read)([A-Z].*)?$')]
+                        [not(matches(@MethodName, '^[a-z]+(And|Or)[A-Z]|Next|Create|Increment|Update|Delete|Remove|Lock|Modify|Save'))]
+                        [*[1][self::MethodCall]
+                            [@MethodName = 'verify' and ArgumentList[count(*) = 1 or MethodCall/@MethodName = 'atLeastOnce']
+                                or @MethodName = 'should' and ArgumentList[not(*) or MethodCall/@MethodName = 'atLeastOnce']]]
+                        [concat(*[1]/(self::MethodCall[@MethodName = 'verify'] | *[1][self::MethodCall])/ArgumentList/*[1]/@Name,
+                            '.', @MethodName) = $stubs]
+                ]]></value>
+            </property>
+        </properties>
+    </rule>
+
     <rule name="MockedTarget" language="java" class="net.sourceforge.pmd.lang.rule.xpath.XPathRule"
           message="受測類別被換成替身，測到的不是真正的程式。用 new 建立受測物件，只替換它的相依物件。">
         <description>替身預設什麼都不做，測試只是在驗證自己設定的回傳值。</description>
