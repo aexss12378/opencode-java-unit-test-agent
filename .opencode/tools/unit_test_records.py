@@ -321,6 +321,20 @@ class PullRequest(TypedDict):
     worktree: NotRequired[str]
 
 
+class SpecReading(TypedDict):
+    """協調代理用工具讀過規格的哪些部分；規格改過就要重讀。"""
+
+    sha256: str
+    read: list[int]
+
+
+class UnusedSpec(TypedDict):
+    path: str
+    reason: str
+    # 內文提到的受測類別；有提到卻沒用，要請工程師確認。
+    mentions: list[str]
+
+
 class Run(TypedDict):
     base_commit: str
     worktrees: list[Assignment]
@@ -328,6 +342,8 @@ class Run(TypedDict):
     pull_requests: list[PullRequest]
     # 舊版紀錄沒有這個欄位。
     finished: NotRequired[bool]
+    unused_specs: NotRequired[list[UnusedSpec]]
+    unreadable_specs: NotRequired[list[str]]
 
 
 # 計畫

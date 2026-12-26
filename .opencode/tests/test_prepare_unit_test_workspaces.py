@@ -204,7 +204,7 @@ class PrepareUnitTestWorkspacesTest(unittest.TestCase):
     def test_refuses_duplicate_targets(self) -> None:
         targets = workspace_targets("example.Foo", "example.Foo")["targets"]
         with self.assertRaisesRegex(RequestError, "不得重複"):
-            prepare_batch(self.repo, targets)
+            prepare_batch(self.repo, targets, [])
 
     def test_repo_root_requires_pom_and_executable_wrapper(self) -> None:
         self.assertEqual(repo_root(str(self.repo)), self.repo)

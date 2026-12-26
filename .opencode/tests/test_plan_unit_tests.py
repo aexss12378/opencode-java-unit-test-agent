@@ -11,6 +11,7 @@ from prepare_unit_test_workspaces import RequestError, build_briefs, prepare_bat
 from read_unit_test_brief import read
 from unit_test_brief import read_brief
 from unit_test_fixtures import (
+    account_for_specs,
     brief,
     inventory_item,
     plan_classes,
@@ -29,6 +30,10 @@ from unit_test_plan import (
 from unit_test_worktree import WorktreeError
 
 A, B, C = "app.A", "app.B", "app.C"
+
+
+def prepare(repo: Path, targets: list[dict]) -> dict:
+    return prepare_batch(repo, targets, account_for_specs(repo, targets))
 
 
 def git(repo: Path, *arguments: str) -> str:
@@ -136,8 +141,8 @@ def test_only_planned_types_can_be_prepared(repo: Path) -> None:
     inventory(repo)
     plan_tests(repo, {"targets": [A, B], "skipped": [skip(C)]})
     with pytest.raises(RequestError, match=f"plan_unit_tests 排入：{C}"):
-        prepare_batch(repo, workspace_targets(A, C)["targets"])
-    result = prepare_batch(repo, workspace_targets(A)["targets"])
+        prepare(repo, workspace_targets(A, C)["targets"])
+    result = prepare(repo, workspace_targets(A)["targets"])
     assert result["remaining"] == {"count": 1, "next": [B]}
 
 
@@ -150,7 +155,7 @@ def test_brief_is_numbered_stored_and_served_in_batches(repo: Path) -> None:
         "pitfall": "等於上限",
         "combinations": ["app.State"],
     }
-    result = prepare_batch(repo, [{"target_class": A, "brief": data}])
+    result = prepare(repo, [{"target_class": A, "brief": data}])
     request = {"target_class": A, "worktree": result["worktrees"][0]["worktree"]}
 
     first = read(repo, {**request, "batch": 1})
@@ -199,7 +204,7 @@ def test_brief_with_invented_references_is_rejected(
 ) -> None:
     plan_classes(repo, A)
     with pytest.raises(RequestError, match=message):
-        prepare_batch(repo, [{"target_class": A, "brief": brief(A, **changes)}])
+        prepare(repo, [{"target_class": A, "brief": brief(A, **changes)}])
     assert not (repo / "unit-test-worktrees").exists()
     assert status(repo, A) == PENDING
 
