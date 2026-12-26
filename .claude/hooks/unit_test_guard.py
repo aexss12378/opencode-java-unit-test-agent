@@ -27,6 +27,7 @@ RESTRICTED_TOOLS = {
     f"{MCP_PREFIX}read_unit_test_context": WORKER,
     f"{MCP_PREFIX}validate_unit_test": WORKER,
     f"{MCP_PREFIX}submit_unit_test": WORKER,
+    f"{MCP_PREFIX}review_unit_test_survivors": ORCHESTRATOR,
     f"{MCP_PREFIX}publish_unit_test": ORCHESTRATOR,
 }
 SOURCE_PATH = re.compile(r"(?:.+/)?src/main/java/.+")

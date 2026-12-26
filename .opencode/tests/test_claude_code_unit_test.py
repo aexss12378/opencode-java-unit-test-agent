@@ -112,6 +112,7 @@ def test_each_agent_only_gets_its_own_tools(project: Path) -> None:
         "read_unit_test_context": "unit-test",
         "validate_unit_test": "unit-test",
         "submit_unit_test": "unit-test",
+        "review_unit_test_survivors": orchestrator,
         "publish_unit_test": orchestrator,
     }.items():
         for agent in ("unit-test", orchestrator, "Explore", None):

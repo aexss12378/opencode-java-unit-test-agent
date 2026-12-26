@@ -69,6 +69,19 @@ class RuleIssue(Input):
     )
 
 
+SurvivorId = Annotated[str, Field(pattern=r"^M-[0-9]{2,}$")]
+
+
+class SurvivorExplanation(Input):
+    id: SurvivorId = Field(description="最新一次驗證 mutation_survivors 的 id")
+    kind: Literal["no-effect", "spec-conflict"] = Field(
+        description="no-effect：改了對外行為也沒差；spec-conflict：規格互相矛盾或和程式衝突，無法決定預期結果"
+    )
+    reason: str = Field(
+        min_length=10, max_length=200, description="具體理由，由協調代理查證後才算數"
+    )
+
+
 Location = Annotated[
     str,
     Field(
@@ -87,6 +100,22 @@ TestNames = Annotated[
 class Decision(Input):
     summary: ShortText = Field(description="一句白話，說明要工程師決定什麼")
     locations: list[Location] = Field(min_length=1, max_length=4)
+
+
+class SurvivorReview(Input):
+    target_class: TargetClass
+    id: SurvivorId
+    verdict: Literal["no-effect", "spec-conflict", "rejected"] = Field(
+        description="no-effect：改了對外行為也沒差；spec-conflict：規格互相矛盾或和程式衝突；rejected：其實測得到，或理由不成立"
+    )
+    reason: str = Field(
+        min_length=10,
+        max_length=200,
+        description="你自己查證後的具體理由，會放在 PR 最上方；rejected 時寫要補什麼測試",
+    )
+    evidence: list[Location] = Field(
+        min_length=1, max_length=4, description="你查證的位置"
+    )
 
 
 class Rule(Input):
@@ -324,6 +353,10 @@ async def submit_unit_test(
     blocked_reason: Annotated[
         ShortText | None, Field(description="outcome 為 blocked 時必填：停止的原因")
     ] = None,
+    survivors: Annotated[
+        list[SurvivorExplanation],
+        Field(max_length=100, description="突變測試沒抓到而且確定測不到的改法，逐項說明"),
+    ] = [],
 ) -> str:
     """交出單一型別的結果：通過驗證的測試存成一個 commit，並記錄給工程師看的說明；不推送、不建立 PR。"""
     return await run_backend(
@@ -337,7 +370,20 @@ async def submit_unit_test(
             "assumptions": [item.model_dump() for item in assumptions],
             "untested": [item.model_dump() for item in untested],
             "blocked_reason": blocked_reason,
+            "survivors": [item.model_dump() for item in survivors],
         },
+    )
+
+
+@server.tool(structured_output=False)
+async def review_unit_test_survivors(
+    run_id: Annotated[str, Field(pattern=r"^[0-9a-f]{8}$")],
+    reviews: Annotated[list[SurvivorReview], Field(max_length=200)],
+) -> str:
+    """逐項判斷突變測試沒抓到的改法。reviews 傳空陣列時只列出待判斷的項目；全部判斷完才能發布。"""
+    return await run_backend(
+        "review_unit_test_survivors.py",
+        {"run_id": run_id, "reviews": [item.model_dump() for item in reviews]},
     )
 
 

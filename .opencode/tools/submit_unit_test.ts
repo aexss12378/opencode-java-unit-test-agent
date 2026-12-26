@@ -71,6 +71,30 @@ export default tool({
     blocked_reason: shortText(
       "outcome 為 blocked 時必填：停止的原因",
     ).optional(),
+    survivors: tool.schema
+      .array(
+        tool.schema.object({
+          id: tool.schema
+            .string()
+            .trim()
+            .regex(/^M-[0-9]{2,}$/)
+            .describe("最新一次驗證 mutation_survivors 的 id"),
+          kind: tool.schema
+            .enum(["no-effect", "spec-conflict"])
+            .describe(
+              "no-effect：改了對外行為也沒差；spec-conflict：規格互相矛盾或和程式衝突，無法決定預期結果",
+            ),
+          reason: tool.schema
+            .string()
+            .trim()
+            .min(10)
+            .max(200)
+            .describe("具體理由，由協調代理查證後才算數"),
+        }),
+      )
+      .max(100)
+      .default([])
+      .describe("突變測試沒抓到而且確定測不到的改法，逐項說明"),
   },
   async execute(args, context) {
     return JSON.stringify(

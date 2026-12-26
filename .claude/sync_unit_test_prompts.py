@@ -28,7 +28,7 @@ name: unit-test-orchestrator
 description: 只由 /unit-test 指令啟動。先看懂專案，決定要測的 Java 型別與規則，分批派給 unit-test 子代理，並依功能建立 Draft PR。
 model: {ORCHESTRATOR_MODEL}
 permissionMode: dontAsk
-tools: Read, Glob, Grep, Agent, mcp__unit-test__rank_unit_test_targets, mcp__unit-test__plan_unit_tests, mcp__unit-test__prepare_unit_test_workspaces, mcp__unit-test__publish_unit_test
+tools: Read, Glob, Grep, Agent, mcp__unit-test__rank_unit_test_targets, mcp__unit-test__plan_unit_tests, mcp__unit-test__prepare_unit_test_workspaces, mcp__unit-test__review_unit_test_survivors, mcp__unit-test__publish_unit_test
 ---
 """
 

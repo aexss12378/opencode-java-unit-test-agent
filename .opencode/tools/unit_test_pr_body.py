@@ -8,6 +8,7 @@ from typing import Any
 
 from pull_request_platforms import description_length
 from unit_test_rules import expected_changes
+from unit_test_survivors import NO_EFFECT, SPEC_CONFLICT
 
 MAXIMUM_LISTED_SURVIVORS = 3
 MAXIMUM_LISTED_CHANGES = 5
@@ -41,6 +42,8 @@ class ClassReport:
     validations: list[dict[str, Any]] = field(default_factory=list)
     # 有值表示沒有收進 PR。
     excluded_reason: str | None = None
+    # 突變測試沒抓到的改法，附上協調代理的判斷。
+    survivors: list[dict[str, Any]] = field(default_factory=list)
 
     @property
     def name(self) -> str:
@@ -48,7 +51,18 @@ class ClassReport:
 
     @property
     def decisions(self) -> list[dict[str, Any]]:
-        return self.submission["decisions"] if self.submission else []
+        """規格矛盾造成的漏測也要工程師決定，和子代理提出的問題列在一起。"""
+        if not self.submission:
+            return []
+        return self.submission["decisions"] + [
+            {
+                "summary": f"第 {item['line']} 行 `{item['original']}` 改成 `{item['mutated']}` "
+                f"測試抓不到，因為規格沒有一致的答案：{item['reason']}",
+                "locations": item["evidence"],
+            }
+            for item in self.survivors
+            if item.get("verdict") == SPEC_CONFLICT
+        ]
 
     @property
     def rule_issues(self) -> list[dict[str, str]]:
@@ -125,6 +139,24 @@ def decision_lines(reports: list[ClassReport]) -> list[str]:
     return lines or ["無"]
 
 
+def no_effect_lines(included: list[ClassReport]) -> list[str]:
+    lines = [
+        f"- **{report.name}** 第 {item['line']} 行 {plain(item['original'])} → "
+        f"{plain(item['mutated'])}：{plain(item['reason'])}（{places(item['evidence'])}）"
+        for report in included
+        for item in report.survivors
+        if item.get("verdict") == NO_EFFECT
+    ]
+    if not lines:
+        return []
+    return [
+        "",
+        "**改壞了也沒差，所以沒有測試能抓到。** 理由由 AI 判斷，請確認是否成立：",
+        "",
+        *lines,
+    ]
+
+
 def table_lines(
     included: list[ClassReport], key: str, text: str, place: str, header: str
 ) -> list[str]:
@@ -173,6 +205,8 @@ def mutation_lines(included: list[ClassReport], excluded: list[ClassReport]) -> 
         lines.append(
             f"| {report.name} | {mutation['total']} | {mutation['detected']} | {mutation['survived']} |"
         )
+    if any(report.survivors for report in included):
+        lines += ["", "收進來的類別沒抓到的改法，理由都在第 1 節。"]
     lines.append("")
     for report in excluded:
         survivors = report.latest.get("mutation_survivors", [])
@@ -209,6 +243,7 @@ def render(
         "## 1. 要你決定的事",
         "",
         *decision_lines([*included, *excluded]),
+        *no_effect_lines(included),
         "",
         "## 2. 測了哪些規則",
         "",

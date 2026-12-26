@@ -23,6 +23,13 @@ from submit_unit_test import (
     passed_validation,
 )
 from unit_test_groups import OTHER, group_by_feature, split
+from unit_test_survivors import (
+    REJECTED,
+    commit_lines,
+    explanation_problems,
+    label,
+    reviewed,
+)
 from unit_test_pr_body import ClassReport, pull_request_body, validation_status
 from unit_test_worktree import (
     GIT_TIMEOUT_SECONDS,
@@ -80,7 +87,12 @@ def upstream(repo: Path) -> tuple[str, str]:
 def verify_submission(worktree: Path, report: ClassReport, base_commit: str) -> None:
     """重新核對提交，合併流程不能繞過驗證。"""
     submission = report.submission
-    passed_validation(worktree, report.target_class, submission["test_sha256"])
+    latest = passed_validation(worktree, report.target_class, submission["test_sha256"])
+    problems = explanation_problems(
+        latest.get("mutation_survivors", []), submission.get("survivors", [])
+    )
+    if problems:
+        raise RequestError("；".join(problems))
     commit = submission["commit_sha"]
     parents = git(worktree, "rev-list", "--parents", "-n", "1", commit).split()[1:]
     changed = git(
@@ -105,6 +117,12 @@ def load_report(repo: Path, target_class: str, relative: str, base_commit: str) 
             )
         else:
             verify_submission(worktree, report, base_commit)
+            report.survivors = reviewed(worktree, report.submission)
+            rejected = [item for item in report.survivors if item.get("verdict") == REJECTED]
+            if rejected:
+                report.excluded_reason = "沒抓到的改法理由不成立，還沒補測試：" + "；".join(
+                    f"{label(item)}（{item['reason']}）" for item in rejected
+                )
     except (RequestError, WorktreeError) as exc:
         if cancelled():
             raise
@@ -166,19 +184,35 @@ def run_group_tests(
     }
 
 
+def pick_commit(worktree: Path, report: ClassReport) -> None:
+    unsigned = ("-c", "commit.gpgSign=false")
+    git(
+        worktree, *unsigned, "cherry-pick", report.submission["commit_sha"],
+        message="無法合併測試提交",
+    )
+    if report.survivors:
+        message = "\n".join(
+            [
+                f"新增 {report.target_class} 單元測試",
+                "",
+                "突變測試沒抓到、已由協調代理逐項確認的改法（CI 依此核對）：",
+                "",
+                *commit_lines(report.survivors),
+            ]
+        )
+        git(
+            worktree, *unsigned, "commit", "--quiet", "--amend", "-m", message,
+            message="無法記錄確認過的改法",
+        )
+
+
 def combine(worktree: Path, base_commit: str, included: list[ClassReport]) -> int:
     """逐一收進提交並整組重跑；失敗的類別移出後再跑，直到剩下的全部通過。"""
     java = resolve_java(worktree, run_command)
     while remaining := [item for item in included if not item.excluded_reason]:
         git(worktree, "reset", "--quiet", "--hard", base_commit)
-        git(
-            worktree,
-            "-c",
-            "commit.gpgSign=false",
-            "cherry-pick",
-            *(item.submission["commit_sha"] for item in remaining),
-            message="無法合併測試提交",
-        )
+        for item in remaining:
+            pick_commit(worktree, item)
         tests, failures = run_group_tests(worktree, remaining, java)
         if not failures:
             return tests
@@ -297,6 +331,20 @@ def publish(repo: Path, run_id: str) -> dict[str, Any]:
         for item in run["worktrees"]
         if item["target_class"] not in published
     }
+    pending = [
+        f"{item.target_class} {survivor['id']}"
+        for item in reports.values()
+        if not item.excluded_reason
+        for survivor in item.survivors
+        if "verdict" not in survivor
+    ]
+    if pending:
+        return {
+            "status": "survivors-not-reviewed",
+            "message": "還有沒抓到的改法沒有確認，這次沒有發布任何類別。"
+            "先用 review_unit_test_survivors 逐項判斷，再重新呼叫。",
+            "pending": pending,
+        }
     results: list[dict[str, Any]] = []
     unreported = dict(reports)
     groups = group_by_feature(reports, project_classes(repo, run["base_commit"]))

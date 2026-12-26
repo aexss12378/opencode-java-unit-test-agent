@@ -818,8 +818,8 @@ def run_mutation_tests(target: Target, report_name: str) -> dict[str, Any]:
     if "error" in report:
         raise RequestError(report["error"])
     survivors = [
-        {**survivor, "hint": MUTATION_HINTS[survivor["operator"]]}
-        for survivor in report["survivors"]
+        {"id": f"M-{number:02d}", **survivor, "hint": MUTATION_HINTS[survivor["operator"]]}
+        for number, survivor in enumerate(report["survivors"], start=1)
     ]
     return {
         "exit_code": 0,
@@ -1044,7 +1044,7 @@ def validate(target: Target, data: dict[str, Any]) -> dict[str, Any]:
         return failure(
             "mutation-survived",
             f"故意改壞受測類別 {mutation['total']} 次，其中 {mutation['survived']} 次"
-            "候選測試仍全部通過，請依 mutation_survivors 補強。",
+            "候選測試仍全部通過，請依 mutation_survivors 補強；確定測不到的才逐項說明理由。",
             target,
             validation,
             diagnostic_field="mutation_survivors",

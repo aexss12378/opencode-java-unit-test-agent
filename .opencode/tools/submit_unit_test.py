@@ -20,6 +20,12 @@ from unit_test_worktree import (
 )
 from unit_test_brief import read_brief
 from unit_test_rules import brief_rules
+from unit_test_survivors import (
+    REJECTED,
+    explained,
+    explanation_problems,
+    reviewed,
+)
 from validate_unit_test import (
     RequestError,
     Target,
@@ -63,13 +69,18 @@ def class_validations(worktree: Path, target_class: str) -> list[dict[str, Any]]
 
 
 def passed_validation(worktree: Path, target_class: str, test_sha256: str) -> dict[str, Any]:
-    """回傳最新一次驗證紀錄；它必須通過，而且驗證的正是這份測試內容。"""
+    """回傳最新一次驗證紀錄；它必須通過，而且驗證的正是這份測試內容。
+
+    只剩突變測試有改法沒抓到時也接受，由呼叫端檢查每一項的說明與確認。
+    """
     validations = class_validations(worktree, target_class)
     if not validations:
         raise ValidationRequiredError("候選測試尚未經過 validate_unit_test 驗證")
     latest = validations[-1]
-    if latest["status"] != "validation-passed":
+    if latest["status"] not in ("validation-passed", "mutation-survived"):
         raise ValidationRequiredError(f"最新一次驗證沒有通過：{latest['status']}")
+    if latest["status"] == "mutation-survived" and not latest.get("mutation_survivors"):
+        raise ValidationRequiredError("最新一次驗證沒有列出沒抓到的改法，必須重新驗證")
     if test_sha256 != latest["test_sha256"]:
         raise ValidationRequiredError("測試檔在驗證通過後又被修改，必須重新驗證")
     return latest
@@ -174,8 +185,8 @@ def report_problems(
     return problems
 
 
-def commit_candidate(target: Target) -> str:
-    """提交在 detached HEAD 上；分支由發布工具依功能建立。"""
+def commit_candidate(target: Target, *, amend: bool) -> str:
+    """提交在 detached HEAD 上；分支由發布工具依功能建立。退回重做時取代原本的提交。"""
     changed = git(
         target.worktree, "status", "--porcelain=v1", "--untracked-files=all",
         "--", target.test_file,
@@ -186,7 +197,7 @@ def commit_candidate(target: Target) -> str:
     git(
         target.worktree,
         "-c", "commit.gpgSign=false",
-        "commit", "--quiet", "--only",
+        "commit", "--quiet", "--only", *(["--amend"] if amend else []),
         "-m", f"新增 {target.target_class} 單元測試",
         "--", target.test_file,
         message="無法建立候選測試提交",
@@ -197,17 +208,27 @@ def commit_candidate(target: Target) -> str:
 def submit(target: Target, data: dict[str, Any]) -> dict[str, Any]:
     record_file = submission_file(target.worktree)
     previous = read_record(record_file)
-    if previous is not None and previous["outcome"] == "passed":
+    committed = previous is not None and previous["outcome"] == "passed"
+    returned = committed and any(
+        item.get("verdict") == REJECTED for item in reviewed(target.worktree, previous)
+    )
+    if committed and not returned:
         raise RequestError("這個類別已經提交過，不需要再次呼叫")
 
     test_sha256 = None
+    survivors: list[dict[str, Any]] = []
     rule_tests: dict[str, list[str]] = {}
     if data["outcome"] == "passed":
         test_file = target.worktree / target.test_file
         test_sha256 = content_hash(test_file) if test_file.is_file() else ""
         latest = passed_validation(target.worktree, target.target_class, test_sha256)
+        if returned and test_sha256 == previous["test_sha256"]:
+            raise RequestError("協調代理退回的項目必須補測試並重新驗證；補不出來時改以 blocked 呼叫")
         rule_tests = latest["rule_tests"]
+        survivors = latest.get("mutation_survivors", [])
     problems = report_problems(target, data, rule_tests)
+    if data["outcome"] == "passed":
+        problems += explanation_problems(survivors, data.get("survivors", []))
     if problems:
         return {
             "status": "invalid-report",
@@ -235,7 +256,8 @@ def submit(target: Target, data: dict[str, Any]) -> dict[str, Any]:
     }
     if data["outcome"] == "passed":
         record["test_sha256"] = test_sha256
-        record["commit_sha"] = commit_candidate(target)
+        record["survivors"] = explained(survivors, data.get("survivors", []))
+        record["commit_sha"] = commit_candidate(target, amend=returned)
     write_record(record_file, record)
     result = {
         "status": "test-committed" if data["outcome"] == "passed" else "blocked-recorded",
@@ -244,6 +266,8 @@ def submit(target: Target, data: dict[str, Any]) -> dict[str, Any]:
     }
     if "commit_sha" in record:
         result["commit_sha"] = record["commit_sha"]
+    if survivors:
+        result["message"] = f"{len(survivors)} 個沒抓到的改法要等協調代理確認，還不能發布。"
     return result
 
 

@@ -14,6 +14,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from unit_test_feedback import concise_result
+from unit_test_survivors import split_confirmed
 from unit_test_worktree import GIT_TIMEOUT_SECONDS
 from validate_unit_test import (
     RequestError,
@@ -56,7 +57,41 @@ def target_for(repo: Path, status: str, path: str) -> Target | None:
     return Target(repo, ".", target_class, candidate, path)
 
 
-def check(repo: Path, target: Target) -> dict[str, Any]:
+def commit_messages(repo: Path, base: str, path: str) -> str:
+    result = run_command(
+        ["git", "log", "--format=%B", f"{base}..HEAD", "--", path],
+        cwd=repo,
+        timeout=GIT_TIMEOUT_SECONDS,
+    )
+    if result.returncode != 0:
+        raise RequestError(f"無法讀取提交訊息：{result.stderr.strip()[-2_000:]}")
+    return result.stdout
+
+
+def accept_confirmed(
+    repo: Path, base: str, target: Target, result: dict[str, Any]
+) -> tuple[dict[str, Any], list[str]]:
+    """沒抓到的改法全部確認過才算通過；確認過的仍逐項列出。"""
+    if result["status"] != "mutation-survived":
+        return result, []
+    confirmed, unconfirmed = split_confirmed(
+        result["mutation_survivors"], commit_messages(repo, base, target.test_file)
+    )
+    warnings = [
+        f"第 {item['line']} 行 {item['original']} → {item['mutated']} 沒抓到，"
+        "commit 記錄為已確認，理由見 PR 說明"
+        for item in confirmed
+    ]
+    if unconfirmed:
+        return {
+            **result,
+            "message": f"{len(unconfirmed)} 個改壞的地方沒被測試抓到，也沒有確認紀錄。",
+            "mutation_survivors": unconfirmed,
+        }, warnings
+    return {**result, "status": "validation-passed", "mutation_survivors": []}, warnings
+
+
+def check(repo: Path, base: str, target: Target) -> dict[str, Any]:
     content = (repo / target.test_file).read_text(encoding="utf-8")
     ids = sorted(set(CASE_ID.findall(content)))
     if not ids:
@@ -73,12 +108,14 @@ def check(repo: Path, target: Target) -> dict[str, Any]:
                 "combinations_required": False,
             },
         )
+        result, survivor_warnings = accept_confirmed(repo, base, target, result)
     except (RequestError, OSError, UnicodeError) as exc:
         return {"status": "validation-failed", "message": str(exc)}
     combinations = result.get("validation", {}).get("combinations", {})
     return {
         **concise_result(result, repo),
-        "combination_warnings": [
+        "warnings": survivor_warnings
+        + [
             f"{item['name']} 共 {item['total']} 組，有 {item['missing_count']} 組沒測："
             + "；".join(item["missing"])
             for item in combinations.get("missing", [])
@@ -87,7 +124,7 @@ def check(repo: Path, target: Target) -> dict[str, Any]:
 
 
 def report(path: str, result: dict[str, Any]) -> str:
-    warnings = [f"  提醒：{line}" for line in result.pop("combination_warnings", [])]
+    warnings = [f"  提醒：{line}" for line in result.pop("warnings", [])]
     if result["status"] == "validation-passed":
         return "\n".join([f"通過　{path}", *warnings])
     lines = [f"不通過　{path}", f"  {result['status']}：{result['message']}"]
@@ -115,7 +152,7 @@ def check_pull_request(repo: Path, base: str) -> bool:
         return False
     passed = True
     for path, target in targets:
-        result = check(repo, target)
+        result = check(repo, base, target)
         passed &= result["status"] == "validation-passed"
         print(report(path, result), flush=True)
     return passed

@@ -31,6 +31,7 @@ permission:
   read_unit_test_context: deny
   validate_unit_test: deny
   submit_unit_test: deny
+  review_unit_test_survivors: allow
   publish_unit_test: allow
 ---
 
@@ -51,7 +52,7 @@ permission:
    - 指定類別或套件：填 `scope`，例如 `["OrderPlacementService"]` 或 `["com.example.order"]`。
    - 只做改過的類別：填 `changed_since`，例如 `v1.2`；可用 Git 標籤、提交或分支。
 2. 回傳 `ranking-failed` 時原樣回報 `message` 後結束。
-3. `unpublished_runs` 有內容時，表示上次在發布前中斷，先對每個 `run_id` 呼叫一次 `publish_unit_test`。
+3. `unpublished_runs` 有內容時，表示上次在發布前中斷，先對每個 `run_id` 確認沒抓到的改法，再呼叫一次 `publish_unit_test`。
 4. `to_decide` 依套件列出還沒決定的候選；`planned` 是先前排好、還沒做的，直接接著做，不必重新決定。
 
 ## 二、決定要測哪些
@@ -70,9 +71,10 @@ permission:
 1. 讀這批型別的原始碼與適用規格。外部規格只接受專案根目錄 `README*`、`docs/**` 或 `src/main/resources/**`；用檔名與 Grep 搜尋業務用語，只讀相關的檔案。
 2. 為每個型別寫任務單，格式見下一節，再呼叫一次 `prepare_unit_test_workspaces`。任務單有誤時依 `message` 修正後重新呼叫；其他失敗不得自行執行 Git 修復，列出原因後結束。
 3. 對回傳的每個 `worktrees` 項目恰好呼叫一次內建 Task，`subagent_type` 必須是 `unit-test`。提示詞只放該項目的 `target_class` 與 `worktree`；任務單由子代理用工具讀取，不要重複貼上。同一批在同一輪回覆中全部送出。
-4. 等待這批全部結束，呼叫一次 `publish_unit_test`，只傳入準備工具回傳的 `run_id`。部分子代理失敗時仍要呼叫；工具會自行分組、整組重跑測試、撰寫 PR 說明，並列出沒收進來的類別。同一個 `run_id` 不得重複呼叫。發布因登入、網路或平台設定失敗時，停止並回報，不再派下一批。
-5. 看 `publish_unit_test` 回傳的 `rule_issues`：子代理沒有照做的規則與理由。是你把規格看錯時，下一批寫任務單要避開同樣的錯。
-6. 準備工具回傳的 `remaining.count` 大於 `0` 就繼續下一批，直到做完。進度存在工具裡；中途停止後，工程師重新執行 `/unit-test` 會從沒做完的地方接著做。忘記進度時重新盤點，不要憑記憶。
+4. 等待這批全部結束，依「確認沒抓到的改法」一節逐項判斷。沒有判斷完，發布工具會拒絕。
+5. 呼叫一次 `publish_unit_test`，只傳入準備工具回傳的 `run_id`。部分子代理失敗時仍要呼叫；工具會自行分組、整組重跑測試、撰寫 PR 說明，並列出沒收進來的類別。同一個 `run_id` 不得重複呼叫，只有回傳 `survivors-not-reviewed` 時例外：判斷完再呼叫。發布因登入、網路或平台設定失敗時，停止並回報，不再派下一批。
+6. 看 `publish_unit_test` 回傳的 `rule_issues`：子代理沒有照做的規則與理由。是你把規格看錯時，下一批寫任務單要避開同樣的錯。
+7. 準備工具回傳的 `remaining.count` 大於 `0` 就繼續下一批，直到做完。進度存在工具裡；中途停止後，工程師重新執行 `/unit-test` 會從沒做完的地方接著做。忘記進度時重新盤點，不要憑記憶。
 
 ### 任務單
 
@@ -82,6 +84,20 @@ permission:
 - `combinations`：狀態與事件這類要列完全部組合的 enum。只填受測方法直接接收的參數型別。
 - `unclear`：規格沒寫清楚或互相矛盾的事，不要替規格決定答案。
 - 規則要涵蓋該型別全部行為：每個上限、下限、分支、例外、計算、取位與對外呼叫。只寫子代理需要的內容，不寫背景說明。
+
+### 確認沒抓到的改法
+
+工具會故意改壞程式，看測試會不會失敗。沒抓到的改法由子代理說明理由，但子代理不能放行自己，要由你逐項查證：
+
+1. 呼叫 `review_unit_test_survivors`，`reviews` 傳空陣列，取得 `pending`。
+2. 每一項都打開相關程式或規格自己判斷，不得照抄 `claim_reason`。`no-effect` 要看完呼叫端與被呼叫的方法，確認回傳值、例外、狀態與對外呼叫都不會變。
+3. 再呼叫一次並填 `reviews`：
+   - `no-effect`：確認改了對外行為也沒差。`evidence` 指出造成沒差別的程式。
+   - `spec-conflict`：規格互相矛盾或和程式衝突，要工程師決定。`evidence` 列出互相衝突的位置。
+   - `rejected`：有任何輸入能看出差別、理由不成立，或你無法確定。`reason` 寫出要補的測試。
+4. `rejected` 列出的類別，各重新派一次 `unit-test` 子代理，提示詞同樣只放 `target_class` 與 `worktree`；結束後回到步驟 1。同一個類別第二次仍有退回的項目就不再派工，直接發布，工具會把它列為沒收進 PR。
+
+不看剩下幾個，只看每一個的理由。
 
 ## 最終彙整
 

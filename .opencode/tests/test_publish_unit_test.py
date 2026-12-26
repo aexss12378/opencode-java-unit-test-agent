@@ -30,6 +30,7 @@ from unit_test_plan import (
     unpublished_runs,
 )
 from unit_test_pr_body import ClassReport, plain, pull_request_body
+from unit_test_survivors import split_confirmed
 from unit_test_worktree import (
     append_validation,
     brief_file,
@@ -549,6 +550,126 @@ class SubmitAndPublishTest(unittest.TestCase):
         result = self.publish("gh")
         self.assertEqual(result["rule_issues"], [{"target_class": name, **issue}])
         self.assertIn("AI 認為有誤", self.bodies()[0])
+
+    def survivor(self, number: int = 1) -> dict:
+        return {
+            "id": f"M-{number:02d}", "line": number, "operator": "條件", "hint": "h",
+            "original": f"a{number} < b", "mutated": f"a{number} <= b",
+        }
+
+    def survived(self, name: str, count: int = 1, content: str = "") -> None:
+        self.validated(name, content=content)
+        self.record(
+            name,
+            "mutation-survived",
+            mutation={"total": 9, "detected": 9 - count, "survived": count},
+            mutation_survivors=[self.survivor(n) for n in range(1, count + 1)],
+        )
+
+    def explain(self, *ids: str, kind: str = "no-effect") -> list[dict]:
+        return [{"id": name, "kind": kind, "reason": "子代理說改了沒有差別"} for name in ids]
+
+    def review(self, *reviews: dict) -> dict:
+        return self.tool(
+            "review_unit_test_survivors.py", {"run_id": self.run_id, "reviews": list(reviews)}
+        )
+
+    def verdict(self, name: str, number: int = 1, verdict: str = "no-effect", **changes: object) -> dict:
+        source = f"src/main/java/{name.replace('.', '/')}.java#run"
+        return {
+            "target_class": name, "id": f"M-{number:02d}", "verdict": verdict,
+            "reason": "呼叫端沒有使用回傳值", "evidence": [source], **changes,
+        }
+
+    def test_every_survivor_needs_a_reason_and_a_review_before_publishing(self) -> None:
+        name = "shop.checkout.Checkout"
+        self.prepare(name)
+        self.survived(name, 3)
+        for explanations, expected in (
+            (self.explain("M-01", "M-02"), "沒抓到的改法還沒有說明：M-03"),
+            (self.explain("M-01", "M-02", "M-03", "M-04"), "沒有這個編號：M-04"),
+            (self.explain("M-01", "M-02", "M-03", "M-03"), "只能說明一次：M-03"),
+        ):
+            result = self.submit(name, survivors=explanations)
+            self.assertEqual(result["status"], "invalid-report", result)
+            self.assertIn(expected, "\n".join(result["problems"]))
+        result = self.submit(name, survivors=self.explain("M-01", "M-02", "M-03"))
+        self.assertEqual(result["status"], "test-committed", result)
+
+        # 子代理的說明不能放行自己。
+        result = self.publish("gh")
+        self.assertEqual(result["status"], "survivors-not-reviewed", result)
+        self.assertEqual(len(result["pending"]), 3)
+        self.assert_nothing_was_published()
+
+        listed = self.review()
+        self.assertEqual(listed["status"], "review-required", listed)
+        self.assertEqual(listed["pending"][0]["source"], ["1: class X { void run() {} }"])
+        conflict = self.verdict(
+            name, 2, "spec-conflict", reason="文件兩處的上限不同", evidence=["docs/rules.md:1", "docs/rules.md:2"]
+        )
+        partial = self.review(self.verdict(name, 1), conflict)
+        self.assertEqual([item["id"] for item in partial["pending"]], ["M-03"])
+        self.assertEqual(self.publish("gh")["status"], "survivors-not-reviewed")
+        self.assertEqual(self.review(self.verdict(name, 3))["status"], "review-complete")
+
+        result = self.publish("gh")
+        self.assertEqual(result["status"], "draft-prs-created", result)
+        first = self.bodies()[0].split("## 2.")[0]
+        decisions, _, no_effect = first.partition("改壞了也沒差")
+        self.assertIn("文件兩處的上限不同", decisions)
+        self.assertIn("docs/rules.md:2", decisions)
+        self.assertNotIn("文件兩處的上限不同", no_effect)
+        self.assertEqual(no_effect.count("呼叫端沒有使用回傳值"), 2)
+        self.assertNotIn("子代理說", first)
+        message = self.git("log", "-1", "--format=%B", result["pull_requests"][0]["branch"])
+        self.assertEqual(split_confirmed([self.survivor(n) for n in (1, 2, 3, 4)], message)[1], [self.survivor(4)])
+
+    def test_review_must_point_to_real_evidence(self) -> None:
+        name = "shop.checkout.Checkout"
+        self.prepare(name)
+        self.survived(name)
+        self.submit(name, survivors=self.explain("M-01"))
+        for changes, expected in (
+            ({"evidence": ["docs/rules.md:1"]}, "必須指出讓改法沒有差別的程式"),
+            ({"verdict": "spec-conflict"}, "必須包含規格位置"),
+            ({"evidence": ["src/main/java/shop/App.java#gone"]}, "沒有這個名稱"),
+            ({"id": "M-09"}, "沒有這個待確認的項目"),
+        ):
+            with self.subTest(expected=expected):
+                result = self.review(self.verdict(name, **changes))
+                self.assertEqual(result["status"], "invalid-review", result)
+                self.assertIn(expected, "\n".join(result["problems"]))
+        self.assertEqual(self.review()["status"], "review-required")
+
+    def test_rejected_survivor_goes_back_for_a_new_test(self) -> None:
+        name = "shop.checkout.Checkout"
+        self.prepare(name)
+        write_record(
+            brief_file(self.repo / self.worktrees[name]),
+            {"target_class": name, "specs": [], "rules": [], "unclear": []},
+        )
+        self.survived(name)
+        self.submit(name, survivors=self.explain("M-01"))
+        result = self.review(self.verdict(name, verdict="rejected", reason="傳入 b 等於 a 就看得出來"))
+        self.assertEqual(result["rejected"], [{"target_class": name, "worktree": self.worktrees[name]}])
+        self.assertIn("傳入 b 等於 a", self.publish("gh")["not_included"][0]["reason"])
+        self.assert_nothing_was_published()
+
+        brief = self.tool(
+            "read_unit_test_brief.py",
+            {"target_class": name, "worktree": self.worktrees[name], "batch": 1},
+        )
+        self.assertEqual(brief["returned_survivors"][0]["reason"], "傳入 b 等於 a 就看得出來")
+        # 換個說法不算，測試一定要改過並重新驗證。
+        result = self.submit(name, survivors=self.explain("M-01"))
+        self.assertIn("必須補測試", result["message"])
+        self.survived(name, content="補了別的測試")
+        self.assertEqual(self.submit(name, survivors=self.explain("M-01"))["status"], "test-committed")
+        # 舊的判斷不能沿用到新的測試。
+        self.assertEqual(self.publish("gh")["status"], "survivors-not-reviewed")
+        self.review(self.verdict(name))
+        self.assertEqual(self.publish("gh")["status"], "draft-prs-created")
 
     def test_unusable_platform_fails_before_creating_branches(self) -> None:
         for platform, installed, expected in (
