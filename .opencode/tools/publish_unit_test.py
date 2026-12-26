@@ -287,6 +287,8 @@ def publish_group(
                     run["skipped"],
                     tests,
                     publisher.description_limit,
+                    run.get("unused_specs", []),
+                    run.get("unreadable_specs", []),
                 ),
             )
             result["status"] = "draft-pr-created"

@@ -10,6 +10,7 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 
 from plan_unit_tests import plan_tests
+from read_unit_test_specs import read_part, specification_files
 from unit_test_plan import write_inventory
 from unit_test_worktree import content_hash
 
@@ -64,4 +65,23 @@ def brief(name: str, *, count: int = 1, **changes: Any) -> dict[str, Any]:
 
 
 def workspace_targets(*names: str) -> dict[str, Any]:
-    return {"targets": [{"target_class": name, "brief": brief(name)} for name in names]}
+    return {
+        "targets": [{"target_class": name, "brief": brief(name)} for name in names],
+        "unused_specs": [],
+    }
+
+
+def account_for_specs(repo: Path, targets: list[dict[str, Any]]) -> list[dict[str, str]]:
+    """讀完全部規格，並替沒有規則引用的檔案補上說明。"""
+    number, total = 1, 1
+    while number <= total:
+        total = read_part(repo, number)["parts"]
+        number += 1
+    cited = {
+        rule["source"].partition(":")[0] for item in targets for rule in item["brief"]["rules"]
+    }
+    return [
+        {"path": path, "reason": "測試用專案，和這批型別無關"}
+        for path in specification_files(repo)[0]
+        if path not in cited
+    ]

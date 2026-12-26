@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, TypedDict
 
 from java_environment import JavaEnvironmentError, resolve_java
+from read_unit_test_specs import check_specs
 from submit_unit_test import is_specification, location_problem
 from unit_test_brief import build_brief, write_brief
 from unit_test_plan import (
@@ -259,11 +260,15 @@ def build_briefs(repo: Path, targets: list[dict[str, Any]]) -> dict[str, Brief]:
             include_rules=include_rules,
         )
         problems += found
+    refuse(problems)
+    return briefs
+
+
+def refuse(problems: list[str]) -> None:
     if problems:
         rest = len(problems) - MAXIMUM_PROBLEMS
         suffix = f"；另有 {rest} 個問題" if rest > 0 else ""
         raise RequestError("任務單有誤：" + "；".join(problems[:MAXIMUM_PROBLEMS]) + suffix)
-    return briefs
 
 
 def planned_test(entry: SkipEntry | TestEntry) -> TestEntry:
@@ -272,7 +277,9 @@ def planned_test(entry: SkipEntry | TestEntry) -> TestEntry:
     return entry
 
 
-def prepare_batch(repo: Path, targets: list[dict[str, Any]]) -> dict[str, Any]:
+def prepare_batch(
+    repo: Path, targets: list[dict[str, Any]], unused_specs: list[dict[str, str]]
+) -> dict[str, Any]:
     """只準備計畫中還沒做的型別，附上任務單，並記錄進度讓中斷後能繼續。"""
     names = [target["target_class"] for target in targets]
     if len(names) != len(set(names)):
@@ -286,6 +293,8 @@ def prepare_batch(repo: Path, targets: list[dict[str, Any]]) -> dict[str, Any]:
             f"不在計畫的待辦清單，請先用 plan_unit_tests 排入：{'、'.join(unplanned)}"
         )
     briefs = build_briefs(repo, targets)
+    unused, unreadable, problems = check_specs(repo, targets, unused_specs)
+    refuse(problems)
 
     result = prepare(repo, names)
     for item in result["worktrees"]:
@@ -302,6 +311,8 @@ def prepare_batch(repo: Path, targets: list[dict[str, Any]]) -> dict[str, Any]:
     if run is None:
         raise WorktreeError(f"找不到剛寫入的批次紀錄：{path.name}")
     run["skipped"] = skipped_reasons(states, names)
+    run["unused_specs"] = unused
+    run["unreadable_specs"] = unreadable
     write_run(path, run)
     write_report(repo, inventory, plan, states)
     # 這批剛派出，不算在剩下的數量；沒有回報的會在下次盤點時再出現。
@@ -315,7 +326,10 @@ def main() -> int:
     parser.add_argument("--repo", default=".")
     args = parser.parse_args()
     try:
-        result = prepare_batch(repo_root(args.repo), json.load(sys.stdin)["targets"])
+        request = json.load(sys.stdin)
+        result = prepare_batch(
+            repo_root(args.repo), request["targets"], request["unused_specs"]
+        )
         successful = True
     except (RequestError, JavaEnvironmentError, PlanError, WorktreeError, OSError, UnicodeError) as exc:
         result = {

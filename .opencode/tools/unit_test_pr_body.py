@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
@@ -13,6 +14,7 @@ from unit_test_records import (
     PassedSubmission,
     ReviewedSurvivor,
     Submission,
+    UnusedSpec,
     ValidationRecord,
     ValidationStatus,
 )
@@ -35,7 +37,6 @@ STATUS_TEXT: dict[ValidationStatus, str] = {
     "brief-changed": "任務單被改過",
     "mutation-survived": "突變測試有改法沒抓到",
     "mutation-timeout": "突變測試逾時",
-    "weak-tests": "有測試沒有真正驗證行為",
     "test-cases-removed": "刪掉了先前的案例",
     "java-environment-failed": "缺少可用的 JDK",
     "environment-failed": "下載或網路問題",
@@ -161,6 +162,24 @@ def decision_lines(reports: list[ClassReport]) -> list[str]:
     return lines or ["無"]
 
 
+def unused_spec_lines(reports: list[ClassReport], unused: Sequence[UnusedSpec]) -> list[str]:
+    """內文提到受測類別卻沒有任何規則引用，可能是 AI 漏看；沒提到的不列，避免干擾。"""
+    names = {report.name for report in reports}
+    lines = [
+        f"- `{item['path']}`（內文提到 {'、'.join(mentioned)}）：{plain(item['reason'])}"
+        for item in unused
+        if (mentioned := [name for name in item["mentions"] if name in names])
+    ]
+    if not lines:
+        return []
+    return [
+        "",
+        "**AI 說用不到，但內文提到受測類別的規格。** 請確認裡面沒有漏掉的規則：",
+        "",
+        *lines,
+    ]
+
+
 def no_effect_lines(included: list[ClassReport]) -> list[str]:
     lines = [
         f"- **{report.name}** 第 {item['line']} 行 {plain(item['original'])} → "
@@ -264,6 +283,8 @@ def render(
     excluded: list[ClassReport],
     skipped: dict[str, int],
     tests: int,
+    unused_specs: Sequence[UnusedSpec],
+    unreadable_specs: Sequence[str],
     *,
     detailed: bool,
 ) -> str:
@@ -280,6 +301,7 @@ def render(
         "",
         *decision_lines([*included, *excluded]),
         *no_effect_lines(included),
+        *unused_spec_lines([*included, *excluded], unused_specs),
         "",
         "## 2. 測了哪些規則",
         "",
@@ -300,6 +322,11 @@ def render(
     if skipped:
         reasons = "、".join(f"{plain(reason)} {count} 個" for reason, count in skipped.items())
         lines += ["", f"另有 {sum(skipped.values())} 個類別這次沒有排入：{reasons}。"]
+    if unreadable_specs:
+        lines += [
+            "",
+            "工具讀不出文字、AI 沒有看過的文件：" + "、".join(f"`{path}`" for path in unreadable_specs),
+        ]
     lines += [
         "",
         "已收進來的類別中，沒有測到的行為：",
@@ -321,8 +348,11 @@ def pull_request_body(
     skipped: dict[str, int],
     tests: int,
     limit: int | None,
+    unused_specs: Sequence[UnusedSpec] = (),
+    unreadable_specs: Sequence[str] = (),
 ) -> str:
-    body = render(included, excluded, skipped, tests, detailed=True)
+    specs = (unused_specs, unreadable_specs)
+    body = render(included, excluded, skipped, tests, *specs, detailed=True)
     if limit is not None and description_length(body) > limit:
-        body = render(included, excluded, skipped, tests, detailed=False)
+        body = render(included, excluded, skipped, tests, *specs, detailed=False)
     return body

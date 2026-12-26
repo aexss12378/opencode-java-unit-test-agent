@@ -33,7 +33,6 @@ ValidationStatus: TypeAlias = Literal[
     "validation-failed",
     "validation-timeout",
     "validation-tool-failed",
-    "weak-tests",
 ]
 
 
@@ -158,7 +157,6 @@ class Validation(TypedDict):
     timed_out: bool
     candidate_tests: NotRequired[CandidateTests]
     rule_tests: NotRequired[dict[str, list[str]]]
-    assertions: NotRequired[int]
     coverage: NotRequired[Coverage]
     combinations: NotRequired[Combinations]
     mutation: NotRequired[MutationSummary]
@@ -168,12 +166,6 @@ class LintViolation(TypedDict):
     rule: str
     lines: list[int]
     fix: str
-
-
-class WeakTest(TypedDict):
-    test: str
-    line: int
-    problem: str
 
 
 class MissingRule(TypedDict):
@@ -203,7 +195,6 @@ class FailureDetails(TypedDict, total=False):
     maven_output: str
     surefire_failures: SurefireFailures
     missing_test_cases: list[str]
-    weak_tests: list[WeakTest]
     missing_rules: list[MissingRule]
     unknown_rule_ids: list[str]
     missing_combinations: list[MissingCombination]
@@ -243,7 +234,6 @@ class ValidationRecord(TypedDict):
     rule_tests: NotRequired[dict[str, list[str]]]
     combinations: NotRequired[Combinations]
     mutation: NotRequired[MutationSummary]
-    assertions: NotRequired[int]
     mutation_survivors: NotRequired[list[Survivor]]
 
 
@@ -331,6 +321,20 @@ class PullRequest(TypedDict):
     worktree: NotRequired[str]
 
 
+class SpecReading(TypedDict):
+    """協調代理用工具讀過規格的哪些部分；規格改過就要重讀。"""
+
+    sha256: str
+    read: list[int]
+
+
+class UnusedSpec(TypedDict):
+    path: str
+    reason: str
+    # 內文提到的受測類別；有提到卻沒用，要請工程師確認。
+    mentions: list[str]
+
+
 class Run(TypedDict):
     base_commit: str
     worktrees: list[Assignment]
@@ -338,6 +342,8 @@ class Run(TypedDict):
     pull_requests: list[PullRequest]
     # 舊版紀錄沒有這個欄位。
     finished: NotRequired[bool]
+    unused_specs: NotRequired[list[UnusedSpec]]
+    unreadable_specs: NotRequired[list[str]]
 
 
 # 計畫

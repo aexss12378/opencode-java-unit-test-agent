@@ -12,6 +12,7 @@ TOOLS = Path(__file__).resolve().parents[1] / "tools"
 sys.path.insert(0, str(TOOLS))
 
 from unit_test_fixtures import (
+    account_for_specs,
     inventory_item,
     plan_classes,
     save_inventory,
@@ -224,9 +225,9 @@ class SubmitAndPublishTest(unittest.TestCase):
     def prepare(self, *classes: str, plan: bool = True) -> None:
         if plan:
             plan_classes(self.repo, *classes)
-        result = self.tool(
-            "prepare_unit_test_workspaces.py", workspace_targets(*classes)
-        )
+        request = workspace_targets(*classes)
+        request["unused_specs"] = account_for_specs(self.repo, request["targets"])
+        result = self.tool("prepare_unit_test_workspaces.py", request)
         self.run_id = result["run_id"]
         self.worktrees = {
             item["target_class"]: item["worktree"] for item in result["worktrees"]
@@ -821,6 +822,21 @@ class PullRequestBodyTest(unittest.TestCase):
             ],
         )
         self.assertIn("## 1. 要你決定的事\n\n無\n", body)
+
+    def test_unused_specs_that_name_a_tested_class_need_a_look(self) -> None:
+        unused = [
+            {"path": "docs/foo.md", "reason": "只寫版面", "mentions": ["Foo", "Other"]},
+            {"path": "docs/other.md", "reason": "別的功能", "mentions": ["Other"]},
+            {"path": "docs/deploy.md", "reason": "部署步驟", "mentions": []},
+        ]
+        body = pull_request_body(
+            [self.report("Foo")], [], {}, 4, None, unused, ["docs/規則.pdf"]
+        )
+        decisions = body.split("## 2.")[0]
+        self.assertIn("`docs/foo.md`（內文提到 Foo）：只寫版面", decisions)
+        self.assertNotIn("docs/other.md", body)
+        self.assertNotIn("docs/deploy.md", body)
+        self.assertIn("沒有看過的文件：`docs/規則.pdf`", body.split("## 5.")[1])
 
     def test_surviving_mutations_of_excluded_classes_are_listed(self) -> None:
         failed = ClassReport(

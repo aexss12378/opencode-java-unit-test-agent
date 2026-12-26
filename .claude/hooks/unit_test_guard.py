@@ -20,6 +20,7 @@ MCP_PREFIX = "mcp__unit-test__"
 ORCHESTRATOR_TOOLS = {
     f"{MCP_PREFIX}rank_unit_test_targets",
     f"{MCP_PREFIX}plan_unit_tests",
+    f"{MCP_PREFIX}read_unit_test_specs",
     f"{MCP_PREFIX}prepare_unit_test_workspaces",
 }
 # 只有指定的代理能呼叫，其他代理與主對話一律拒絕。

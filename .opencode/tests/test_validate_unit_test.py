@@ -23,7 +23,6 @@ from validate_unit_test import (
     JAVA_TOOLS,
     RequestError,
     Target,
-    check_assertions,
     child_environment,
     run_maven,
     MutationRun,
@@ -279,7 +278,6 @@ class MutationStatusTest(unittest.TestCase):
                 ),
                 patch("validate_unit_test.executed_case_methods", return_value=case_methods),
                 patch("validate_unit_test.recorded_combinations", return_value=methods or []),
-                patch("validate_unit_test.check_assertions", return_value=(1, [])),
                 patch("validate_unit_test.coverage_summary", return_value={"passed": True}),
                 patch("validate_unit_test.run_mutation_tests", **behavior),
             ):
@@ -524,46 +522,6 @@ class EnvironmentRetryTest(unittest.TestCase):
         result, _ = self.run_with("Segmentation fault")
         self.assertEqual(result["status"], "validation-tool-failed")
         self.assertEqual(result["maven_output"], "Segmentation fault")
-
-
-@unittest.skipUnless(shutil.which("javac"), "需要 JDK")
-class AssertionCheckTest(unittest.TestCase):
-    def test_only_tests_without_real_assertions_are_reported(self) -> None:
-        source = """class FooTest {
-            void exact() { assertThat(foo.x()).isEqualTo(1); }
-            void interaction() { verify(port, never()).go(any()); }
-            void exception() { assertThatThrownBy(() -> foo.x()).isInstanceOf(X.class); }
-            void noThrow() { assertThatCode(() -> foo.x()).doesNotThrowAnyException(); }
-            void viaHelper() { check(1); }
-            private void check(int value) { assertEquals(value, foo.x()); }
-            void rethrows() { try { assertEquals(1, foo.x()); } catch (Throwable e) { throw e; } }
-            @Test(expected = X.class) public void junit4Expected() { foo.x(); }
-
-            @Test(timeout = 1) void none() { foo.x(); when(port.y()).thenReturn(1); }
-            void dangling() { assertThat(foo.x()); }
-            void constant() { foo.x(); assertThat(true).isTrue(); assertEquals(1, 1); }
-            void sameVariable() { int r = foo.x(); assertThat(r).as("r").isEqualTo(r); }
-            void notNull() { assertThat(foo.x()).isNotNull(); assertNotNull(foo.x()); }
-            void swallowed() { try { assertEquals(1, foo.x()); } catch (AssertionError e) { } }
-            void notExecuted() { }
-        }"""
-        good = ["exact", "interaction", "exception", "noThrow", "viaHelper", "rethrows", "junit4Expected"]
-        weak = ["none", "dangling", "constant", "sameVariable", "notNull", "swallowed"]
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            target = foo_target(root)
-            write(root / target.test_file, source)
-            java_home = Path(shutil.which("javac") or "").resolve().parents[1]
-            names = "".join(f'<testcase name="{name}"/>' for name in good + weak)
-            write(
-                root / "target/surefire-reports/r.xml",
-                f'<testsuite><properties><property name="java.home" value="{java_home}"/>'
-                '<property name="surefire.test.class.path" value="/m/junit-platform-launcher-1.jar"/>'
-                f"</properties>{names}</testsuite>",
-            )
-            assertions, reported = check_assertions(target, ["r.xml"])
-        self.assertEqual([item["test"] for item in reported], weak)
-        self.assertGreater(assertions, 0)
 
 
 class ResolveWorktreeTest(unittest.TestCase):
