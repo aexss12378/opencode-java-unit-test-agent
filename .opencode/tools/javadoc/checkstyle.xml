@@ -1,0 +1,93 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE module PUBLIC "-//Checkstyle//DTD Checkstyle Configuration 1.3//EN"
+        "https://checkstyle.org/dtds/configuration_1_3.dtd">
+<!--
+  Javadoc 的檢查規則，全部使用 Checkstyle 內建的檢查：
+  - 哪些要寫、格式與標籤順序：Google Java Style 第 7 節，設定值取自 Checkstyle 內建的 google_checks.xml。
+    https://google.github.io/styleguide/javaguide.html#s7-javadoc
+  - Google 沒有規定的 @param、@return、@throws 是否必填：Oracle 的 Javadoc 指南。
+    https://www.oracle.com/technical-resources/articles/java/javadoc-tool.html
+-->
+<module name="Checker">
+    <property name="charset" value="UTF-8"/>
+    <!-- 無法解析的檔案列為錯誤，不要讓整次檢查中斷。 -->
+    <property name="haltOnException" value="false"/>
+    <!-- 訊息固定用英文，不受本機語言影響。 -->
+    <property name="localeLanguage" value="en"/>
+    <!-- Oracle：不記錄 Error 與 NullPointerException。 -->
+    <module name="SuppressionSingleFilter">
+        <property name="checks" value="JavadocMethod"/>
+        <property name="message" value="@throws tag for .*(Error|NullPointerException)."/>
+    </module>
+    <!-- Google 7.2 禁止的開頭。SummaryJavadoc 關掉句號檢查後就不會檢查 forbiddenSummaryFragments，所以另外寫。 -->
+    <module name="RegexpMultiline">
+        <property name="format" value="/\*\*[\s*]*(This method returns |A [{]@code [a-zA-Z0-9]+[}] is a )"/>
+        <property name="message" value="Forbidden summary fragment."/>
+        <property name="fileExtensions" value="java"/>
+    </module>
+
+    <module name="TreeWalker">
+        <!-- 哪些宣告要寫。只有單純的 getter、setter 和標了 @Override 的方法可以略過。 -->
+        <module name="MissingJavadocPackage"/>
+        <module name="MissingJavadocType">
+            <property name="scope" value="protected"/>
+        </module>
+        <module name="MissingJavadocMethod">
+            <property name="scope" value="protected"/>
+            <!-- 預設的 -1 會略過本體寫在同一行的方法。 -->
+            <property name="minLineCount" value="-2"/>
+        </module>
+        <!--
+          內建的 allowMissingPropertyJavadoc 連 getTotal() { return price * count; } 也會放過，
+          所以改成只放過直接傳回欄位的 getX()、isX()，以及直接把參數存進欄位的 setX()。
+        -->
+        <module name="SuppressionXpathSingleFilter">
+            <property name="checks" value="MissingJavadocMethod"/>
+            <property name="query" value="//METHOD_DEF[
+                ./IDENT[starts-with(@text, 'get') or starts-with(@text, 'is')]
+                and not(./PARAMETERS/PARAMETER_DEF)
+                and count(./SLIST/*) = 2
+                and ./SLIST/LITERAL_RETURN/EXPR[IDENT or DOT[LITERAL_THIS and IDENT]]]"/>
+        </module>
+        <module name="SuppressionXpathSingleFilter">
+            <property name="checks" value="MissingJavadocMethod"/>
+            <property name="query" value="//METHOD_DEF[
+                ./IDENT[starts-with(@text, 'set')]
+                and count(./PARAMETERS/PARAMETER_DEF) = 1
+                and count(./SLIST/*) = 3
+                and ./SLIST/EXPR/ASSIGN[count(IDENT) = 2 or (IDENT and DOT[LITERAL_THIS and IDENT])]]"/>
+        </module>
+        <module name="JavadocVariable">
+            <property name="accessModifiers" value="public, protected"/>
+            <property name="ignoreNamePattern" value="serialVersionUID"/>
+        </module>
+
+        <!-- 標籤是否齊全、和簽章一致。 -->
+        <module name="JavadocType">
+            <property name="scope" value="protected"/>
+            <property name="allowUnknownTags" value="true"/>
+        </module>
+        <module name="JavadocMethod">
+            <property name="accessModifiers" value="public, protected"/>
+            <property name="validateThrows" value="true"/>
+            <property name="allowInlineReturn" value="true"/>
+        </module>
+        <module name="NonEmptyAtclauseDescription"/>
+        <module name="AtclauseOrder">
+            <property name="tagOrder" value="@param, @return, @throws, @deprecated"/>
+        </module>
+
+        <!-- 格式。中文首句以「。」結尾，所以由 JavadocStyle 檢查句尾，不用只認得一種句號的 SummaryJavadoc。 -->
+        <module name="SummaryJavadoc">
+            <property name="period" value=""/>
+        </module>
+        <module name="JavadocStyle">
+            <property name="scope" value="protected"/>
+            <property name="checkEmptyJavadoc" value="true"/>
+            <property name="endOfSentenceFormat" value="([.?!][ \t\n\r\f&lt;])|([.?!]$)|[。？！]"/>
+        </module>
+        <module name="JavadocParagraph">
+            <property name="allowNewlineParagraph" value="false"/>
+        </module>
+    </module>
+</module>

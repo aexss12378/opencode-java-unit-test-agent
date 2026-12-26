@@ -15,6 +15,7 @@ sys.path[:0] = [str(ROOT / ".claude/hooks"), str(ROOT / ".opencode/tools")]
 import javadoc_guard as guard
 import test_javadoc_tools
 from apply_javadocs import apply
+from javadoc_fixtures import style_tool
 from next_javadoc_files import BATCH_SIZE, MAX_DISPATCHES, next_files
 from prepare_javadoc_workspace import prepare
 from submit_javadoc import submit
@@ -29,6 +30,8 @@ MODULE = "module-a/src/main/java/example/Module.java"
 
 @pytest.fixture
 def repo(monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
+    tool = style_tool()
+    monkeypatch.setattr("prepare_javadoc_workspace.prepare_style_tool", lambda *_: tool)
     monkeypatch.setattr(
         "java_environment.installed_jdks", lambda: iter([(11, Path("/jdk-11"))])
     )
@@ -37,9 +40,15 @@ def repo(monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
         yield path
 
 
+JAVADOC = {
+    "Sample": "Summary.\n\n@param <T> value type",
+    "greet": "Summary.\n\n@param name a name\n@return the name\n@throws IllegalArgumentException if invalid",
+}
+
+
 def document(repo: Path, worktree: str, path: str, *names: str) -> None:
     lines = {item.name: item.line for item in scan((repo / worktree / path).read_bytes(), path)}
-    changes = [{"line": lines[name], "name": name, "javadoc": "Summary."} for name in names]
+    changes = [{"line": lines[name], "name": name, "javadoc": JAVADOC.get(name, "Summary.")} for name in names]
     apply(repo, {"worktree": worktree, "path": path, "changes": changes})
 
 

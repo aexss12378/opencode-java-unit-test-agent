@@ -19,6 +19,7 @@ from typing import Any
 
 from java_environment import JavaEnvironmentError, resolve_java
 from javadoc_records import State
+from javadoc_style import StyleError, prepare_style_tool
 
 
 class PrepareError(RuntimeError):
@@ -164,9 +165,10 @@ def prepare(repo: Path, payload: dict[str, Any]) -> dict[str, Any]:
     try:
         files = java_files(worktree, target)
         # 缺少 JDK 時在這裡就停止，不要等代理寫完 Javadoc 才發現無法驗證。
-        resolve_java(worktree, run_command)
+        java = resolve_java(worktree, run_command)
+        style_tool = prepare_style_tool(worktree, java, run_command)
         state: State = {
-            "version": 2,
+            "version": 3,
             "run_id": run_id,
             "worktree": relative,
             "branch": branch,
@@ -175,6 +177,7 @@ def prepare(repo: Path, payload: dict[str, Any]) -> dict[str, Any]:
             "status": "prepared",
             "files": files,
             "validation": None,
+            "style_tool": style_tool,
         }
         save_state(repo, state)
     except Exception:
@@ -207,7 +210,7 @@ def main() -> int:
         if not isinstance(payload, dict):
             raise PrepareError("輸入必須是 JSON 物件")
         result = prepare(arguments.repo.resolve(), payload)
-    except (PrepareError, JavaEnvironmentError, json.JSONDecodeError, OSError) as error:
+    except (PrepareError, JavaEnvironmentError, StyleError, json.JSONDecodeError, OSError) as error:
         result = {"status": "rejected", "message": str(error)}
     print(json.dumps(result, ensure_ascii=False))
     return 0
