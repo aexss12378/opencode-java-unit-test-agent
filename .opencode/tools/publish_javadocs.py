@@ -127,7 +127,7 @@ def pr_body(validation: Validation) -> str:
         lines.append(f"- {validation['java_note']}")
     if failed:
         lines.extend(["", "## 未完成檔案", ""])
-        lines.extend(f"- `{item['path']}`：{item['reason']}" for item in failed)
+        lines.extend(f"- `{item['path']}`：" + item["reason"].replace("\n", "\n  ") for item in failed)
     if blocked:
         lines.extend(["", "## 規格與原始碼衝突", ""])
         lines.extend(

@@ -53,6 +53,13 @@ jobs:
         run: ./mvnw -B -ntp test
       - name: 下載突變測試要用的 Lombok
         run: ./mvnw -B -ntp dependency:3.8.1:get -Dartifact=org.projectlombok:lombok:1.18.46
+      # 先下載好，平行執行的測試才不會同時寫入同一份快取。
+      - name: 下載 Javadoc 檢查要用的 Checkstyle
+        run: |
+          for version in 9.3 10.26.1; do
+            ./mvnw -B -ntp -f .opencode/tools/javadoc/pom.xml -Dcheckstyle.version=$version \
+              org.apache.maven.plugins:maven-dependency-plugin:3.1.2:build-classpath
+          done
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         if: ${{ !cancelled() }}
         with:

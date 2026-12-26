@@ -42,6 +42,18 @@ class Publication(TypedDict):
     publisher: NotRequired[str]
 
 
+class StyleTool(TypedDict):
+    version: str
+    classpath: str
+    java_home: str
+
+
+class StyleViolation(TypedDict):
+    line: int
+    message: str
+    check: str
+
+
 class ReportedConflict(TypedDict):
     line: int
     name: str
@@ -67,5 +79,6 @@ class State(TypedDict):
     status: Literal["prepared", "validated", "published"]
     files: list[str]
     validation: Validation | None
+    style_tool: StyleTool
     dispatches: NotRequired[dict[str, int]]
     publication: NotRequired[Publication]

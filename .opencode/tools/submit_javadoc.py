@@ -18,9 +18,10 @@ from pathlib import Path
 from typing import Any
 
 from javadoc_records import Outcome, State
+from javadoc_style import StyleError
 from validate_javadocs import (
     ValidationError,
-    check_file,
+    check_files,
     load_state,
     normalize_path,
     outcome_file,
@@ -57,10 +58,9 @@ def submit(repo: Path, payload: dict[str, Any]) -> dict[str, Any]:
         raise ValidationError("無法完成時必須在 message 說明具體原因")
     if status == "completed":
         worktree = resolve_worktree(repo, worktree_name)
-        try:
-            check_file(worktree, state["base_sha"], path, conflicts)
-        except ValidationError as error:
-            return {"status": "incomplete", "message": str(error)}
+        _, problems = check_files(worktree, state, {path: conflicts})
+        if problems:
+            return {"status": "incomplete", "message": problems[path]}
     save_outcome(
         repo,
         state,
@@ -83,7 +83,7 @@ def main() -> int:
         if not isinstance(payload, dict):
             raise ValidationError("輸入必須是 JSON 物件")
         result = submit(arguments.repo.resolve(), payload)
-    except (ValidationError, json.JSONDecodeError, OSError) as error:
+    except (ValidationError, StyleError, json.JSONDecodeError, OSError) as error:
         result = {"status": "rejected", "message": str(error)}
     print(json.dumps(result, ensure_ascii=False))
     return 0

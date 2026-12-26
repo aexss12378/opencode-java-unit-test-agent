@@ -138,9 +138,15 @@
 
 1. 從遠端預設分支建立獨立的 Git worktree。
 2. 每個檔案派一個子代理。派出兩次都沒有回報的檔案列為未完成。
-3. 子代理回報完成時，工具當場檢查公開宣告有沒有漏寫，漏掉就退回補完。
+3. 子代理回報完成時，工具當場用 [Checkstyle](https://checkstyle.org/) 檢查漏寫與格式，不合格就退回修正。
 4. 還原未完成的檔案，確認只改了 Javadoc，再執行 Maven 編譯。專案有設定 `maven-javadoc-plugin` 時，也會執行 Javadoc 檢查。
 5. 建立一個 Draft PR，列出未完成的檔案，以及規格與原始碼衝突的宣告。Maven 驗證沒通過時，整次都不會開 PR。
+
+寫法照業界規範，沒有另外訂一套：哪些要寫、格式與標籤順序照 [Google Java Style 第 7 節](https://google.github.io/styleguide/javaguide.html#s7-javadoc)；Google 沒有規定的 `@param`、`@return`、`@throws` 是否必填，照 [Oracle 的 Javadoc 指南](https://www.oracle.com/technical-resources/articles/java/javadoc-tool.html)。
+
+- 可以不寫的只有兩種：直接傳回欄位或直接存進欄位的 getter、setter，以及標了 `@Override` 的方法。由工具看程式內容判斷，`getTotal()` 這種有計算的方法不能略過。
+- 檢查規則在 `.opencode/tools/javadoc/checkstyle.xml`，全部使用 Checkstyle 內建的檢查。Checkstyle 由專案自己的 Maven 下載（第一次約 20 MB），不會加進專案的 `pom.xml`。
+- 只支援 `/** */`，不支援 Java 23 起的 `///` Markdown 寫法。
 
 子代理只能讀取這次的 worktree，也只能透過工具改 Javadoc，由 `.claude/hooks/javadoc_guard.py` 強制限制。
 

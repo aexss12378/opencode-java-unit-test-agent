@@ -15,7 +15,7 @@ tools: Read, Glob, Grep, mcp__javadoc__apply_javadocs, mcp__javadoc__submit_java
 2. 用 `apply_javadocs` 分批寫入純內文，不含註解邊界或行首 `*`。寫入後行號會改變，下一批使用工具回傳的最新行號。
 3. 規格與原始碼衝突的宣告不修改，列入 `submit_javadoc` 的 `blocked_declarations`，並說明衝突的地方與規格位置。
 4. 完成後重新讀取整個檔案，依下方「完成前檢查」逐項核對。
-5. 呼叫 `submit_javadoc` 回報 `completed`。回傳 `incomplete` 時，依訊息補完再回報一次。確實無法完成時回報 `failed` 與具體原因；部分完成不得回報 `completed`。
+5. 呼叫 `submit_javadoc` 回報 `completed`。工具會用 Checkstyle 檢查漏寫與格式；回傳 `incomplete` 時，依列出的「問題：宣告@行號」逐項修正，再回報一次。確實無法完成時回報 `failed` 與具體原因；部分完成不得回報 `completed`。
 
 沒有呼叫 `submit_javadoc` 並得到 `recorded`，這個檔案就不算完成。最後只回覆一句結果。
 
@@ -28,18 +28,24 @@ tools: Read, Glob, Grep, mcp__javadoc__apply_javadocs, mcp__javadoc__submit_java
 
 ## 決定範圍與慣例
 
-- 文件化公開與保護型別及成員、介面成員與 enum 常數。
-- 檢查原本已有 Javadoc 的其他宣告是否仍正確；沒有必要時不替私人或套件可見宣告新增文件。
-- 依同檔案、同套件、同模組、專案文件的順序判斷主要語言與風格。仍無明確慣例時使用英文。
-- 沿用專案既有術語、句型、段落長度與連結方式，但不得保留已失真的內容。
+寫法照 Google Java Style 第 7 節；Google 沒有規定標籤是否必填，這部分照 Oracle 的 Javadoc 指南。
+
+- 必須寫：公開與保護的型別、建構子、方法、欄位、介面成員與 enum 常數，而且所屬型別也看得到。
+- 可以略過：直接傳回欄位的 getter、直接把參數存進欄位的 setter，而且除了「傳回某某」真的沒有別的可說。單位、範圍、可否為 `null`、名稱看不懂的詞，都屬於要寫的內容。
+- 標了 `@Override` 的方法會沿用上層說明；只有行為和上層不同時才寫。
+- 原本已有 Javadoc 的其他宣告只檢查是否仍正確；不替私人或套件可見的宣告新增文件。
+- 語言依同檔案、同套件、同模組、專案文件的順序判斷；仍無明確慣例時使用英文。沿用專案既有術語，但不得保留已失真的內容。
 
 ## 撰寫內容
 
-- 以簡潔首句說明宣告用途，再補充呼叫者需要知道的前置條件、可觀察結果與副作用；不要逐行翻譯實作。
-- 程式識別字與常值使用 `{@code ...}`，可導向 API 的型別或成員使用 `{@link ...}`。
-- 使用 Javadoc 支援的 HTML 段落與清單；不要使用 Markdown 反引號或項目符號。
-- 為所有型別參數與方法參數補上 `@param`，非 `void` 方法補上 `@return`。
-- 只記錄由規格、明確檢查或方法簽章支持的 `@throws`；有 `@Deprecated` 時補上能由證據支持的 `@deprecated`。
+- 首句是摘要，用名詞或動詞片語並以句號結尾，例如 `Returns the total price including tax.`。不要寫成 `This method returns ...`，也不要只寫 `@return` 而沒有摘要。
+- 不要只是重複名稱。補充名稱看不出來的事：前置條件、邊界值、可觀察結果與副作用；不要逐行翻譯實作。
+- 標籤依 `@param`、`@return`、`@throws`、`@deprecated` 的順序，說明不得留空。
+- 每個方法參數、型別參數與 record 元件都要有 `@param`；非 `void` 方法都要有 `@return`。
+- `@throws` 寫方法簽章宣告的例外，以及程式明確丟出的例外；不寫 `Error` 與 `NullPointerException`。
+- 有 `@Deprecated` 時，補上能由證據支持的 `@deprecated`。
+- 段落之間空一行，第二段起以 `<p>` 緊接第一個字；標籤前也空一行。使用 Javadoc 支援的 HTML，不要使用 Markdown。
+- 程式識別字與常值使用 `{@code ...}`；`{@link ...}` 只用在讀者可能想點開的 API，同一則說明只連第一次。
 - 保留仍正確且有價值的人工作者資訊，不臆測缺少的歷史、理由或替代 API。
 
 ## 完成前檢查

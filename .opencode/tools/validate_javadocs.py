@@ -31,8 +31,10 @@ from javadoc_records import (
     FailedFile,
     Outcome,
     State,
+    StyleViolation,
     Validation,
 )
+from javadoc_style import StyleError, check_style
 from tree_sitter import Language, Node, Parser
 
 TYPE_NODES = {
@@ -52,6 +54,10 @@ MEMBER_NODES = {
 }
 
 
+# 回報給子代理的問題清單上限；修正後再次回報時會列出其餘項目。
+MAX_PROBLEM_CHARACTERS = 4_000
+
+
 class ValidationError(RuntimeError):
     pass
 
@@ -64,7 +70,8 @@ class Declaration:
     start: int
     javadoc_start: int | None
     javadoc_end: int | None
-    required: bool
+    # 公開或保護，而且所屬型別也看得到；其他宣告的 Javadoc 不必符合規範。
+    visible: bool
 
     @property
     def has_javadoc(self) -> bool:
@@ -263,11 +270,9 @@ def visible_type(node: Node, source: bytes) -> bool:
     return visible and visible_type(parent_type, source)
 
 
-def required(node: Node, source: bytes, filename: str) -> bool:
-    if node.type == "package_declaration":
-        return filename == "package-info.java"
-    if node.type == "module_declaration":
-        return filename == "module-info.java"
+def visible(node: Node, source: bytes) -> bool:
+    if node.type in ("package_declaration", "module_declaration"):
+        return True
     if node.type in TYPE_NODES:
         return visible_type(node, source)
     parent_type = nearest_type(node)
@@ -320,7 +325,7 @@ def scan(source: bytes, path: str) -> list[Declaration]:
                 start=node.start_byte,
                 javadoc_start=javadoc_start,
                 javadoc_end=javadoc_end,
-                required=required(node, source, filename),
+                visible=visible(node, source),
             )
         )
     return declarations
@@ -378,31 +383,80 @@ def load_outcomes(repo: Path, state: State) -> list[Outcome]:
     return [json.loads(file.read_text(encoding="utf-8")) for file in files if file.is_file()]
 
 
-def check_file(
+def check_source(
     worktree: Path, base_sha: str, path: str, conflicts: list[Any]
-) -> list[BlockedDeclaration]:
-    """確認檔案只改了 Javadoc，而且必要宣告都有 Javadoc 或已回報規格衝突。"""
+) -> tuple[list[Declaration], list[BlockedDeclaration]]:
+    """確認檔案只改了 Javadoc，而且回報的規格衝突都指向實際存在的宣告。"""
     source = (worktree / path).read_bytes()
     declarations = scan(source, path)
     blocked = blocked_declarations(conflicts, declarations, path)
-    blocked_identities = {(item["line"], item["name"]) for item in blocked}
-    missing = [
-        item
-        for item in declarations
-        if item.required
-        and not item.has_javadoc
-        and (item.line, item.name) not in blocked_identities
-    ]
-    if missing:
-        raise ValidationError(
-            f"{path} 仍有必要宣告缺少 Javadoc（共 {len(missing)} 個）："
-            f"{[f'{item.name}@{item.line}' for item in missing[:10]]}"
-        )
     if strip_javadocs(git_blob(worktree, base_sha, path), path) != strip_javadocs(
         source, path
     ):
         raise ValidationError(f"{path} 含 Javadoc 以外的變更")
-    return blocked
+    return declarations, blocked
+
+
+def style_problems(
+    source: bytes,
+    declarations: list[Declaration],
+    blocked: list[BlockedDeclaration],
+    violations: list[StyleViolation],
+) -> str:
+    """整理成「問題：宣告@行號」；略過看不到的宣告，以及已回報規格衝突的宣告。"""
+    starts = sorted(
+        (
+            source.count(
+                b"\n", 0, item.start if item.javadoc_start is None else item.javadoc_start
+            )
+            + 1,
+            index,
+        )
+        for index, item in enumerate(declarations)
+    )
+    skipped = {(item["line"], item["name"]) for item in blocked}
+    problems: dict[str, list[str]] = {}
+    for violation in violations:
+        owners = [index for line, index in starts if line <= violation["line"]]
+        if not owners:
+            problems.setdefault(violation["message"], []).append(f"第 {violation['line']} 行")
+            continue
+        owner = declarations[owners[-1]]
+        if owner.visible and (owner.line, owner.name) not in skipped:
+            names = problems.setdefault(violation["message"], [])
+            name = f"{owner.name}@{owner.line}"
+            if name not in names:
+                names.append(name)
+    return "\n".join(
+        f"- {message}（{len(names)} 個）：{'、'.join(names)}"
+        for message, names in problems.items()
+    )
+
+
+def check_files(
+    worktree: Path, state: State, conflicts: dict[str, list[Any]]
+) -> tuple[dict[str, list[BlockedDeclaration]], dict[str, str]]:
+    """逐檔檢查，回傳通過的檔案（附規格衝突）與沒通過的檔案（附原因）。"""
+    checked: dict[str, tuple[list[Declaration], list[BlockedDeclaration]]] = {}
+    failed: dict[str, str] = {}
+    for path, reported in conflicts.items():
+        try:
+            checked[path] = check_source(worktree, state["base_sha"], path, reported)
+        except (ValidationError, OSError) as error:
+            failed[path] = str(error)
+    violations = check_style(worktree, list(checked), state["style_tool"], run_command)
+    passed: dict[str, list[BlockedDeclaration]] = {}
+    for path, (declarations, blocked) in checked.items():
+        problems = style_problems(
+            (worktree / path).read_bytes(), declarations, blocked, violations.get(path, [])
+        )
+        if problems:
+            if len(problems) > MAX_PROBLEM_CHARACTERS:
+                problems = f"{problems[:MAX_PROBLEM_CHARACTERS]}…（其餘省略，修正後會再列出）"
+            failed[path] = f"{path} 的 Javadoc 不符合規範：\n{problems}"
+        else:
+            passed[path] = blocked
+    return passed, failed
 
 
 def validate(repo: Path, payload: dict[str, Any]) -> dict[str, Any]:
@@ -457,14 +511,18 @@ def validate(repo: Path, payload: dict[str, Any]) -> dict[str, Any]:
     for path, outcome in outcomes.items():
         if outcome["status"] == "failed":
             reject_file(path, outcome["message"] or "逐檔子代理未完成")
-            continue
-        try:
-            file_blocked = check_file(
-                worktree, state["base_sha"], path, outcome["blocked"]
-            )
-        except (ValidationError, OSError) as error:
-            reject_file(path, f"檔案驗證失敗：{error}")
-            continue
+    passed, problems = check_files(
+        worktree,
+        state,
+        {
+            path: outcome["blocked"]
+            for path, outcome in outcomes.items()
+            if outcome["status"] == "completed"
+        },
+    )
+    for path, reason in problems.items():
+        reject_file(path, f"檔案驗證失敗：{reason}")
+    for path, file_blocked in passed.items():
         completed.add(path)
         blocked_report.extend(file_blocked)
 
@@ -541,7 +599,7 @@ def main() -> int:
         if not isinstance(payload, dict):
             raise ValidationError("輸入必須是 JSON 物件")
         result = validate(arguments.repo.resolve(), payload)
-    except (ValidationError, JavaEnvironmentError, json.JSONDecodeError, OSError) as error:
+    except (ValidationError, JavaEnvironmentError, StyleError, json.JSONDecodeError, OSError) as error:
         result = {"status": "rejected", "message": str(error)}
     print(json.dumps(result, ensure_ascii=False))
     return 0

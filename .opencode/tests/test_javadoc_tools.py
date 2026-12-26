@@ -20,6 +20,7 @@ sys.path.insert(0, str(TOOLS))
 
 from apply_javadocs import ApplyError, apply, scan as apply_scan, without_javadocs
 from java_environment import JavaEnvironmentError
+from javadoc_fixtures import style_tool
 from prepare_javadoc_workspace import java_files, prepare
 from publish_javadocs import pr_body, publish
 from pull_request_platforms import GitHubPublisher
@@ -40,6 +41,9 @@ def command(*arguments: str, cwd: Path) -> str:
 
 class JavadocToolsTest(unittest.TestCase):
     def setUp(self) -> None:
+        tool = patch("prepare_javadoc_workspace.prepare_style_tool", return_value=style_tool())
+        tool.start()
+        self.addCleanup(tool.stop)
         # 測試專案宣告 Java 11，但 mvnw 是替身，不需要真的安裝 JDK 11。
         patcher = patch("java_environment.installed_jdks", lambda: iter([(11, Path("/jdk-11"))]))
         patcher.start()
@@ -110,7 +114,7 @@ class JavadocToolsTest(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_scanner_finds_required_public_api(self) -> None:
+    def test_scanner_finds_visible_api(self) -> None:
         source = (
             b"package example;\n"
             b"public record Box<T>(T value) {\n"
@@ -119,9 +123,9 @@ class JavadocToolsTest(unittest.TestCase):
             b"}\n"
         )
         declarations = validation_scan(source, "src/main/java/example/Box.java")
-        self.assertTrue(next(item for item in declarations if item.name == "Box").required)
-        self.assertTrue(next(item for item in declarations if item.name == "get").required)
-        self.assertFalse(next(item for item in declarations if item.name == "hidden").required)
+        self.assertTrue(next(item for item in declarations if item.name == "Box").visible)
+        self.assertTrue(next(item for item in declarations if item.name == "get").visible)
+        self.assertFalse(next(item for item in declarations if item.name == "hidden").visible)
 
     def test_scanners_report_the_declaration_name_line_after_annotations(self) -> None:
         source = (
@@ -254,7 +258,8 @@ class JavadocToolsTest(unittest.TestCase):
                     {
                         "line": by_name["greet"].line,
                         "name": "greet",
-                        "javadoc": "Returns the supplied name.\n\n@param name supplied name\n@return supplied name",
+                        "javadoc": "Returns the supplied name.\n\n@param name supplied name\n@return supplied name\n"
+                        "@throws IllegalArgumentException if the name is invalid",
                     },
                 ],
             },
@@ -338,7 +343,7 @@ class JavadocToolsTest(unittest.TestCase):
         declarations = [
             item
             for item in validation_scan((repo / worktree_name / path).read_bytes(), path)
-            if item.required
+            if item.visible
         ]
         blocked = [
             {"line": item.line, "name": item.name, "reason": "fixture conflict"}
@@ -366,7 +371,7 @@ class JavadocToolsTest(unittest.TestCase):
 
     def test_unreported_or_unknown_conflict_fails_the_file(self) -> None:
         for conflicts, reason in (
-            ([], "仍有必要宣告缺少 Javadoc"),
+            ([], "Missing a Javadoc comment.（2 個）：Sample@3、greet@4"),
             ([{"line": 9999, "name": "Sample", "reason": "x"}], "找不到第 9999 行宣告"),
             ([{"line": 3, "name": "Sample", "reason": " "}], "缺少 line、name 或 reason"),
         ):
