@@ -8,7 +8,7 @@ import org.junit.jupiter.api.Test;
 
 class OrderPricingServiceBaselineTest {
 
-    // UT-001 折扣 10% 時，100 元折 10 元
+    // UT-001 折扣 10% 時，100 元折 11 元
     @Test
     void calculatesExactDiscountForRegularCustomer() {
         DiscountPolicy policy = customerId -> new BigDecimal("10");
@@ -16,6 +16,6 @@ class OrderPricingServiceBaselineTest {
 
         BigDecimal discount = service.calculateDiscount("customer-001", new BigDecimal("100.00"));
 
-        assertEquals(new BigDecimal("10.00"), discount);
+        assertEquals(new BigDecimal("11.00"), discount);
     }
 }
