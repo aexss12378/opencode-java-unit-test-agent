@@ -74,6 +74,8 @@ class JavaEnvironment:
 
     def summary(self) -> dict[str, object]:
         result: dict[str, object] = {"jdk_version": self.version}
+        if self.required not in (None, self.version):
+            result["note"] = f"專案宣告 Java {self.required}，實際用 JDK {self.version} 執行。"
         if self.plugin_upgrades:
             result["plugin_upgrades"] = [
                 {
@@ -245,8 +247,24 @@ def configured_java_home(project: Path, run: RunCommand) -> tuple[int, Path] | N
     return version, home
 
 
+def substitute_jdk(required: int, jdks: list[tuple[int, Path]]) -> tuple[int, Path]:
+    """本機沒有專案宣告的版本時的處理方式，只在這裡決定。
+
+    改用較新的 JDK：目前使用中的優先，其次是最接近的版本。較舊的 JDK 無法編譯，因此直接停止。
+    """
+    if jdks[0][0] > required:
+        return jdks[0]
+    newer = [jdk for jdk in jdks if jdk[0] > required]
+    if newer:
+        return min(newer, key=lambda jdk: jdk[0])
+    available = "、".join(str(value) for value in sorted({value for value, _ in jdks}))
+    raise JavaEnvironmentError(
+        f"專案需要 JDK {required}，但本機只找到 JDK {available}。請安裝 JDK {required} 以上的版本。"
+    )
+
+
 def resolve_java(project: Path, run: RunCommand) -> JavaEnvironment:
-    """選出與專案宣告版本相同的 JDK；找不到時說明缺哪一版，不改用其他版本。"""
+    """優先選出與專案宣告版本相同的 JDK。"""
     configured = configured_java_home(project, run)
     jdks = installed_jdks()
     current = configured or next(jdks, None)
@@ -264,10 +282,5 @@ def resolve_java(project: Path, run: RunCommand) -> JavaEnvironment:
                 break
     version, home = found[-1]
     if version != required:
-        available = "、".join(str(value) for value in sorted({value for value, _ in found}))
-        raise JavaEnvironmentError(
-            f"專案需要 JDK {required}，但本機只找到 JDK {available}。"
-            f"請安裝 JDK {required}；若專案本來就用其他版本的 JDK 建置，"
-            f"執行 git config {JAVA_HOME_SETTING} <JDK 路徑> 指定。"
-        )
+        version, home = substitute_jdk(required, found)
     return JavaEnvironment(home, version, required, plugin_versions)

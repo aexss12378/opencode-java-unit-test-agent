@@ -126,9 +126,16 @@ class ResolveJavaTest(unittest.TestCase):
     def test_configured_jdk_wins(self) -> None:
         self.assertEqual(self.resolve(8, [21, 8], configured=17).version, 17)
 
-    def test_missing_version_is_named(self) -> None:
-        with self.assertRaisesRegex(JavaEnvironmentError, "需要 JDK 11，但本機只找到 JDK 17、21"):
-            self.resolve(11, [21, 17])
+    def test_missing_version_uses_a_newer_jdk_and_says_so(self) -> None:
+        self.assertEqual(self.resolve(11, [21, 17]).version, 21)
+        result = self.resolve(11, [8, 25, 17])
+        self.assertEqual(result.version, 17)
+        self.assertEqual(result.summary()["note"], "專案宣告 Java 11，實際用 JDK 17 執行。")
+        self.assertNotIn("note", self.resolve(17, [17]).summary())
+
+    def test_only_older_jdks_is_an_error(self) -> None:
+        with self.assertRaisesRegex(JavaEnvironmentError, "需要 JDK 21，但本機只找到 JDK 8、17"):
+            self.resolve(21, [17, 8])
         with self.assertRaisesRegex(JavaEnvironmentError, "找不到任何 JDK"):
             self.resolve(11, [])
 
