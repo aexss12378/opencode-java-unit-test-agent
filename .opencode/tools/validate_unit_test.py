@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -18,13 +19,14 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from unit_test_feedback import CONCISE, FeedbackError, concise_result, feedback_mode
 from unit_test_worktree import (
     GIT_TIMEOUT_SECONDS,
     WorktreeError,
     append_validation,
-    content_hash,
     read_validations,
     resolve_worktree,
+    validation_log,
 )
 
 MAVEN_TIMEOUT_SECONDS = 600
@@ -39,6 +41,24 @@ ALLOWED_ENVIRONMENT = {
 EXTRA_ENVIRONMENT_VARIABLE = "UNIT_TEST_ENV_PASSTHROUGH"
 MAXIMUM_ATTEMPTS_VARIABLE = "UNIT_TEST_MAX_ATTEMPTS"
 DEFAULT_MAXIMUM_ATTEMPTS = 10
+OUTPUT_DIRECTORY = "opencode-unit-test-output"
+MAVEN_OUTPUT_TAIL = 2_000
+# 下載或網路問題不是候選測試的錯，由工具自行等待後重試，不算進修正次數。
+ENVIRONMENT_RETRY_DELAYS = (5, 20)
+UNCOUNTED_STATUSES = {"cancelled", "environment-failed"}
+ENVIRONMENT_PROBLEM = re.compile(
+    r"Failed to fetch|Failed to validate Maven distribution|^(?:curl|wget): "
+    r"|Could not transfer artifact|Connection (?:refused|reset|timed out)|(?:Read|connect) timed out"
+    r"|UnknownHostException|Unknown host|Temporary failure in name resolution"
+    r"|status(?: code)?: ?(?:429|5\d\d)|No space left on device",
+    re.MULTILINE | re.IGNORECASE,
+)
+ASSERTION_PROBLEMS = {
+    "missing": "沒有任何斷言，受測程式寫錯也會通過。請驗證具體的值、例外或互動。",
+    "constant": "斷言只比較常數或同一個變數，永遠成立。請比較受測程式的實際結果。",
+    "not-null-only": "只檢查非 null。請驗證具體的值。",
+    "swallowed": "攔截了斷言錯誤，失敗也不會被發現。請移除這個 catch。",
+}
 MINIMUM_LINE_COVERAGE_PERCENT = 80
 # 只在專案沒有指定 JaCoCo 版本時使用。
 DEFAULT_JACOCO_VERSION = "0.8.15"
@@ -53,8 +73,6 @@ GROOVY_TEST_GOALS = {
 MUTATION_TIMEOUT_SECONDS = 1_200
 MUTATION_WORKERS = min(4, os.cpu_count() or 1)
 JAVA_TOOLS = Path(__file__).resolve().parent / "java"
-# 一次只回報少量缺口，讓小模型能逐一處理；其餘在下次驗證時回報。
-MAXIMUM_REPORTED_SURVIVORS = 10
 MUTATION_HINTS = {
     "界線值": "補一個輸入剛好等於界線值的案例。",
     "相等條件": "補一個相等與一個不相等的案例，並驗證兩者結果不同。",
@@ -359,7 +377,36 @@ def run_maven(project: Path, candidate_class: str) -> dict[str, Any]:
         "exit_code": result.returncode,
         "timed_out": result.returncode == 124,
         "maven_errors": "\n".join(line for line in output_lines if "[ERROR]" in line),
+        "output": result.stdout + result.stderr,
     }
+
+
+def environment_problem(output: str) -> str | None:
+    """回傳第一行顯示環境問題的訊息；已經開始編譯測試時視為測試本身的問題。"""
+    if ".java:[" in output:
+        return None
+    return next(
+        (line.strip() for line in output.splitlines() if ENVIRONMENT_PROBLEM.search(line)),
+        None,
+    )
+
+
+def run_maven_with_retries(target: Target) -> tuple[dict[str, Any], str | None]:
+    """環境問題自動重試；回傳最後一次結果，以及仍未排除的環境問題。"""
+    for delay in (*ENVIRONMENT_RETRY_DELAYS, None):
+        clear_maven_outputs(target.worktree)
+        maven = run_maven(target.worktree, target.candidate_class)
+        if maven["exit_code"] in (0, 124, 130) or surefire_failures(
+            target.worktree, target.candidate_class, target.target_class
+        )["failures"]:
+            return maven, None
+        problem = environment_problem(maven["output"])
+        if problem is None or delay is None:
+            return maven, problem
+        time.sleep(delay)
+        if cancelled():
+            return {**maven, "exit_code": 130}, None
+    raise AssertionError("重試迴圈一定會回傳")
 
 
 def _source_locations(
@@ -627,6 +674,30 @@ def unexecuted_cases(
     return [case["id"] for case in data["test_cases"] if case["id"] not in located]
 
 
+def check_assertions(target: Target, reports: list[str]) -> tuple[int, list[dict[str, Any]]]:
+    """回傳有效斷言總數，以及沒有真正驗證行為的測試。"""
+    java, _ = maven_test_environment(target.worktree, reports[0])
+    result = run_command(
+        [str(java), str(JAVA_TOOLS / "TestAssertionChecker.java"), target.test_file],
+        cwd=target.worktree,
+        timeout=MAVEN_TIMEOUT_SECONDS,
+        env=child_environment(),
+    )
+    if result.returncode != 0:
+        raise RequestError(f"無法檢查候選測試的斷言：{result.stderr.strip()[-2_000:]}")
+    executed = executed_methods(target.worktree, reports)
+    assertions = 0
+    weak: list[dict[str, Any]] = []
+    for line in result.stdout.splitlines():
+        method, number, count, problem = line.split("\t")
+        assertions += int(count)
+        if problem and method in executed:
+            weak.append(
+                {"test": method, "line": int(number), "problem": ASSERTION_PROBLEMS[problem]}
+            )
+    return assertions, weak
+
+
 def run_mutation_tests(target: Target, report_name: str) -> dict[str, Any]:
     java, classpath = maven_test_environment(target.worktree, report_name)
     source = PurePosixPath("src/main/java", *target.target_class.split("."))
@@ -668,7 +739,7 @@ def run_mutation_tests(target: Target, report_name: str) -> dict[str, Any]:
         "detected": report["killed"] + report["timed_out"],
         "timed_out": report["timed_out"],
         "survived": len(survivors),
-        "survivors": survivors[:MAXIMUM_REPORTED_SURVIVORS],
+        "survivors": survivors,
     }
 
 
@@ -702,8 +773,7 @@ def validate(target: Target, data: dict[str, Any]) -> dict[str, Any]:
             target,
             unexpected_files=unexpected,
         )
-    clear_maven_outputs(target.worktree)
-    maven = run_maven(target.worktree, target.candidate_class)
+    maven, problem = run_maven_with_retries(target)
 
     validation: dict[str, Any] = {
         key: maven[key] for key in ("command", "exit_code", "timed_out")
@@ -712,6 +782,15 @@ def validate(target: Target, data: dict[str, Any]) -> dict[str, Any]:
         return failure("cancelled", "單元測試工作已取消。", target, validation)
     if maven["timed_out"]:
         return failure("validation-timeout", "Maven 驗證逾時。", target, validation)
+    if problem is not None:
+        return failure(
+            "environment-failed",
+            f"Maven 因下載或網路問題無法執行，已自動重試 {len(ENVIRONMENT_RETRY_DELAYS)} 次仍失敗，"
+            f"不是候選測試的錯誤，也不計入修正次數。請停止並回報：{problem}",
+            target,
+            validation,
+            maven_output=maven["output"],
+        )
     if maven["exit_code"] != 0:
         failures = surefire_failures(
             target.worktree, target.candidate_class, target.target_class
@@ -728,9 +807,10 @@ def validate(target: Target, data: dict[str, Any]) -> dict[str, Any]:
         if not maven["maven_errors"]:
             return failure(
                 "validation-tool-failed",
-                "Maven 失敗，但沒有 Surefire 失敗報告或可用編譯診斷；請停止重試並回報。",
+                "Maven 失敗，但沒有 Surefire 失敗報告或可用編譯診斷；請停止重試並回報 maven_output。",
                 target,
                 validation,
+                maven_output=maven["output"],
             )
         return failure(
             "maven-failed",
@@ -739,6 +819,7 @@ def validate(target: Target, data: dict[str, Any]) -> dict[str, Any]:
             validation,
             diagnostic_field="maven_errors",
             maven_errors=maven["maven_errors"],
+            maven_output=maven["output"],
         )
 
     summary = test_summary(target.worktree, target.candidate_class)
@@ -746,7 +827,8 @@ def validate(target: Target, data: dict[str, Any]) -> dict[str, Any]:
     if summary["tests"] == 0 or summary["skipped"]:
         return failure(
             "candidate-not-executed",
-            "Maven 成功，但候選測試沒有全部實際執行。",
+            f"Maven 成功，但候選測試沒有全部實際執行：找到 {summary['tests']} 個，"
+            f"其中 {summary['skipped']} 個被跳過。",
             target,
             validation,
         )
@@ -761,6 +843,18 @@ def validate(target: Target, data: dict[str, Any]) -> dict[str, Any]:
             target,
             validation,
             missing_test_cases=missing,
+        )
+    try:
+        validation["assertions"], weak = check_assertions(target, summary["reports"])
+    except RequestError as exc:
+        return failure("validation-tool-failed", str(exc), target, validation)
+    if weak:
+        return failure(
+            "weak-tests",
+            f"{len(weak)} 個測試沒有真正驗證行為，請依 weak_tests 修正。",
+            target,
+            validation,
+            weak_tests=weak,
         )
     try:
         coverage = coverage_summary(target.worktree, target.target_class)
@@ -816,9 +910,36 @@ def maximum_attempts() -> int:
     return int(value)
 
 
+def removed_cases(previous: list[dict[str, Any]], data: dict[str, Any]) -> list[str]:
+    """案例可以修正內容，但不能為了通過驗證而刪掉。"""
+    current = {case["id"] for case in data["test_cases"]}
+    known = {case_id for record in previous for case_id in record["case_ids"]}
+    return sorted(known - current)
+
+
+def archive_attempt(
+    target: Target, attempt: int, test_content: bytes | None, result: dict[str, Any]
+) -> None:
+    """保存未精簡的結果與原始輸出，供人工除錯與實驗比較。"""
+    directory = validation_log(target.worktree).parent / OUTPUT_DIRECTORY / f"{attempt:03d}"
+    directory.mkdir(parents=True, exist_ok=True)
+    complete = {key: value for key, value in result.items() if key != "maven_output"}
+    (directory / "result.json").write_text(
+        json.dumps(complete, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    if "maven_output" in result:
+        (directory / "maven.log").write_text(result["maven_output"], encoding="utf-8")
+    if test_content is not None:
+        (directory / PurePosixPath(target.test_file).name).write_bytes(test_content)
+    reports = target.worktree / "target/surefire-reports"
+    if reports.is_dir():
+        shutil.copytree(reports, directory / "surefire-reports", dirs_exist_ok=True)
+
+
 def attempt_record(
     attempt: int,
     target: Target,
+    case_ids: list[str],
     test_sha256: str | None,
     result: dict[str, Any],
     seconds: float,
@@ -830,6 +951,8 @@ def attempt_record(
         "seconds": round(seconds, 1),
         "target_class": target.target_class,
         "test_sha256": test_sha256,
+        "case_ids": case_ids,
+        "feedback_mode": feedback_mode(),
         "status": result["status"],
     }
     if "surefire_failures" in result:
@@ -840,6 +963,10 @@ def attempt_record(
         record["line_coverage_percent"] = validation["coverage"]["percent"]
     if "mutation" in validation:
         record["mutation"] = validation["mutation"]
+    if "assertions" in validation:
+        record["assertions"] = validation["assertions"]
+    if "mutation_survivors" in result:
+        record["mutation_survivors"] = result["mutation_survivors"]
     return record
 
 
@@ -847,30 +974,50 @@ def validate_attempt(target: Target, data: dict[str, Any]) -> dict[str, Any]:
     """執行一次驗證並記錄結果；達到次數上限後不再執行。"""
     maximum = maximum_attempts()
     previous = read_validations(target.worktree)
-    used = sum(record["status"] != "cancelled" for record in previous)
-    if used >= maximum:
+    used = sum(record["status"] not in UNCOUNTED_STATUSES for record in previous)
+    # 不計入修正次數的失敗也要有終點，避免代理無止盡重試。
+    if used >= maximum or len(previous) >= 2 * maximum:
         return failure(
             "attempt-limit-reached",
-            f"已驗證 {used} 次，達到上限 {maximum} 次；請停止並回報最後一次的失敗原因。",
+            f"已驗證 {len(previous)} 次，其中 {used} 次計入上限 {maximum} 次；請停止並回報最後一次的失敗原因。",
             target,
             attempts={"used": used, "maximum": maximum, "remaining": 0},
         )
 
     # 執行前先取雜湊：驗證期間若有人改檔，發布時就會比對不符。
     test_file = target.worktree / target.test_file
-    test_sha256 = content_hash(test_file) if test_file.is_file() else None
+    test_content = test_file.read_bytes() if test_file.is_file() else None
     started = time.monotonic()
+    removed = removed_cases(previous, data)
     try:
-        result = validate(target, data)
+        if removed:
+            result = failure(
+                "test-cases-removed",
+                "先前驗證過的案例不得刪除，請補回並修正其內容：" + ", ".join(removed),
+                target,
+                removed_test_cases=removed,
+            )
+        else:
+            result = validate(target, data)
     except (RequestError, WorktreeError, OSError, UnicodeError) as exc:
         status = "cancelled" if cancelled() else "validation-failed"
         result = failure(status, str(exc), target)
-    if result["status"] != "cancelled":
+    if result["status"] not in UNCOUNTED_STATUSES:
         used += 1
     append_validation(
         target.worktree,
-        attempt_record(used, target, test_sha256, result, time.monotonic() - started),
+        attempt_record(
+            used,
+            target,
+            [case["id"] for case in data["test_cases"]],
+            None if test_content is None else hashlib.sha256(test_content).hexdigest(),
+            result,
+            time.monotonic() - started,
+        ),
     )
+    archive_attempt(target, len(previous) + 1, test_content, result)
+    if "maven_output" in result:
+        result["maven_output"] = result["maven_output"].strip()[-MAVEN_OUTPUT_TAIL:]
     result["attempts"] = {
         "used": used,
         "maximum": maximum,
@@ -886,12 +1033,15 @@ def main() -> int:
     args = parser.parse_args()
     target: Target | None = None
     try:
+        mode = feedback_mode()
         repo = Path(args.repo).resolve()
         data = json.load(sys.stdin)
         target = load_target(repo, data)
         result = validate_attempt(target, data)
         successful = result["status"] == "validation-passed"
-    except (RequestError, WorktreeError, OSError, UnicodeError) as exc:
+        if mode == CONCISE:
+            result = concise_result(result, target.worktree)
+    except (RequestError, WorktreeError, FeedbackError, OSError, UnicodeError) as exc:
         result: dict[str, Any] = {
             "status": "cancelled" if cancelled() else "validation-failed",
             "message": str(exc),

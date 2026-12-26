@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -18,6 +19,7 @@ from validate_unit_test import (
     JAVA_TOOLS,
     RequestError,
     Target,
+    check_assertions,
     child_environment,
     run_maven,
     run_mutation_tests,
@@ -28,7 +30,12 @@ from validate_unit_test import (
     validate,
     validate_attempt,
 )
-from unit_test_worktree import WorktreeError, read_validations, resolve_worktree
+from unit_test_worktree import (
+    WorktreeError,
+    read_validations,
+    resolve_worktree,
+    validation_log,
+)
 
 CASES = {
     "test_cases": [
@@ -127,7 +134,7 @@ class ValidateUnitTestDiagnosticsTest(unittest.TestCase):
 
             def failed_maven(*_args: object, **_kwargs: object) -> dict[str, object]:
                 self.write_report(root)
-                return {"command": "mvn test", "exit_code": 1, "timed_out": False, "maven_errors": "[ERROR] test failed"}
+                return {"command": "mvn test", "exit_code": 1, "timed_out": False, "maven_errors": "[ERROR] test failed", "output": ""}
 
             with patch(
                 "validate_unit_test.run_maven",
@@ -153,7 +160,7 @@ class ValidateUnitTestDiagnosticsTest(unittest.TestCase):
 
             with patch(
                 "validate_unit_test.run_maven",
-                return_value={"command": "mvn test", "exit_code": 1, "timed_out": False, "maven_errors": "[ERROR] cannot find symbol"},
+                return_value={"command": "mvn test", "exit_code": 1, "timed_out": False, "maven_errors": "[ERROR] cannot find symbol", "output": "[ERROR] cannot find symbol"},
             ):
                 result = validate(
                     target,
@@ -246,6 +253,7 @@ class MutationStatusTest(unittest.TestCase):
                     return_value={"tests": 1, "skipped": 0, "reports": ["TEST-example.FooTest.xml"]},
                 ),
                 patch("validate_unit_test.unexecuted_cases", return_value=[]),
+                patch("validate_unit_test.check_assertions", return_value=(1, [])),
                 patch("validate_unit_test.coverage_summary", return_value={"passed": True}),
                 patch("validate_unit_test.run_mutation_tests", **behavior),
             ):
@@ -318,6 +326,30 @@ class AttemptLimitTest(unittest.TestCase):
         result, _ = self.attempt({"status": "test-failed"})
         self.assertEqual(result["attempts"]["used"], 1)
 
+    def test_environment_failures_are_free_but_not_endless(self) -> None:
+        for _ in range(4):
+            result, _ = self.attempt({"status": "environment-failed"})
+            self.assertEqual(result["attempts"]["used"], 0)
+        result, calls = self.attempt({"status": "validation-passed"})
+        self.assertEqual((result["status"], calls), ("attempt-limit-reached", 0))
+
+    def test_previous_cases_cannot_be_dropped(self) -> None:
+        cases = {"test_cases": [*CASES["test_cases"], {**CASES["test_cases"][0], "id": "UT-002"}]}
+        with patch("validate_unit_test.validate", return_value={"status": "test-failed"}):
+            validate_attempt(self.target, cases)
+        result, calls = self.attempt({"status": "validation-passed"})
+        self.assertEqual((result["status"], calls), ("test-cases-removed", 0))
+        self.assertEqual(result["removed_test_cases"], ["UT-002"])
+
+    def test_complete_output_is_archived_outside_the_worktree(self) -> None:
+        write(self.target.worktree / self.target.test_file, "// UT-001\n")
+        self.attempt({"status": "maven-failed", "maven_output": "x" * 9_000})
+        directory = validation_log(self.target.worktree).parent / "opencode-unit-test-output/001"
+        self.assertEqual(len((directory / "maven.log").read_text(encoding="utf-8")), 9_000)
+        self.assertEqual((directory / "FooTest.java").read_text(encoding="utf-8"), "// UT-001\n")
+        saved = json.loads((directory / "result.json").read_text(encoding="utf-8"))
+        self.assertEqual(saved["status"], "maven-failed")
+
     def test_record_keeps_measurements_for_comparison(self) -> None:
         mutation = {"total": 5, "detected": 4, "timed_out": 0, "survived": 1}
         self.attempt(
@@ -369,6 +401,91 @@ class ChildEnvironmentTest(unittest.TestCase):
             seen = (root / "seen.txt").read_text(encoding="utf-8")
         self.assertIn("PATH=", seen)
         self.assertNotIn("secret", seen)
+
+
+class EnvironmentRetryTest(unittest.TestCase):
+    FAILED_DOWNLOAD = "wget: Failed to fetch https://repo.maven.apache.org/maven.zip"
+
+    def run_with(self, *outputs: str) -> tuple[dict[str, object], int]:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            target = foo_target(root)
+            write(root / target.test_file, "// UT-001\n")
+            results = [
+                {
+                    "command": "mvn test",
+                    "exit_code": 1,
+                    "timed_out": False,
+                    "maven_errors": "\n".join(x for x in output.splitlines() if "[ERROR]" in x),
+                    "output": output,
+                }
+                for output in outputs
+            ]
+            with (
+                patch("validate_unit_test.unexpected_changes", return_value=[]),
+                patch("validate_unit_test.time.sleep"),
+                patch("validate_unit_test.run_maven", side_effect=results) as maven,
+            ):
+                return validate(target, CASES), maven.call_count
+
+    def test_download_failure_is_retried_and_reported_with_its_cause(self) -> None:
+        result, calls = self.run_with(*[self.FAILED_DOWNLOAD] * 3)
+        self.assertEqual((result["status"], calls), ("environment-failed", 3))
+        self.assertIn("Failed to fetch", str(result["message"]))
+
+    def test_recovered_download_continues_with_the_real_result(self) -> None:
+        compile_error = "[ERROR] /p/FooTest.java:[3,5] cannot find symbol"
+        result, calls = self.run_with(self.FAILED_DOWNLOAD, compile_error)
+        self.assertEqual((result["status"], calls), ("maven-failed", 2))
+
+    def test_test_problem_is_not_retried(self) -> None:
+        output = "[ERROR] /p/FooTest.java:[3,5] cannot find symbol\nConnection refused"
+        result, calls = self.run_with(output)
+        self.assertEqual((result["status"], calls), ("maven-failed", 1))
+
+    def test_unknown_failure_keeps_the_output(self) -> None:
+        result, _ = self.run_with("Segmentation fault")
+        self.assertEqual(result["status"], "validation-tool-failed")
+        self.assertEqual(result["maven_output"], "Segmentation fault")
+
+
+@unittest.skipUnless(shutil.which("javac"), "需要 JDK")
+class AssertionCheckTest(unittest.TestCase):
+    def test_only_tests_without_real_assertions_are_reported(self) -> None:
+        source = """class FooTest {
+            void exact() { assertThat(foo.x()).isEqualTo(1); }
+            void interaction() { verify(port, never()).go(any()); }
+            void exception() { assertThatThrownBy(() -> foo.x()).isInstanceOf(X.class); }
+            void noThrow() { assertThatCode(() -> foo.x()).doesNotThrowAnyException(); }
+            void viaHelper() { check(1); }
+            private void check(int value) { assertEquals(value, foo.x()); }
+            void rethrows() { try { assertEquals(1, foo.x()); } catch (Throwable e) { throw e; } }
+
+            void none() { foo.x(); when(port.y()).thenReturn(1); }
+            void dangling() { assertThat(foo.x()); }
+            void constant() { foo.x(); assertThat(true).isTrue(); assertEquals(1, 1); }
+            void sameVariable() { int r = foo.x(); assertThat(r).as("r").isEqualTo(r); }
+            void notNull() { assertThat(foo.x()).isNotNull(); assertNotNull(foo.x()); }
+            void swallowed() { try { assertEquals(1, foo.x()); } catch (AssertionError e) { } }
+            void notExecuted() { }
+        }"""
+        good = ["exact", "interaction", "exception", "noThrow", "viaHelper", "rethrows"]
+        weak = ["none", "dangling", "constant", "sameVariable", "notNull", "swallowed"]
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            target = foo_target(root)
+            write(root / target.test_file, source)
+            java_home = Path(shutil.which("javac") or "").resolve().parents[1]
+            names = "".join(f'<testcase name="{name}"/>' for name in good + weak)
+            write(
+                root / "target/surefire-reports/r.xml",
+                f'<testsuite><properties><property name="java.home" value="{java_home}"/>'
+                '<property name="surefire.test.class.path" value="/m/junit-platform-launcher-1.jar"/>'
+                f"</properties>{names}</testsuite>",
+            )
+            assertions, reported = check_assertions(target, ["r.xml"])
+        self.assertEqual([item["test"] for item in reported], weak)
+        self.assertGreater(assertions, 0)
 
 
 class ResolveWorktreeTest(unittest.TestCase):
