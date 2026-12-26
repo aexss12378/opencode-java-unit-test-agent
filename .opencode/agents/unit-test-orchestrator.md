@@ -26,6 +26,7 @@ permission:
   question: deny
   rank_unit_test_targets: allow
   prepare_unit_test_workspaces: allow
+  read_unit_test_context: deny
   validate_unit_test: deny
   publish_unit_test: deny
 ---

@@ -1,4 +1,4 @@
-"""限制 /unit-test 兩個代理的檔案與工具範圍；其他代理只擋驗證與發布工具。
+"""限制 /unit-test 兩個代理的檔案與工具範圍；其他代理只擋子代理專用的工具。
 
 子代理 frontmatter 的 permissionMode 會被主對話的 acceptEdits、auto 等模式蓋過，
 所以路徑限制必須放在這裡。任何例外都以非零結束，由 settings.json 轉成拒絕。
@@ -21,9 +21,11 @@ ORCHESTRATOR_TOOLS = {
     f"{MCP_PREFIX}prepare_unit_test_workspaces",
 }
 WORKER_TOOLS = {
+    f"{MCP_PREFIX}read_unit_test_context",
     f"{MCP_PREFIX}validate_unit_test",
     f"{MCP_PREFIX}publish_unit_test",
 }
+SOURCE_PATH = re.compile(r"(?:.+/)?src/main/java/.+")
 TEST_PATH = re.compile(r"unit-test-worktrees/[^/]+/src/test/.+")
 
 
@@ -58,12 +60,16 @@ def decide(data: dict[str, Any], root: Path) -> tuple[str, str] | None:
     if tool in WORKER_TOOLS:
         if agent == WORKER:
             return "allow", ""
-        return "deny", "只有 unit-test 子代理可以驗證與發布測試。"
+        return "deny", "只有 unit-test 子代理可以使用這個工具。"
     if agent not in (WORKER, ORCHESTRATOR):
         return None
 
     arguments = data["tool_input"]
     cwd = Path(data["cwd"])
+    if agent == WORKER and tool == "Read":
+        path = relative_path(root, cwd, arguments["file_path"])
+        if path and SOURCE_PATH.fullmatch(path):
+            return "deny", "正式原始碼請改用 read_unit_test_context 讀取。"
     if tool in ("Read", "Glob", "Grep"):
         return decide_read(tool, arguments, root, cwd)
     if agent == WORKER and tool in ("Edit", "Write"):
