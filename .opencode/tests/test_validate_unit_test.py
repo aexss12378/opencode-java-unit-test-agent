@@ -708,6 +708,42 @@ class MutationToolTest(unittest.TestCase):
         self.assertEqual(result["survivors"], [])
         self.assertGreater(result["total"], 0)
 
+    def test_skipped_check_is_reported_when_no_test_reaches_it(self) -> None:
+        source = """package example;
+
+public final class Foo {
+    public int limit(int value) {
+        return checked(value);
+    }
+
+    private int checked(int value) {
+        if (value < 0) {
+            throw new IllegalArgumentException();
+        }
+        return value;
+    }
+}
+"""
+        test = """package example;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+import org.junit.jupiter.api.Test;
+
+class FooTest {
+    @Test
+    void valid() {
+        assertEquals(5, new Foo().limit(5));
+    }
+}
+"""
+        with patch.dict(globals(), {"FOO": source}):
+            survivors = self.mutate(test)["survivors"]
+        self.assertIn(
+            (5, "略過呼叫", "checked(value)", "value"),
+            [(x["line"], x["operator"], x["original"], x["mutated"]) for x in survivors],
+        )
+
     def test_every_operator_has_a_hint(self) -> None:
         source = (JAVA_TOOLS / "MutationTester.java").read_text(encoding="utf-8")
         for operator in MUTATION_HINTS:
