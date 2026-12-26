@@ -73,11 +73,7 @@ class JavaEnvironment:
         }
 
     def summary(self) -> dict[str, object]:
-        result: dict[str, object] = {
-            "required_version": self.required,
-            "jdk_version": self.version,
-            "java_home": str(self.home),
-        }
+        result: dict[str, object] = {"jdk_version": self.version}
         if self.plugin_upgrades:
             result["plugin_upgrades"] = [
                 {
