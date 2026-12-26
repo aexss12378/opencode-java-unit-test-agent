@@ -28,8 +28,6 @@ GROOVY_TEST_GOALS = {
     "generateTestStubs",
     "removeTestStubs",
 }
-# 比對不到任何檔案，等於不編譯這個模組的測試。
-NO_TESTS = "opencode/none.java"
 
 
 class Pom:
@@ -91,6 +89,12 @@ class Pom:
         container = ET.SubElement(configuration, self.tag("testIncludes"))
         for include in includes:
             ET.SubElement(container, self.tag("testInclude")).text = include
+        self.skip_groovy_tests()
+
+    def compile_no_tests(self) -> None:
+        """不用 testIncludes：舊版 maven-compiler-plugin 找不到符合的檔案時會編譯全部測試。"""
+        configuration = self.ensure(self.plugin(COMPILER_PLUGIN), "configuration")
+        self.ensure(configuration, "skip").text = "true"
         self.skip_groovy_tests()
 
     def skip_groovy_tests(self) -> None:
@@ -192,7 +196,7 @@ def isolated_build(
         for other in directories:
             if other != directory and (other / TEST_ROOT).is_dir():
                 poms[other / "pom.xml"] = Pom(other / "pom.xml")
-                poms[other / "pom.xml"].compile_only([NO_TESTS])
+                poms[other / "pom.xml"].compile_no_tests()
     with replaced_poms(poms):
         yield root, [
             "-f",

@@ -142,7 +142,9 @@ class ProjectShapesTest(unittest.TestCase):
         write(
             self.root / "pom.xml",
             pom("parent", test_library=None, extra="<packaging>pom</packaging><modules>"
-                "<module>common</module><module>services/app</module></modules>"),
+                "<module>common</module><module>services/app</module></modules>")
+            # 舊版 maven-compiler-plugin 找不到指定的測試檔時會編譯全部測試。
+            .replace("<version>3.13.0</version>", "<version>3.8.1</version>"),
         )
         write(self.root / "common/pom.xml", pom("common", parent="parent"))
         write(

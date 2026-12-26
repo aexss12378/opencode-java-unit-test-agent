@@ -42,12 +42,13 @@ def junit_annotation(classpath: str, place: str) -> str:
     )
 
 
-def probe_source(target: Target, annotation: str) -> str:
+def probe_source(target: Target, annotation: str | None = None) -> str:
     package = target.candidate_class.rpartition(".")[0]
     header = f"package {package};\n\n" if package else ""
     return (
         f"{header}public class {PROBE_NAME}Test {{\n"
-        f"    @{annotation}\n    public void runs() {{\n    }}\n}}\n"
+        + (f"    @{annotation}\n" if annotation else "")
+        + "    public void runs() {\n    }\n}\n"
     )
 
 
@@ -81,21 +82,23 @@ def probe(worktree: Path, module: PurePosixPath, target_class: str, java: JavaEn
         module=module,
     )
     place = "專案" if module == PurePosixPath(".") else f"模組 {module} "
-    with tempfile.TemporaryDirectory(prefix="opencode-probe-") as work:
-        output = Path(work) / "classpath.txt"
-        run(
-            target,
-            java,
-            f"{place}在還沒加入任何測試時就無法編譯，請先讓專案能以 Maven 建置",
-            ("test-compile", CLASSPATH_GOAL, f"-Dmdep.outputFile={output}"),
-        )
-        annotation = junit_annotation(output.read_text(encoding="utf-8"), place)
-
     path = worktree / target.test_file
     # 受測類別所在的套件可能還沒有測試目錄；試跑後不留下空目錄以外的東西。
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(probe_source(target, annotation), encoding="utf-8")
     try:
+        # 舊版 maven-compiler-plugin 找不到指定的測試檔時會編譯全部測試，所以先放一個沒有測試的類別。
+        path.write_text(probe_source(target), encoding="utf-8")
+        with tempfile.TemporaryDirectory(prefix="opencode-probe-") as work:
+            output = Path(work) / "classpath.txt"
+            run(
+                target,
+                java,
+                f"{place}在還沒加入任何測試時就無法編譯，請先讓專案能以 Maven 建置",
+                ("test-compile", CLASSPATH_GOAL, f"-Dmdep.outputFile={output}"),
+            )
+            annotation = junit_annotation(output.read_text(encoding="utf-8"), place)
+
+        path.write_text(probe_source(target, annotation), encoding="utf-8")
         run(target, java, f"{place}可以編譯，但無法執行一個空白測試")
         summary = surefire_summary(target.project, target.candidate_class)
         if summary["executed"] != 1:
@@ -106,7 +109,7 @@ def probe(worktree: Path, module: PurePosixPath, target_class: str, java: JavaEn
         except RequestError as exc:
             raise RequestError(f"{place}可以執行測試，但無法取得驗證需要的資料：{exc}") from exc
     finally:
-        path.unlink()
+        path.unlink(missing_ok=True)
 
 
 def probe_once(
