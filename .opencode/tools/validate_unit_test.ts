@@ -70,7 +70,7 @@ const caseText = (description: string) =>
 
 export default tool({
   description:
-    "在 prepare 建立的 detached worktree 中驗證單一 Java 型別測試檔，核對 Maven、Surefire 與 JaCoCo。",
+    "在 prepare 建立的 detached worktree 中驗證單一 Java 型別測試檔，核對 Maven、Surefire、JaCoCo，並以突變測試確認測試抓得到錯誤。",
   args: {
     target_class: tool.schema
       .string()

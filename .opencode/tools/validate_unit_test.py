@@ -17,7 +17,25 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 MAVEN_TIMEOUT_SECONDS = 600
+GIT_TIMEOUT_SECONDS = 120
 MINIMUM_LINE_COVERAGE_PERCENT = 80
+MUTATION_TIMEOUT_SECONDS = 1_200
+MUTATION_WORKERS = min(4, os.cpu_count() or 1)
+MUTATION_TOOLS = Path(__file__).resolve().parent / "mutation"
+# 一次只回報少量缺口，讓小模型能逐一處理；其餘在下次驗證時回報。
+MAXIMUM_REPORTED_SURVIVORS = 10
+MUTATION_HINTS = {
+    "界線值": "補一個輸入剛好等於界線值的案例。",
+    "相等條件": "補一個相等與一個不相等的案例，並驗證兩者結果不同。",
+    "算術運算": "使用會讓兩種運算得到不同結果的數值，並驗證確切結果。",
+    "相反運算": "使用會讓兩種運算得到不同結果的數值，並驗證確切結果。",
+    "忽略條件": "補一個只有這個條件成立（或不成立）的案例。",
+    "取位方式": "改用取位前後會不同的數值，例如第三位小數為 5 以上，並驗證確切結果。",
+    "移除呼叫": "驗證這個呼叫確實發生，且參數正確。",
+    "無條件執行": "在條件不成立的案例中，驗證這個呼叫沒有發生。",
+    "傳入參數": "驗證相依物件收到的確切參數值，不要使用 any() 或 anyString()。",
+    "回傳值": "驗證確切的回傳值。",
+}
 
 _ACTIVE_PROCESS: subprocess.Popen[str] | None = None
 _CANCEL_REQUESTED = False
@@ -142,6 +160,19 @@ def validate_candidate(target: Target, data: dict[str, Any]) -> None:
     missing_ids = [case["id"] for case in cases if case["id"] not in content]
     if missing_ids:
         raise RequestError("候選測試缺少案例編號：" + ", ".join(missing_ids))
+
+
+def unexpected_changes(target: Target) -> list[str]:
+    """列出候選測試檔以外的變更；這些變更可能讓驗證結果失真。"""
+    result = run_command(
+        ["git", "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"],
+        cwd=target.worktree,
+        timeout=GIT_TIMEOUT_SECONDS,
+    )
+    if result.returncode != 0:
+        raise RequestError(f"無法檢查工作樹變更：{result.stderr.strip()[-2_000:]}")
+    paths = [entry[3:] for entry in result.stdout.split("\0") if entry]
+    return [path for path in paths if path != target.test_file]
 
 
 def validation_pom(project: Path, candidate_class: str) -> Path:
@@ -431,6 +462,92 @@ def coverage_summary(project: Path, target_class: str) -> dict[str, Any]:
     }
 
 
+def test_runtime(project: Path, report_name: str) -> tuple[Path, str]:
+    """從 Surefire 報告取得剛才執行測試的 JDK 與 classpath，避免再啟動一次 Maven。"""
+    try:
+        root = ET.parse(project / "target/surefire-reports" / report_name).getroot()
+    except (ET.ParseError, OSError) as exc:
+        raise RequestError(f"無法解析 Maven 測試報告：{report_name}") from exc
+    properties = {
+        node.attrib.get("name"): node.attrib.get("value", "")
+        for node in root.iter()
+        if node.tag.rsplit("}", 1)[-1] == "property"
+    }
+    java_home = properties.get("java.home")
+    classpath = properties.get("surefire.test.class.path")
+    if not java_home or not classpath:
+        raise RequestError("Surefire 報告沒有 java.home 或測試 classpath")
+
+    entries = [entry for entry in classpath.split(os.pathsep) if entry]
+    if not any(Path(entry).name.startswith("junit-platform-launcher-") for entry in entries):
+        # Surefire 會自行下載與 engine 同版本的 launcher，但不列入測試 classpath。
+        engine = next(
+            (
+                Path(entry)
+                for entry in entries
+                if Path(entry).name.startswith("junit-platform-engine-")
+            ),
+            None,
+        )
+        if engine is None:
+            raise RequestError("突變測試只支援以 JUnit Platform（JUnit 5）執行的測試")
+        version = engine.parent.name
+        launcher = (
+            engine.parents[2]
+            / "junit-platform-launcher"
+            / version
+            / f"junit-platform-launcher-{version}.jar"
+        )
+        if not launcher.is_file():
+            raise RequestError(f"本機 Maven 儲存庫找不到 junit-platform-launcher {version}")
+        entries.append(str(launcher))
+    return Path(java_home) / "bin/java", os.pathsep.join(entries)
+
+
+def run_mutation_tests(target: Target, report_name: str) -> dict[str, Any]:
+    java, classpath = test_runtime(target.worktree, report_name)
+    source = PurePosixPath("src/main/java", *target.target_class.split("."))
+    with tempfile.TemporaryDirectory(prefix="opencode-mutation-") as work:
+        result = run_command(
+            [
+                str(java),
+                "-cp",
+                classpath,
+                str(MUTATION_TOOLS / "MutationTester.java"),
+                f"{source}.java",
+                target.target_class,
+                target.candidate_class,
+                classpath,
+                work,
+                str(MUTATION_WORKERS),
+                str(MUTATION_TOOLS / "MutationTestRunner.java"),
+            ],
+            cwd=target.worktree,
+            timeout=MUTATION_TIMEOUT_SECONDS,
+        )
+    if result.returncode in (124, 130):
+        return {"exit_code": result.returncode}
+    try:
+        report = json.loads(result.stdout)
+    except json.JSONDecodeError as exc:
+        detail = result.stderr.strip()[-2_000:]
+        raise RequestError(f"突變測試沒有回傳有效結果：{detail}") from exc
+    if "error" in report:
+        raise RequestError(report["error"])
+    survivors = [
+        {**survivor, "hint": MUTATION_HINTS[survivor["operator"]]}
+        for survivor in report["survivors"]
+    ]
+    return {
+        "exit_code": 0,
+        "total": report["total"],
+        "detected": report["killed"] + report["timed_out"],
+        "timed_out": report["timed_out"],
+        "survived": len(survivors),
+        "survivors": survivors[:MAXIMUM_REPORTED_SURVIVORS],
+    }
+
+
 def failure(
     status: str,
     message: str,
@@ -453,6 +570,14 @@ def failure(
 
 def validate(target: Target, data: dict[str, Any]) -> dict[str, Any]:
     validate_candidate(target, data)
+    unexpected = unexpected_changes(target)
+    if unexpected:
+        return failure(
+            "unexpected-file-changes",
+            "工作樹有候選測試檔以外的變更，無法信任驗證結果；請停止並回報。",
+            target,
+            unexpected_files=unexpected,
+        )
     clear_maven_outputs(target.worktree)
     maven = run_maven(target.worktree, target.candidate_class)
 
@@ -514,9 +639,31 @@ def validate(target: Target, data: dict[str, Any]) -> dict[str, Any]:
             validation,
         )
 
+    try:
+        mutation = run_mutation_tests(target, summary["reports"][0])
+    except RequestError as exc:
+        return failure("mutation-tool-failed", str(exc), target, validation)
+    exit_code = mutation.pop("exit_code")
+    if exit_code == 130:
+        return failure("cancelled", "單元測試工作已取消。", target, validation)
+    if exit_code == 124:
+        return failure("mutation-timeout", "突變測試逾時。", target, validation)
+    survivors = mutation.pop("survivors")
+    validation["mutation"] = mutation
+    if survivors:
+        return failure(
+            "mutation-survived",
+            f"故意改壞受測類別 {mutation['total']} 次，其中 {mutation['survived']} 次"
+            "候選測試仍全部通過，請依 mutation_survivors 補強。",
+            target,
+            validation,
+            diagnostic_field="mutation_survivors",
+            mutation_survivors=survivors,
+        )
+
     return {
         "status": "validation-passed",
-        "message": "候選測試已通過 Maven、Surefire 與 JaCoCo 驗證。",
+        "message": "候選測試已通過 Maven、Surefire、JaCoCo 與突變測試驗證。",
         "target_class": target.target_class,
         "test_file": target.test_file,
         "worktree": target.relative_worktree,
