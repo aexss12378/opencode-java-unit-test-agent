@@ -72,6 +72,7 @@ jobs:
           java-version: |
             ${{ matrix.java }}
             17
+          cache: maven
       - run: python3 .opencode/tests/test_java_environment.py -k ${{ matrix.test }}
         env:
           JAVA_VERSIONS_TEST: "1"

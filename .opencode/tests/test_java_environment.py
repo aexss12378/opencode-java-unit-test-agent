@@ -20,6 +20,7 @@ from java_environment import (
     SUREFIRE_PLUGIN,
     JavaEnvironment,
     JavaEnvironmentError,
+    inspect_project,
     jacoco_minimum,
     read_effective_pom,
     resolve_java,
@@ -138,6 +139,29 @@ class ResolveJavaTest(unittest.TestCase):
             self.resolve(21, [17, 8])
         with self.assertRaisesRegex(JavaEnvironmentError, "找不到任何 JDK"):
             self.resolve(11, [])
+
+
+class InspectProjectTest(unittest.TestCase):
+    def inspect_with(self, *outcomes: tuple[int, str]) -> tuple[object, int]:
+        remaining = list(outcomes)
+
+        def run(command: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+            code, error = remaining.pop(0)
+            if code == 0:
+                output = next(x for x in command if x.startswith("-Doutput="))
+                write(Path(output.removeprefix("-Doutput=")), "<project/>")
+            return subprocess.CompletedProcess(command, code, "", error)
+
+        with patch("java_environment.time.sleep"):
+            return inspect_project(Path("/project"), Path("/jdk"), run), len(remaining)
+
+    def test_download_failure_is_retried(self) -> None:
+        result, remaining = self.inspect_with((1, "wget: Failed to fetch https://x"), (0, ""))
+        self.assertEqual((result, remaining), ((None, {}), 0))
+
+    def test_other_failures_are_not_retried(self) -> None:
+        with self.assertRaisesRegex(JavaEnvironmentError, "Non-parseable POM"):
+            self.inspect_with((1, "[ERROR] Non-parseable POM"))
 
 
 # 每個版本使用該版才有的語法，選錯較舊的 JDK 就無法編譯。

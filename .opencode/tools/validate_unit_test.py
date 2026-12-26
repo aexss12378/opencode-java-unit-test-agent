@@ -19,7 +19,13 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from java_environment import JavaEnvironment, JavaEnvironmentError, resolve_java
+from java_environment import (
+    ENVIRONMENT_RETRY_DELAYS,
+    JavaEnvironment,
+    JavaEnvironmentError,
+    environment_problem,
+    resolve_java,
+)
 from unit_test_feedback import CONCISE, FeedbackError, concise_result, feedback_mode
 from unit_test_worktree import (
     GIT_TIMEOUT_SECONDS,
@@ -45,15 +51,7 @@ DEFAULT_MAXIMUM_ATTEMPTS = 10
 OUTPUT_DIRECTORY = "opencode-unit-test-output"
 MAVEN_OUTPUT_TAIL = 2_000
 # 下載或網路問題不是候選測試的錯，由工具自行等待後重試，不算進修正次數。
-ENVIRONMENT_RETRY_DELAYS = (5, 20)
-UNCOUNTED_STATUSES = {"cancelled", "environment-failed"}
-ENVIRONMENT_PROBLEM = re.compile(
-    r"Failed to fetch|Failed to validate Maven distribution|^(?:curl|wget): "
-    r"|Could not transfer artifact|Connection (?:refused|reset|timed out)|(?:Read|connect) timed out"
-    r"|UnknownHostException|Unknown host|Temporary failure in name resolution"
-    r"|status(?: code)?: ?(?:429|5\d\d)|No space left on device",
-    re.MULTILINE | re.IGNORECASE,
-)
+UNCOUNTED_STATUSES = {"cancelled", "environment-failed", "java-environment-failed"}
 ASSERTION_PROBLEMS = {
     "missing": "沒有任何斷言，受測程式寫錯也會通過。請驗證具體的值、例外或互動。",
     "constant": "斷言只比較常數或同一個變數，永遠成立。請比較受測程式的實際結果。",
@@ -393,16 +391,6 @@ def run_maven(project: Path, candidate_class: str, java: JavaEnvironment) -> dic
         "maven_errors": "\n".join(line for line in output_lines if "[ERROR]" in line),
         "output": result.stdout + result.stderr,
     }
-
-
-def environment_problem(output: str) -> str | None:
-    """回傳第一行顯示環境問題的訊息；已經開始編譯測試時視為測試本身的問題。"""
-    if ".java:[" in output:
-        return None
-    return next(
-        (line.strip() for line in output.splitlines() if ENVIRONMENT_PROBLEM.search(line)),
-        None,
-    )
 
 
 def run_maven_with_retries(
