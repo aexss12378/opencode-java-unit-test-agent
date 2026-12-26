@@ -116,7 +116,7 @@
 
     <rule name="SwallowedException" language="java" class="net.sourceforge.pmd.lang.rule.xpath.XPathRule"
           message="這個 catch 會讓沒丟出例外或丟錯例外時也通過。改用 assertThrows 或 assertThatThrownBy。">
-        <description>try 區塊正常結束時不會失敗，例外也被吃掉。攔截 AssertionError、Error、Throwable 由 TestAssertionChecker 檢查，這裡不重複。</description>
+        <description>try 區塊正常結束時不會失敗，例外也被吃掉。攔截 AssertionError、Error、Throwable 由 SwallowedAssertion 檢查，這裡不重複。</description>
         <priority>3</priority>
         <properties>
             <property name="xpath">
@@ -127,6 +127,63 @@
                         [not(Block//(ThrowStatement | ReturnStatement[*] | MethodCall[@MethodName = 'fail']))]
                         [not(some $name in CatchParameter/VariableId/@Name
                         satisfies Block//AssignmentExpression/VariableAccess[@Name = $name])]
+                ]]></value>
+            </property>
+        </properties>
+    </rule>
+
+    <rule name="SwallowedAssertion" language="java" class="net.sourceforge.pmd.lang.rule.xpath.XPathRule"
+          message="攔截了斷言錯誤，失敗也不會被發現。請移除這個 catch。">
+        <description>斷言失敗丟出的是 AssertionError，被攔截後測試仍會通過。重新丟出或在 catch 裡斷言不受限制。</description>
+        <priority>3</priority>
+        <properties>
+            <property name="xpath">
+                <value><![CDATA[
+                    //CatchClause
+                        [CatchParameter//ClassType[@SimpleName = ('Throwable', 'Error', 'AssertionError', 'AssertionFailedError')]]
+                        [not(Block//(ThrowStatement | MethodCall[matches(@MethodName, '^((assert|verify|fail|andExpect|should|expect).*|then)$')]))]
+                ]]></value>
+            </property>
+        </properties>
+    </rule>
+
+    <!--
+      $real 是自己就有有效斷言的方法。測試把斷言放在同一支檔案的輔助方法時也算數，
+      所以由 $real 開始，反覆加入「呼叫了名單內方法」的方法，次數等於方法數，保證加到完。
+    -->
+    <rule name="MissingAssertion" language="java" class="net.sourceforge.pmd.lang.rule.xpath.XPathRule"
+          message="測試沒有驗證受測程式的結果：沒有斷言、只比較常數或同一個變數，或只檢查非 null。請驗證具體的值、例外或互動。">
+        <description>受測程式寫錯，這個測試也會通過。</description>
+        <priority>3</priority>
+        <properties>
+            <property name="xpath">
+                <value><![CDATA[
+                    let $methods := //MethodDeclaration[Block],
+                        $real := $methods[
+                            ModifierList/Annotation[@SimpleName = 'Test']//MemberValuePair[@Name = 'expected']
+                            or Block//MethodCall
+                                [matches(@MethodName, '^((assert|verify|fail|andExpect|should|expect).*|then)$')]
+                                [@MethodName != 'assertNotNull']
+                                [if (@MethodName = 'assertThat' and count(ArgumentList/*) = 1) then
+                                    let $depth := count(ancestor::ArgumentList),
+                                        $checks := ancestor::MethodCall[count(ancestor::ArgumentList) = $depth]
+                                            [not(@MethodName = ('as', 'describedAs', 'withFailMessage', 'overridingErrorMessage'))],
+                                        $values := (ArgumentList | $checks/ArgumentList)/*
+                                    return exists($checks[@MethodName != 'isNotNull'])
+                                        and not(ArgumentList/VariableAccess/@Name = $checks/ArgumentList/VariableAccess/@Name)
+                                        and exists($values[not(self::NumericLiteral or self::StringLiteral or self::CharLiteral
+                                            or self::BooleanLiteral or self::NullLiteral)])
+                                else not(starts-with(@MethodName, 'assert') and ArgumentList/*)
+                                    or (exists(ArgumentList/*[not(self::NumericLiteral or self::StringLiteral or self::CharLiteral
+                                            or self::BooleanLiteral or self::NullLiteral)])
+                                        and not(ArgumentList/*[1][self::VariableAccess]/@Name = ArgumentList/*[2][self::VariableAccess]/@Name))]
+                        ],
+                        $asserting := fold-left($methods, $real/@Name/string(), function($names, $unused) {
+                            distinct-values(($names, $methods[Block//MethodCall
+                                [not(*[not(self::ArgumentList or self::ThisExpression)])][@MethodName = $names]]/@Name/string()))
+                        })
+                    return $methods[ModifierList/Annotation[matches(@SimpleName, '(Test|TestFactory|TestTemplate)$')]]
+                        [not(@Name = $asserting)]
                 ]]></value>
             </property>
         </properties>

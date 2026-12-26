@@ -40,7 +40,6 @@ from unit_test_records import (
     ValidationRecord,
     ValidationResult,
     ValidationStatus,
-    WeakTest,
 )
 from unit_test_rules import (
     check_combinations,
@@ -80,12 +79,6 @@ UNCOUNTED_STATUSES = {
     "java-environment-failed",
     # 只核對編號，還沒執行測試。
     "rules-not-covered",
-}
-ASSERTION_PROBLEMS = {
-    "missing": "沒有任何斷言，受測程式寫錯也會通過。請驗證具體的值、例外或互動。",
-    "constant": "斷言只比較常數或同一個變數，永遠成立。請比較受測程式的實際結果。",
-    "not-null-only": "只檢查非 null。請驗證具體的值。",
-    "swallowed": "攔截了斷言錯誤，失敗也不會被發現。請移除這個 catch。",
 }
 MINIMUM_LINE_COVERAGE_PERCENT = 80
 # 只在專案沒有指定 JaCoCo 版本時使用。
@@ -754,31 +747,6 @@ def executed_case_methods(target: Target, reports: list[str]) -> dict[str, list[
     return {case_id: methods for case_id, methods in located.items() if methods}
 
 
-def check_assertions(target: Target, reports: list[str]) -> tuple[int, list[WeakTest]]:
-    """回傳有效斷言總數，以及沒有真正驗證行為的測試。"""
-    java_home, _, _ = maven_test_environment(target.worktree, reports[0])
-    result = run_java_tool(
-        java_home,
-        "TestAssertionChecker",
-        [target.test_file],
-        cwd=target.worktree,
-        timeout=MAVEN_TIMEOUT_SECONDS,
-    )
-    if result.returncode != 0:
-        raise RequestError(f"無法檢查候選測試的斷言：{result.stderr.strip()[-2_000:]}")
-    executed = executed_methods(target.worktree, reports)
-    assertions = 0
-    weak: list[WeakTest] = []
-    for line in result.stdout.splitlines():
-        method, number, count, problem = line.split("\t")
-        assertions += int(count)
-        if problem and method in executed:
-            weak.append(
-                {"test": method, "line": int(number), "problem": ASSERTION_PROBLEMS[problem]}
-            )
-    return assertions, weak
-
-
 def target_source(target: Target) -> str:
     return f"{PurePosixPath('src/main/java', *target.target_class.split('.'))}.java"
 
@@ -1008,18 +976,6 @@ def validate(target: Target, data: dict[str, Any]) -> ValidationResult:
     brief = data.get("brief")
     validation["rule_tests"] = rule_tests(brief, data, case_methods)
     try:
-        validation["assertions"], weak = check_assertions(target, summary["reports"])
-    except RequestError as exc:
-        return failure("validation-tool-failed", str(exc), target, validation=validation)
-    if weak:
-        return failure(
-            "weak-tests",
-            f"{len(weak)} 個測試沒有真正驗證行為，請依 weak_tests 修正。",
-            target,
-            validation=validation,
-            weak_tests=weak,
-        )
-    try:
         coverage = coverage_summary(target.worktree, target.target_class)
     except RequestError as exc:
         return failure("coverage-report-invalid", str(exc), target, validation=validation)
@@ -1157,8 +1113,6 @@ def attempt_record(
             record["combinations"] = combinations
         if "mutation" in validation:
             record["mutation"] = validation["mutation"]
-        if "assertions" in validation:
-            record["assertions"] = validation["assertions"]
     if "mutation_survivors" in result:
         record["mutation_survivors"] = result["mutation_survivors"]
     return record
