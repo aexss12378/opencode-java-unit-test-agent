@@ -13,9 +13,10 @@ from pathlib import Path
 
 from apply_javadocs import replace_javadocs
 from apply_javadocs import scan as scan_for_changes
-from java_parts import MAX_CHARACTERS, Member, Part, read_members, size, split
+from java_parts import MAX_CHARACTERS, Member, Part, helpers, read_members, size, split
 from javadoc_records import Outcome, PartResult, ReportedConflict, State
 from javadoc_style import check_style
+from maven_layout import source_codec
 from submit_javadoc import save_record
 from validate_javadocs import (
     Declaration,
@@ -29,6 +30,7 @@ from validate_javadocs import (
     scan,
     shorten,
     style_problems,
+    utf8_source,
 )
 
 INSTRUCTIONS = """\
@@ -55,6 +57,8 @@ class LargeFile:
     # 成員在 members 的位置，對應到宣告在 declarations 的位置。
     ordinals: dict[int, int]
     parts: list[Part]
+    # 檔案原本的編碼；source 已轉成 UTF-8。
+    codec: str
 
     def frame(self, number: int) -> str:
         types = "\n".join(f"`{item.signature}`" for item in self.members if item.is_type)
@@ -71,9 +75,14 @@ class LargeFile:
 
 
 def load_large_file(worktree: Path, state: State, path: str) -> LargeFile | None:
-    """一次讀得完或無法解析的檔案回傳 None，照原本的方式整個檔案交給一個子代理。"""
-    source = git_blob(worktree, state["base_sha"], path)
-    if size(source.decode("utf-8", "replace")) <= MAX_CHARACTERS:
+    """一次讀得完或無法解析的檔案回傳 None，照原本的方式整個檔案交給一個子代理。
+
+    不是 UTF-8 的檔案再小也由這裡處理：子代理自己讀會是亂碼，要由工具轉好再給。
+    """
+    content = git_blob(worktree, state["base_sha"], path)
+    codec = source_codec(content, worktree / path)
+    source = utf8_source(worktree, path, content)
+    if codec == "utf-8" and size(source.decode("utf-8", "replace")) <= MAX_CHARACTERS:
         return None
     try:
         declarations = scan(source, path)
@@ -94,9 +103,14 @@ def load_large_file(worktree: Path, state: State, path: str) -> LargeFile | None
     }
     if not wanted:
         return None
-    large = LargeFile(path, source, members, declarations, ordinals, [])
+    large = LargeFile(path, source, members, declarations, ordinals, [], codec)
     fixed = large.frame(999) + TARGETS + CONTEXT + REFERENCES
-    large.parts = split(members, wanted, MAX_CHARACTERS - size(fixed))
+    limit = MAX_CHARACTERS - size(fixed)
+    everything = [*sorted(wanted), *helpers(members, wanted, wanted)]
+    if sum(size(members[index].block) for index in everything) <= limit:
+        large.parts = [Part(sorted(wanted), everything[len(wanted) :], [])]
+    else:
+        large.parts = split(members, wanted, limit)
     return large
 
 
@@ -229,7 +243,9 @@ def brief(repo: Path, state: State, large: LargeFile, number: int) -> str:
     if any(members[index].is_type for index in part.targets):
         title, others = OUTLINE, [
             index for index, ordinal in large.ordinals.items()
-            if not members[index].is_type and large.declarations[ordinal].visible
+            if not members[index].is_type
+            and large.declarations[ordinal].visible
+            and index not in part.targets
         ]
     else:
         title = REFERENCES
@@ -278,7 +294,7 @@ def assemble(repo: Path, worktree: Path, state: State, large: LargeFile) -> Outc
             "blocked_declarations": [],
         }
     source = with_javadocs(large, javadocs)
-    (worktree / large.path).write_bytes(source)
+    (worktree / large.path).write_bytes(source.decode().encode(large.codec))
     current = scan(source, large.path)
 
     def report(items: dict[int, str]) -> list[ReportedConflict]:

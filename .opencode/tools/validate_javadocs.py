@@ -24,10 +24,10 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 import tree_sitter_java
-from java_environment import JavaEnvironmentError, maven_command, resolve_java
+from java_environment import JavaEnvironmentError
+from javadoc_builds import BuildError, verify_builds
 from javadoc_records import (
     BlockedDeclaration,
-    CommandRun,
     FailedFile,
     Outcome,
     State,
@@ -35,6 +35,7 @@ from javadoc_records import (
     Validation,
 )
 from javadoc_style import StyleError, check_style
+from maven_layout import source_codec
 from tree_sitter import Language, Node, Parser
 
 TYPE_NODES = {
@@ -383,14 +384,27 @@ def load_outcomes(repo: Path, state: State) -> list[Outcome]:
     return [json.loads(file.read_text(encoding="utf-8")) for file in files if file.is_file()]
 
 
+def utf8_source(worktree: Path, path: str, content: bytes | None = None) -> bytes:
+    """所有檢查都以 UTF-8 進行；content 省略時讀取目前的檔案。"""
+    file = worktree / path
+    content = file.read_bytes() if content is None else content
+    codec = source_codec(content, file)
+    try:
+        return content.decode(codec).encode()
+    except UnicodeError as error:
+        raise ValidationError(f"無法以 {codec} 讀取 {path}") from error
+
+
 def check_source(
     worktree: Path, base_sha: str, path: str, conflicts: list[Any]
 ) -> tuple[list[Declaration], list[BlockedDeclaration]]:
     """確認檔案只改了 Javadoc，而且回報的規格衝突都指向實際存在的宣告。"""
-    source = (worktree / path).read_bytes()
+    source = utf8_source(worktree, path)
     declarations = scan(source, path)
     blocked = blocked_declarations(conflicts, declarations, path)
-    if strip_javadocs(git_blob(worktree, base_sha, path), path) != strip_javadocs(
+    if strip_javadocs(
+        utf8_source(worktree, path, git_blob(worktree, base_sha, path)), path
+    ) != strip_javadocs(
         source, path
     ):
         raise ValidationError(f"{path} 含 Javadoc 以外的變更")
@@ -460,7 +474,13 @@ def check_files(
             checked[path] = check_source(worktree, state["base_sha"], path, reported)
         except (ValidationError, OSError) as error:
             failed[path] = str(error)
-    violations = check_style(worktree, list(checked), state["style_tool"], run_command)
+    # 檢查 UTF-8 的副本，Checkstyle 不必逐檔判斷編碼。
+    with tempfile.TemporaryDirectory(prefix="opencode-javadoc-") as temporary:
+        copies = Path(temporary).resolve()
+        for path in checked:
+            (copies / path).parent.mkdir(parents=True, exist_ok=True)
+            (copies / path).write_bytes(utf8_source(worktree, path))
+        violations = check_style(copies, list(checked), state["style_tool"], run_command)
     passed: dict[str, list[BlockedDeclaration]] = {}
     for path, (declarations, blocked) in checked.items():
         known = {(item["line"], item["name"]) for item in [*blocked, *unfinished.get(path, [])]}
@@ -468,7 +488,7 @@ def check_files(
             index for index, item in enumerate(declarations) if (item.line, item.name) in known
         }
         problems = style_problems(
-            (worktree / path).read_bytes(), declarations, skipped, violations.get(path, [])
+            utf8_source(worktree, path), declarations, skipped, violations.get(path, [])
         )
         if problems:
             failed[path] = f"{path} 的 Javadoc 不符合規範：\n{shorten(problems)}"
@@ -514,7 +534,7 @@ def validate(repo: Path, payload: dict[str, Any]) -> dict[str, Any]:
     if set(outcomes) != expected:
         raise ValidationError(f"尚未回報所有檔案：{sorted(expected - set(outcomes))[:10]}")
 
-    failed: list[FailedFile] = []
+    failed: list[FailedFile] = [*state["skipped_files"]]
     blocked_report: list[BlockedDeclaration] = []
     completed: set[str] = set()
 
@@ -560,7 +580,7 @@ def validate(repo: Path, payload: dict[str, Any]) -> dict[str, Any]:
     changed = [
         line
         for line in git(
-            worktree, "diff", "--name-only", state["base_sha"], "--"
+            worktree, "-c", "core.quotePath=false", "diff", "--name-only", state["base_sha"], "--"
         ).splitlines()
         if line
     ]
@@ -577,42 +597,16 @@ def validate(repo: Path, payload: dict[str, Any]) -> dict[str, Any]:
         message="Git 差異格式檢查失敗",
     )
 
-    java = resolve_java(worktree, run_command)
-    environment = {**os.environ, "JAVA_HOME": str(java.home)}
-    maven = [name.replace(f"{worktree}/", "./") for name in maven_command(worktree)]
-    arguments = [*maven, "-B", "-DskipTests", "compile"]
-    output = command(
-        arguments,
-        cwd=worktree,
-        timeout=900,
-        message="Maven 編譯失敗",
-        environment=environment,
-    )
-    commands: list[CommandRun] = [{"name": "compile", "command": " ".join(arguments), "output": output[-2_000:]}]
-    if any(
-        "maven-javadoc-plugin" in pom.read_text(encoding="utf-8")
-        for pom in worktree.rglob("pom.xml")
-        if "target" not in pom.parts
-    ):
-        arguments = [*maven, "-B", "-DskipTests", "javadoc:javadoc"]
-        output = command(
-            arguments,
-            cwd=worktree,
-            timeout=900,
-            message="Maven Javadoc 檢查失敗",
-            environment=environment,
-        )
-        commands.append(
-            {"name": "javadoc", "command": " ".join(arguments), "output": output[-2_000:]}
-        )
-
+    commands = verify_builds(worktree, state["builds"], changed, run_command)
     validation: Validation = {
         "changed_files": changed,
         "failed_files": failed,
         "blocked_declarations": blocked_report,
         "commands": commands,
     }
-    java_note = java.summary().get("note")
+    java_note = "；".join(
+        dict.fromkeys(item["java_note"] for item in state["builds"] if item["java_note"])
+    )
     if java_note:
         validation["java_note"] = java_note
     state["status"] = "validated"
@@ -630,7 +624,7 @@ def main() -> int:
         if not isinstance(payload, dict):
             raise ValidationError("輸入必須是 JSON 物件")
         result = validate(arguments.repo.resolve(), payload)
-    except (ValidationError, JavaEnvironmentError, StyleError, json.JSONDecodeError, OSError) as error:
+    except (ValidationError, BuildError, JavaEnvironmentError, StyleError, json.JSONDecodeError, OSError) as error:
         result = {"status": "rejected", "message": str(error)}
     print(json.dumps(result, ensure_ascii=False))
     return 0

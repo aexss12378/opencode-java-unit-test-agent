@@ -68,6 +68,7 @@ async def prepare_javadocs(
     # 檔案由 next_javadoc_files 分批提供，不必一次列出整個專案。
     if "files" in result:
         result["file_count"] = len(result.pop("files"))
+        result["skipped_count"] = len(result.pop("skipped_files"))
     return json.dumps(result, ensure_ascii=False)
 
 
