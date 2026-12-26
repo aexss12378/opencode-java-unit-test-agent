@@ -16,11 +16,13 @@ sys.path[:0] = [str(ROOT / ".claude/hooks"), str(ROOT / ".opencode/tools")]
 import javadoc_guard as guard
 import test_javadoc_tools
 from apply_javadocs import apply
+from javadoc_declarations import scan
 from javadoc_fixtures import style_tool
+from javadoc_worktree import JavadocError, load_state
 from next_javadoc_files import BATCH_SIZE, MAX_DISPATCHES, next_files
 from prepare_javadoc_workspace import prepare
 from submit_javadoc import submit
-from validate_javadocs import ValidationError, load_state, scan, validate
+from validate_javadocs import validate
 
 WORKER = "javadoc-worker"
 WORKTREE = "javadoc-worktrees/00000000-0000-0000-0000-000000000000"
@@ -72,15 +74,15 @@ def test_reported_results_are_used_for_validation(repo: Path) -> None:
     missing = submit(repo, {**target, "path": SAMPLE, "status": "completed"})
     assert missing["status"] == "incomplete"
     assert "greet@" in missing["message"]
-    with pytest.raises(ValidationError, match="尚未回報所有檔案"):
+    with pytest.raises(JavadocError, match="尚未回報所有檔案"):
         validate(repo, target)
 
     document(repo, worktree, SAMPLE, "greet")
     assert report(repo, worktree, SAMPLE, "completed") == "recorded"
-    with pytest.raises(ValidationError, match="已有結果"):
+    with pytest.raises(JavadocError, match="已有結果"):
         report(repo, worktree, SAMPLE, "failed", message="改變主意")
     document(repo, worktree, MODULE, "Module")
-    with pytest.raises(ValidationError, match="具體原因"):
+    with pytest.raises(JavadocError, match="具體原因"):
         report(repo, worktree, MODULE, "failed")
     assert report(repo, worktree, MODULE, "failed", message="證據不足") == "recorded"
 

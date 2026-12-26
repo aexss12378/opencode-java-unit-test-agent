@@ -12,26 +12,21 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from apply_javadocs import replace_javadocs
-from apply_javadocs import scan as scan_for_changes
 from java_parts import MAX_CHARACTERS, Member, Part, helpers, read_members, size, split
+from javadoc_declarations import Declaration, scan
 from javadoc_records import Outcome, PartResult, ReportedConflict, State
 from javadoc_style import check_style
-from maven_layout import source_codec
-from submit_javadoc import save_record
-from validate_javadocs import (
-    Declaration,
-    ValidationError,
+from javadoc_worktree import (
+    JavadocError,
     git_blob,
     load_state,
     normalize_path,
-    outcome_file,
     resolve_worktree,
     run_command,
-    scan,
-    shorten,
-    style_problems,
-    utf8_source,
 )
+from maven_layout import source_codec
+from submit_javadoc import save_record
+from validate_javadocs import outcome_file, shorten, style_problems, utf8_source
 
 INSTRUCTIONS = """\
 {path} 第 {number} 份，共 {total} 份。行號是原始檔案的行號，寫入後也不會改變。
@@ -86,7 +81,7 @@ def load_large_file(worktree: Path, state: State, path: str) -> LargeFile | None
         return None
     try:
         declarations = scan(source, path)
-    except ValidationError:
+    except JavadocError:
         return None
     members = read_members(source)
     starts = {item.start: ordinal for ordinal, item in enumerate(declarations)}
@@ -135,24 +130,24 @@ def open_part(
     repo: Path, worktree_name: object, path_value: object, number: object
 ) -> tuple[State, LargeFile, int, PartResult]:
     if not isinstance(worktree_name, str) or not isinstance(path_value, str):
-        raise ValidationError("worktree 與 path 必須是字串")
+        raise JavadocError("worktree 與 path 必須是字串")
     state = load_state(repo, worktree_name)
     path = normalize_path(path_value)
     if state["status"] != "prepared" or path not in state["files"]:
-        raise ValidationError("此檔案不在這次的處理範圍")
+        raise JavadocError("此檔案不在這次的處理範圍")
     large = load_large_file(resolve_worktree(repo, worktree_name), state, path)
     if large is None:
-        raise ValidationError("這個檔案沒有分份，請直接讀取檔案")
+        raise JavadocError("這個檔案沒有分份，請直接讀取檔案")
     if not isinstance(number, int) or not 1 <= number <= len(large.parts):
-        raise ValidationError(f"part 必須介於 1 與 {len(large.parts)}")
+        raise JavadocError(f"part 必須介於 1 與 {len(large.parts)}")
     result = load_part(repo, state, path, number)
     if result["status"] != "draft" or outcome_file(repo, state, path).is_file():
-        raise ValidationError("這一份已有結果，不需要再處理")
+        raise JavadocError("這一份已有結果，不需要再處理")
     return state, large, number, result
 
 
 def with_javadocs(large: LargeFile, javadocs: dict[str, str]) -> bytes:
-    declarations = scan_for_changes(large.source, large.path)
+    declarations = scan(large.source, large.path)
     return replace_javadocs(
         large.source, [(declarations[int(ordinal)], body) for ordinal, body in javadocs.items()]
     )
