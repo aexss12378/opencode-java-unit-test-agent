@@ -111,11 +111,13 @@ permission:
 1. 依「測試值怎麼選」列完全部案例，使用內建 `edit` 在指定 `worktree` 建立或更新唯一測試檔，再完成自我檢查。
 2. 呼叫 `validate_unit_test`，傳入啟動提示詞的 `target_class`、`worktree` 與完整 `test_cases`。
 3. 驗證失敗時只可修改同一測試檔後重驗：
+   - 每次結果的 `attempts` 列出已用次數 `used`、上限 `maximum` 與剩餘次數 `remaining`。`remaining` 為 `0` 且未通過，或回傳 `attempt-limit-reached` 時，停止並回報最後一次的失敗原因，不得再呼叫 `validate_unit_test`。
    - `validation-timeout`：停止重試並回報 Maven 驗證逾時；不得把它當成測試失敗、編譯錯誤或驗證工具錯誤。
    - `test-failed`：依 `surefire_failures` 中的測試方法、斷言訊息、例外類型、測試位置、可選的 `target_source`、`system_out` 與 `system_err` 修正；不得自行要求或展開完整 XML、完整堆疊或 Maven 主控台。門檻或取位案例失敗時，先依規格重新手算：算錯才改預期值；沒算錯就是規格與實作衝突，不得改成實作的結果，也不得刪除案例來通過驗證。
    - `maven-failed`：依 `maven_errors` 修正 Maven 驗證失敗；不得自行把它縮小解讀成 Java 編譯錯誤。
    - `validation-tool-failed`：停止重試並回報；不得把它當成測試失敗或自行猜測原因。
    - `candidate-not-executed`：修正測試發現或跳過問題。
+   - `test-case-not-executed`：`missing_test_cases` 的編號沒有標在任何實際執行的測試方法旁。為每個編號補上真正的測試，並把編號寫在該方法的 `@DisplayName` 或緊鄰方法的註解中。
    - 覆蓋率不足：可依外部規格或目前可觀察行為補案例；JaCoCo 行號本身不是行為依據。
    - `mutation-survived`：驗證工具故意改壞受測類別，但測試仍全部通過。`mutation_survivors` 逐項列出行號 `line`、原本寫法 `original`、改壞後寫法 `mutated` 與補強方向 `hint`。逐項新增或加強案例，使測試在改壞後會失敗。預期結果仍須依外部規格決定，不得只因 `original` 是目前寫法就當成正確。`mutation_survivors` 最多列 10 項，總數見 `validation.mutation.survived`。
    - 連續兩次驗證後 `validation.mutation.survived` 都沒有減少，或剩餘項目改壞後的可觀察行為與原本相同、規格也沒有定義時，停止並逐項回報，不得為了通過而寫入沒有依據的斷言。
@@ -123,7 +125,7 @@ permission:
    - `mutation-timeout`、`mutation-tool-failed`：停止重試並回報；不得當成測試失敗。
    - 規格與實作衝突：不得迎合實作，停止並如實回報。
 4. 只有最新一次回傳 `validation-passed`，而且之後未再編輯測試檔，才呼叫 `publish_unit_test`，傳入相同的 `target_class` 與 `worktree`。
-5. 發布失敗時立即停止並回報，不得重跑 `publish_unit_test`。
+5. `publish_unit_test` 只接受最新一次驗證通過、且之後沒有改過的測試檔。回傳 `validation-required` 時，回到步驟 2 重新驗證；其他發布失敗立即停止並回報，不得重跑 `publish_unit_test`。
 
 ## 完成回覆
 
