@@ -67,7 +67,7 @@ async function runBackend(
 
 export default tool({
   description:
-    "將 validate_unit_test 通過的候選測試建立分支、提交、推送並建立 Draft PR；不會轉為 Ready、合併或清理 worktree。",
+    "將 validate_unit_test 通過的候選測試建立分支、提交、推送並建立 Draft PR（GitLab 為 Draft MR）；不會轉為 Ready、合併或清理 worktree。",
   args: {
     target_class: tool.schema
       .string()

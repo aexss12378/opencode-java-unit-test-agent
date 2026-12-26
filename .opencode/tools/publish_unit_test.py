@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
 import signal
 import subprocess
 import sys
@@ -13,8 +12,13 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from pull_request_platforms import (
+    PlatformError,
+    PullRequestPublisher,
+    select_publisher,
+)
+
 GIT_TIMEOUT_SECONDS = 120
-GITHUB_TIMEOUT_SECONDS = 120
 BRANCH_PREFIX = "opencode/unit-test"
 
 _ACTIVE_PROCESS: subprocess.Popen[str] | None = None
@@ -225,50 +229,34 @@ def push_branch(publication: Publication) -> None:
         raise command_failure(result, f"無法推送分支 {publication.branch}")
 
 
-def create_draft_pr(publication: Publication) -> str:
+def create_draft_pr(
+    publication: Publication, publisher: PullRequestPublisher
+) -> str:
     body = (
         f"受測類別：`{publication.target_class}`\n\n"
         f"測試檔案：`{publication.test_file}`\n\n"
         "候選測試已由 validate_unit_test 完成本機驗證。\n"
     )
-    result = run_command(
-        [
-            "gh",
-            "pr",
-            "create",
-            "--draft",
-            "--base",
-            publication.base_branch,
-            "--head",
-            publication.branch,
-            "--title",
-            f"test: 新增 {publication.target_class} 單元測試",
-            "--body",
-            body,
-        ],
-        cwd=publication.worktree,
-        timeout=GITHUB_TIMEOUT_SECONDS,
-        env={
-            **os.environ,
-            "GH_PROMPT_DISABLED": "1",
-            "GH_PAGER": "cat",
-            "NO_COLOR": "1",
-        },
+    return publisher.create_draft(
+        worktree=publication.worktree,
+        base=publication.base_branch,
+        head=publication.branch,
+        title=f"test: 新增 {publication.target_class} 單元測試",
+        body=body,
     )
-    if result.returncode != 0:
-        raise command_failure(result, "無法建立 Draft PR")
-    urls = re.findall(r"https?://[^\s]+", result.stdout)
-    if not urls:
-        raise RequestError("gh pr create 沒有回傳 PR URL")
-    return urls[-1].rstrip(".,)")
 
 
 def publish(publication: Publication) -> dict[str, Any]:
+    publisher = select_publisher(
+        publication.worktree, publication.remote, run=run_command
+    )
+    publisher.check_ready(publication.worktree)
     commit_sha = commit_candidate(publication)
     push_branch(publication)
-    pr_url = create_draft_pr(publication)
+    pr_url = create_draft_pr(publication, publisher)
     return {
         "status": "draft-pr-created",
+        "platform": publisher.name,
         "target_class": publication.target_class,
         "test_file": publication.test_file,
         "worktree": publication.relative_worktree,
@@ -289,7 +277,7 @@ def main() -> int:
         publication = load_publication(repo, json.load(sys.stdin))
         result = publish(publication)
         successful = True
-    except (RequestError, OSError, UnicodeError) as exc:
+    except (RequestError, PlatformError, OSError, UnicodeError) as exc:
         result: dict[str, Any] = {
             "status": "cancelled" if cancelled() else "publication-failed",
             "message": str(exc),
