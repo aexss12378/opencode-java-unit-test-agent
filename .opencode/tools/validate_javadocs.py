@@ -24,10 +24,12 @@ from javadoc_records import (
     BlockedDeclaration,
     FailedFile,
     Outcome,
+    ReportedConflict,
     State,
     StyleViolation,
     Validation,
 )
+from javadoc_rules import confirmed_rules, link_rules
 from javadoc_style import StyleError, check_style
 from javadoc_worktree import (
     JavadocError,
@@ -93,6 +95,25 @@ def utf8_source(worktree: Path, path: str, content: bytes | None = None) -> byte
         return content.decode(codec).encode()
     except UnicodeError as error:
         raise JavadocError(f"無法以 {codec} 讀取 {path}") from error
+
+
+def add_rule_links(
+    worktree: Path, path: str, reported: list[BlockedDeclaration | ReportedConflict]
+) -> None:
+    """檢查通過後才加上規則連結；行號會往下移，已回報的宣告要跟著更新。"""
+    file = worktree / path
+    codec = source_codec(file.read_bytes(), file)
+    source = utf8_source(worktree, path)
+    updated = link_rules(source, path, confirmed_rules(worktree, path), codec)
+    if updated == source:
+        return
+    lines = {
+        (old.name, old.line): new.line
+        for old, new in zip(scan(source, path), scan(updated, path), strict=True)
+    }
+    for item in reported:
+        item["line"] = lines[item["name"], item["line"]]
+    file.write_bytes(updated.decode().encode(codec))
 
 
 def check_source(
@@ -271,6 +292,7 @@ def validate(repo: Path, payload: dict[str, Any]) -> dict[str, Any]:
         reject_file(path, f"檔案驗證失敗：{reason}")
     for path, file_blocked in passed.items():
         completed.add(path)
+        add_rule_links(worktree, path, [*file_blocked, *outcomes[path]["unfinished"]])
         blocked_report.extend(file_blocked)
         # 大檔案有幾份沒完成時保留其餘內容，但要讓審查者知道缺了哪些。
         missing: dict[str, list[str]] = {}
