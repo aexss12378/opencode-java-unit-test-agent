@@ -176,7 +176,7 @@ def report_problems(
         locations += [item["spec"] for item in data["rules"]]
         locations += [item["code"] for item in data["assumptions"]]
         problems = [
-            f"規格位置必須在專案或模組的 README*、docs/ 或 src/main/resources/，沒有規格的行為請改放 assumptions：{item['spec']}"
+            f"規格位置必須在專案或模組的 README*、docs/、openspec/specs/ 或 src/main/resources/，沒有規格的行為請改放 assumptions：{item['spec']}"
             for item in data["rules"]
             if not is_specification(item["spec"])
         ]

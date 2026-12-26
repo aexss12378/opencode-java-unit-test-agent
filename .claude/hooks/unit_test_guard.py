@@ -1,4 +1,4 @@
-"""限制 unit-test 子代理的檔案與工具範圍，並讓協調工具只能由主對話使用。
+"""限制 unit-test 與提問用子代理的檔案與工具範圍，並讓協調工具只能由主對話使用。
 
 子代理 frontmatter 的 permissionMode 會被主對話的 acceptEdits、auto 等模式蓋過，
 所以路徑限制必須放在這裡。任何例外都以非零結束，由 settings.json 轉成拒絕。
@@ -29,6 +29,12 @@ WORKER_TOOLS = {
     f"{MCP_PREFIX}validate_unit_test",
     f"{MCP_PREFIX}submit_unit_test",
 }
+# 只能讀檔與提問；檔案由工具依工程師的回答寫入。
+ASKING_TOOLS = {
+    f"{MCP_PREFIX}ask_spec_question": "unit-test-spec",
+    f"{MCP_PREFIX}find_rule_changes": "unit-test-why",
+    f"{MCP_PREFIX}record_rule_change": "unit-test-why",
+}
 SOURCE_PATH = re.compile(r"(?:.+/)?src/main/java/.+")
 TEST_PATH = re.compile(r"unit-test-worktrees/[^/]+/(?:(?!src/)[^/]+/)*src/test/.+")
 
@@ -57,11 +63,19 @@ def decide(data: dict[str, Any], root: Path) -> tuple[str, str] | None:
         if agent == WORKER:
             return "allow", ""
         return "deny", f"只有 {WORKER} 子代理可以使用 {tool}。"
+    if tool in ASKING_TOOLS:
+        if agent == ASKING_TOOLS[tool]:
+            return "allow", ""
+        return "deny", f"只有 {ASKING_TOOLS[tool]} 子代理可以使用 {tool}。"
     if tool in COORDINATION_TOOLS:
         # agent_id 只出現在子代理；主對話交給 /unit-test 的 allowed-tools 決定要不要詢問。
         if agent == WORKER or "agent_id" in data:
             return "deny", f"只有主對話可以使用 {tool}。"
         return None
+    if agent in ASKING_TOOLS.values():
+        if tool in ("Read", "Glob", "Grep"):
+            return decide_read(tool, arguments, root, cwd)
+        return "deny", f"{agent} 不得使用 {tool}。"
     if agent != WORKER:
         # 驗證與確認紀錄放在 .git，任何代理都不能直接改寫。
         if tool in ("Edit", "Write"):

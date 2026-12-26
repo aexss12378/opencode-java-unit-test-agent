@@ -11,11 +11,28 @@
 from __future__ import annotations
 
 import json
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal, cast
 
 from mcp.server import MCPServer
-from mcp_backend import run_backend
-from pydantic import BaseModel, ConfigDict, Field
+from mcp.server.elicitation import AcceptedElicitation, ElicitationResult
+from mcp.server.mcpserver import Elicit, Resolve
+from mcp.server.mcpserver.exceptions import ToolError
+from mcp_backend import project_root, run_backend
+from pydantic import BaseModel, ConfigDict, Field, create_model
+from rule_change_record import (
+    CHOICES,
+    ReasonDraft,
+    reason_text,
+    save_reason,
+    selected_rules,
+)
+from unit_test_spec import (
+    SpecQuestion,
+    choices,
+    question_problems,
+    question_text,
+    save_answer,
+)
 
 TargetClass = Annotated[
     str, Field(pattern=r"^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+$")
@@ -159,6 +176,31 @@ class Brief(Input):
 class WorkspaceTarget(Input):
     target_class: TargetClass
     brief: Brief
+
+
+class Question(Input):
+    capability: str = Field(
+        pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$",
+        max_length=60,
+        description="功能的英文代號，例如 book-hold；答案寫進 openspec/specs/<代號>/spec.md，已有的功能沿用原代號",
+    )
+    topic: ShortText = Field(description="這條規則的主題，不要透露答案，例如：逾期限制")
+    given: ShortText = Field(description="前提，寫出實際數值，例如：讀者有 2 本書逾期")
+    when: ShortText = Field(description="動作，例如：他再預約一本書")
+    outcomes: list[ShortText] = Field(
+        min_length=2,
+        description="可能的結果，要能直接當成測試的預期結果，例如：預約成功",
+    )
+    current: ShortText = Field(description="程式現在的結果，必須是 outcomes 其中一個")
+    code: Location
+    gap: ShortText = Field(
+        description="規格現在怎麼寫、缺了什麼，例如：只寫「逾期太多不能預約」，沒寫幾本算太多"
+    )
+
+
+class SpecAnswer(BaseModel):
+    answer: str
+    own: str = Field(default="", title="自己寫的結果（選「我自己寫」才需要填）")
 
 
 class UnusedSpec(Input):
@@ -348,6 +390,95 @@ async def publish_unit_test(
 ) -> str:
     """全部子代理結束後呼叫一次：把通過驗證的提交依功能合併，整組重跑測試，再各建立一個 Draft PR；不會轉為 Ready 或合併。"""
     return await run_backend("publish_unit_test.py", {"run_id": run_id})
+
+
+def ask_engineer(question: Question, remaining: int) -> Elicit[SpecAnswer]:
+    item = cast(SpecQuestion, question.model_dump())
+    if problems := question_problems(project_root(), item):
+        raise ToolError(f"題目有誤，還沒有問工程師：{'；'.join(problems)}")
+    # 表單只接受列出的選項，其他回答一律視為無效。
+    options: Any = Literal[tuple(choices(item))]
+    form = create_model(
+        "SpecAnswerForm",
+        __base__=SpecAnswer,
+        answer=(options, Field(title="結果")),
+    )
+    return Elicit(question_text(item, remaining), form)
+
+
+@server.tool(structured_output=False)
+async def ask_spec_question(
+    question: Question,
+    remaining: Annotated[int, Field(ge=0, description="這題之後還打算問幾題")],
+    reply: Annotated[ElicitationResult[SpecAnswer], Resolve(ask_engineer)],
+) -> str:
+    """請工程師決定一個規格沒寫清楚的情境，並把回答直接寫進 OpenSpec 規格檔。只能問，不能代答；沒有回答就不會寫入。"""
+    if not isinstance(reply, AcceptedElicitation):
+        return json.dumps({"status": "stopped-by-engineer"})
+    item = cast(SpecQuestion, question.model_dump())
+    result = save_answer(project_root(), item, reply.data.answer, reply.data.own)
+    return json.dumps(result, ensure_ascii=False)
+
+
+class Reason(Input):
+    name: str = Field(
+        pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$",
+        max_length=60,
+        description="這次改動的英文代號，例如 raise-hold-limit",
+    )
+    rules: list[Annotated[str, Field(min_length=1, max_length=400)]] = Field(
+        min_length=1, description="同一個原因造成的規則，照抄 find_rule_changes 的 rule"
+    )
+    reason: str = Field(
+        min_length=1,
+        max_length=500,
+        description="為什麼要改，不是改了什麼；提交訊息和程式看不出來就寫「看不出來」",
+    )
+
+
+class ReasonAnswer(BaseModel):
+    answer: str
+    own: str = Field(default="", title="自己寫的原因（選「我自己寫」才需要填）")
+
+
+@server.tool(structured_output=False)
+async def find_rule_changes(
+    base: Annotated[
+        str | None,
+        Field(description="要合併到哪個分支，例如 origin/main；省略代表遠端預設分支"),
+    ] = None,
+) -> str:
+    """用改動前的測試執行改動後的程式，列出被改掉、還沒說明原因的規則，並附上提交訊息與程式差異；不修改專案。"""
+    return await run_backend(
+        "check_rule_changes.py", {}, "--json", *(["--base", base] if base else [])
+    )
+
+
+def ask_reason(change: Reason) -> Elicit[ReasonAnswer]:
+    draft = cast(ReasonDraft, change.model_dump())
+    rules, problems = selected_rules(project_root(), draft)
+    if problems:
+        raise ToolError(f"還沒有問工程師：{'；'.join(problems)}")
+    options: Any = Literal[tuple(CHOICES)]
+    form = create_model(
+        "ReasonAnswerForm",
+        __base__=ReasonAnswer,
+        answer=(options, Field(title="原因")),
+    )
+    return Elicit(reason_text(rules, draft["reason"]), form)
+
+
+@server.tool(structured_output=False)
+async def record_rule_change(
+    change: Reason,
+    reply: Annotated[ElicitationResult[ReasonAnswer], Resolve(ask_reason)],
+) -> str:
+    """請工程師確認規則為什麼改，並把原因存成 OpenSpec 變更紀錄。只能起草，不能代答；沒有回答就不會寫入。"""
+    if not isinstance(reply, AcceptedElicitation):
+        return json.dumps({"status": "stopped-by-engineer"})
+    draft = cast(ReasonDraft, change.model_dump())
+    result = save_reason(project_root(), draft, reply.data.answer, reply.data.own)
+    return json.dumps(result, ensure_ascii=False)
 
 
 if __name__ == "__main__":

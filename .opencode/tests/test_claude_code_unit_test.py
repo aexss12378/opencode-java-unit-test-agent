@@ -71,8 +71,8 @@ def test_worker_cannot_edit_through_symlink(project: Path) -> None:
     assert decision(project, "unit-test", "Write", file_path=path) == "deny"
 
 
-def test_worker_reads_stay_inside_project(project: Path) -> None:
-    agent = "unit-test"
+@pytest.mark.parametrize("agent", ["unit-test", "unit-test-spec", "unit-test-why"])
+def test_reads_stay_inside_project(project: Path, agent: str) -> None:
     assert decision(project, agent, "Read", file_path="docs/rules.md") == "allow"
     assert decision(project, agent, "Read", file_path=".env.example") == "allow"
     assert decision(project, agent, "Glob", pattern="src/**/*.java") == "allow"
@@ -101,6 +101,19 @@ def test_worker_only_gets_its_own_tools(project: Path) -> None:
     for tool in guard.WORKER_TOOLS:
         for agent in ("unit-test", "Explore", None):
             assert decision(project, agent, tool) == ("allow" if agent == "unit-test" else "deny")
+
+
+@pytest.mark.parametrize("owner", ["unit-test-spec", "unit-test-why"])
+def test_asking_agents_can_only_read_and_ask(project: Path, owner: str) -> None:
+    for tool, allowed in guard.ASKING_TOOLS.items():
+        assert decision(project, owner, tool) == ("allow" if owner == allowed else "deny")
+        for agent in ("unit-test", "Explore", None):
+            assert decision(project, agent, tool) == "deny"
+    # 規格與原因只能由工具依工程師的回答寫入，AI 自己不能改。
+    for tool in ("Edit", "Write"):
+        assert decision(project, owner, tool, file_path="docs/rules.md") == "deny"
+    for tool in ("Bash", "Agent", *guard.WORKER_TOOLS, *guard.COORDINATION_TOOLS):
+        assert decision(project, owner, tool) == "deny"
 
 
 def test_only_the_main_conversation_coordinates(project: Path) -> None:
@@ -149,7 +162,12 @@ def test_agents_only_list_tools_the_mcp_server_provides() -> None:
     pytest.importorskip("mcp")
     module = load("unit_test_mcp", ".opencode/tools/unit_test_mcp.py")
     provided = {f"mcp__unit-test__{tool.name}" for tool in asyncio.run(module.server.list_tools())}
-    files = (".claude/agents/unit-test.md", ".claude/commands/unit-test.md")
+    files = (
+        ".claude/agents/unit-test.md",
+        ".claude/agents/unit-test-spec.md",
+        ".claude/agents/unit-test-why.md",
+        ".claude/commands/unit-test.md",
+    )
     listed = {
         name
         for file in files
@@ -157,7 +175,8 @@ def test_agents_only_list_tools_the_mcp_server_provides() -> None:
             r"mcp__unit-test__\w+", (ROOT / file).read_text("utf-8").split("---\n")[1]
         )
     }
-    assert listed == provided == guard.WORKER_TOOLS | guard.COORDINATION_TOOLS
+    known = guard.WORKER_TOOLS | guard.COORDINATION_TOOLS | set(guard.ASKING_TOOLS)
+    assert listed == provided == known
 
 
 def test_coordination_needs_only_one_layer_of_subagents() -> None:

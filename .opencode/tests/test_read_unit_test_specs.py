@@ -55,6 +55,14 @@ def repo(tmp_path: Path) -> Path:
     return tmp_path
 
 
+
+def test_confirmed_rules_must_be_read_too(repo: Path) -> None:
+    confirmed = repo / "openspec/specs/book-hold/spec.md"
+    confirmed.parent.mkdir(parents=True)
+    confirmed.write_text("#### Scenario: 剛好 5 本\n", encoding="utf-8")
+    assert "openspec/specs/book-hold/spec.md" in specs.specification_files(repo)[0]
+
+
 def prepare(repo: Path, *unused: str, source: str = "README.md:2") -> dict[str, Any]:
     target = {"target_class": PATRON, "brief": brief(PATRON, rules=[{"rule": "x", "source": source}])}
     return prepare_batch(

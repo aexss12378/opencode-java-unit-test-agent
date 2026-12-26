@@ -5,6 +5,8 @@
 - [設定](#設定)
 - [單元測試流程](#單元測試流程)
 - [單元測試的檢查](#單元測試的檢查)
+- [請工程師決定規格](#請工程師決定規格)
+- [規則變更把關](#規則變更把關)
 - [在 CI 強制把關](#在-ci-強制把關)
 - [Javadoc 流程](#javadoc-流程)
 - [Java 版本](#java-版本)
@@ -19,6 +21,8 @@
 | 檔案 | 工作 | 目前設定 |
 | --- | --- | --- |
 | `.claude/agents/unit-test.md` | 寫一個類別的測試 | `haiku` |
+| `.claude/agents/unit-test-spec.md` | 找出規格漏洞並提問 | `inherit` |
+| `.claude/agents/unit-test-why.md` | 起草規則為什麼改 | `inherit` |
 | `.claude/agents/javadoc-worker.md` | 寫一個檔案的 Javadoc | `haiku` |
 
 `/unit-test` 由主對話決定要測什麼、列出規則、查證理由，用的是主對話目前的模型，執行前用 `/model` 切換。`/javadoc` 的派工也由主對話負責。
@@ -75,7 +79,7 @@
 
 這項在派工前檢查：
 
-- 根目錄和各模組的 `README*` 與 `docs/` 的全部文字檔（Markdown、AsciiDoc、reStructuredText、`.txt`、`.feature`）都要交給協調代理。沒有讀完，或讀完後規格又改過，就不能派工。
+- 根目錄和各模組的 `README*`、`docs/` 與 `openspec/specs/` 的全部文字檔（Markdown、AsciiDoc、reStructuredText、`.txt`、`.feature`）都要交給協調代理。沒有讀完，或讀完後規格又改過，就不能派工。
 - 每份規格都要有規則引用，或逐份說明為什麼用不到。說用不到、內文卻提到受測類別名稱的，會列在 PR 最上方請工程師確認。
 - PDF、Word、Excel、PowerPoint 與 HTML 讀不出文字，會列在 PR 的「沒有測到的部分」。
 - 同一份檔案裡漏掉其中一條規則、圖片裡的規則，以及 `src/main/resources` 的規格檢查不到。
@@ -136,15 +140,54 @@ PIT 預設會略過靜態初始化，連寫成靜態常數的 lambda 規則也�
 - 測試只拿得到 Maven 與 JVM 需要的環境變數，拿不到 `GH_TOKEN` 這類憑證。但這不是沙箱：測試仍讀得到 `~/.m2/settings.xml`、`gh` 的登入檔和 proxy 網址裡的密碼。
 - 驗證時的調整只寫在用完就刪的暫存 pom，不會修改專案的 `pom.xml`。專案沒有啟用 JaCoCo 時會自動補上；有 Groovy 測試（GMavenPlus）時略過不編譯。
 
+## 請工程師決定規格
+
+`/unit-test-spec` 把回答寫成 [OpenSpec](https://github.com/Fission-AI/OpenSpec) 格式的情境，存在 `openspec/specs/<功能>/spec.md`，不需要安裝 OpenSpec。和其他規格不同時，以工程師確認過的為準。
+
+由程式強制的部分：
+
+- **AI 不能代答**：答案由 Claude Code 的表單直接交給工具，寫進規格的文字也由工具組成。這個代理沒有修改檔案的權限。唯一例外是你自己設定了會自動回答表單的 `Elicitation` hook。
+- **沒回答就不寫**：選「不確定」或中途停止，規格都不會改。
+- **不同答案要有不同結果**：選項都一樣的題目會被退回；同一個情境也不會再問一次。
+- **確認過的一定要測**：任務單漏掉受測類別的任何一個確認過的情境，就不能派工。類別改名或搬家後，要同步修改情境最後一行的程式位置，否則不會檢查。
+
+靠 AI 判斷、程式無法保證的部分：有沒有找出所有漏洞、題目值不值得問，以及「程式現在的結果」說得對不對。
+
+## 規則變更把關
+
+有 `UT-001` 這種編號的測試就是一條規則：標題寫規則，測試證明程式真的這樣做。CI 拿**改動前的測試**跑**改動後的程式**，失敗的就是被改掉的規則，例如：
+
+```text
+不通過　`example.HoldPolicyTest#rejectsAtLimit`
+  原本：UT-007 已預約 5 本時拒絕
+  現在：UT-007 已預約 5 本時拒絕
+  程式的行為變了，但測試標題還是舊的規則
+  沒有留下修改原因
+```
+
+`/unit-test-why` 從提交訊息和程式差異起草原因，工程師用表單確認後，存成 OpenSpec 的變更紀錄 `openspec/changes/archive/<日期>-<名稱>/proposal.md`。OpenSpec 自己只檢查格式，不會執行程式，也不會擋下沒寫原因的紀錄，所以核對由 `.opencode/tools/check_rule_changes.py` 負責。
+
+由程式強制的部分：
+
+- 規則變了，測試標題沒更新，或這次改動沒有新增寫了原因的紀錄，就不通過。舊紀錄不能抵用。
+- 刪掉規則的測試也要寫原因；只是改方法名稱或搬到別的檔案不用。
+- 舊測試無法和新程式一起編譯時，工具分不出規則有沒有變，要為那個測試類別寫一次原因。
+
+擋不住的部分：
+
+- 敷衍或寫錯的原因、沒有測試的規則，以及沒跟著更新的說明文件。
+- 測試通過只代表程式現在這樣做，不代表當初就該這樣做。
+- 紀錄是一般檔案，AI 或人都可以不經過表單直接新增，CI 看不出差別。
+
 ## 在 CI 強制把關
 
-本機驗證可能被跳過，所以 PR 上要再驗一次。CI 對 `opencode/unit-test/` 開頭的分支重跑和本機相同的驗證。PR 如果改了測試檔以外的檔案，直接不通過。本機確認過的突變測試理由寫在 commit 訊息，CI 只比對有沒有紀錄，不判斷理由。CI 不需要密鑰，也不呼叫模型；檢查工具取自目標分支，PR 改不到。
+本機驗證可能被跳過，所以 PR 上要再驗一次。同一份範本包含兩項檢查：一般 PR 執行[規則變更把關](#規則變更把關)，AI 測試的 PR 重新驗證測試。CI 對 `opencode/unit-test/` 開頭的分支重跑和本機相同的驗證。PR 如果改了測試檔以外的檔案，直接不通過。本機確認過的突變測試理由寫在 commit 訊息，CI 只比對有沒有紀錄，不判斷理由。CI 不需要密鑰，也不呼叫模型；檢查工具取自目標分支，PR 改不到。
 
 先把 `.opencode/tools` 提交到目標分支，再依平台套用範本。工具不會自動修改專案的 CI 設定。
 
 | 平台 | 範本 | 擋住合併的設定 |
 | --- | --- | --- |
-| GitHub | `.opencode/ci/github.yml` 複製到 `.github/workflows/unit-test-check.yml` | Settings → Rulesets → 對預設分支加入必過檢查「AI 測試把關」 |
+| GitHub | `.opencode/ci/github.yml` 複製到 `.github/workflows/unit-test-check.yml` | Settings → Rulesets → 對預設分支加入必過檢查「AI 測試把關」與「規則變更把關」 |
 | GitLab | `.opencode/ci/gitlab-ci.yml` 的工作加進 `.gitlab-ci.yml` | Settings → Merge requests → Merge checks → Pipelines must succeed |
 | Azure DevOps Services | 用 `.opencode/ci/azure-pipelines.yml` 建立 pipeline | 目標分支的 Branch policies → Build validation → 設為 Required |
 
@@ -153,7 +196,7 @@ PIT 預設會略過靜態初始化，連寫成靜態常數的 lambda 規則也�
 - Azure Repos 的草稿 PR 不會自動觸發 pipeline，要等 PR 改為正式，或手動執行。
 - 需要帳密的私有套件庫，要由專案自行在 CI 設定 Maven 的 `settings.xml`。測試程式讀得到 CI 裡的檔案，請使用唯讀帳號。
 - 可列舉的組合或物件狀態沒測完時，CI 只提醒、不擋。AI 說明過「測不到」的組合只記在本機，CI 分不出來；本機驗證仍會擋。
-- 只看分支名稱決定要不要檢查。把 AI 寫的測試改放到其他名稱的分支，CI 不會檢查。
+- 只看分支名稱決定要不要檢查。把 AI 寫的測試改放到其他名稱的分支，CI 不會重新驗證測試品質。
 
 ## Javadoc 流程
 

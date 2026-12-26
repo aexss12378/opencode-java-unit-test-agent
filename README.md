@@ -1,11 +1,13 @@
 # 用 Claude Code 替 Java 專案補單元測試和 Javadoc
 
-給 Maven 專案使用的兩個 Claude Code 指令：
+給 Maven 專案使用的 Claude Code 指令：
 
 - `/unit-test`：AI 先看懂專案、決定要測什麼，再寫單元測試。
+- `/unit-test-spec`：規格沒寫清楚時，AI 出選擇題請你決定。
+- `/unit-test-why`：改掉規則時，留下原因給下一個接手的人。
 - `/javadoc`：AI 補齊或修正公開 API 的 Javadoc。
 
-兩個指令都會開 Draft PR，不會改你正在編輯的檔案，也不會自動合併。
+`/unit-test` 和 `/javadoc` 都會開 Draft PR，不會改你正在編輯的檔案，也不會自動合併。
 
 AI 說「寫好了」不算數，要通過程式檢查才會開 PR。`/unit-test` 會故意把受測程式改壞，看測試抓不抓得到，避免只有涵蓋率、抓不到錯的測試。
 
@@ -45,7 +47,25 @@ cat "$(git rev-parse --git-common-dir)/opencode-unit-test-plan.md"
 
 同一個功能的測試會放在同一個 PR。審查時先看 PR 最上方「要工程師決定的事」，例如規格互相矛盾。
 
-專案有規格時，放在根目錄的 `README` 或 `docs/`，AI 會依規格寫測試。要用 Markdown 這類純文字檔，PDF、Word 和 Excel 讀不到。**沒有規格時，測試只記錄程式現在怎麼做，不代表這樣做是對的。**
+專案有規格時，放在根目錄的 `README`、`docs/` 或 `openspec/specs/`，AI 會依規格寫測試。要用 Markdown 這類純文字檔，PDF、Word 和 Excel 讀不到。**沒有規格時，測試只記錄程式現在怎麼做，不代表這樣做是對的。**
+
+### 規格沒寫清楚時，先回答問題
+
+```text
+/unit-test-spec OrderPlacementService    也可以指定功能；不填就是整個專案
+```
+
+AI 找出規格沒寫清楚的地方，一次問一題選擇題，例如「總額剛好等於上限，可以通過嗎？」。你的回答會寫進 `openspec/specs/`，提交後再執行 `/unit-test`，就會照著測。不確定可以跳過，按 `Esc` 隨時停止。
+
+### 改掉規則時，留下原因
+
+`/unit-test` 寫的每個測試就是一條規則。之後改程式改掉了某條規則，卻沒寫原因，CI 就不通過，這樣換人接手也查得到為什麼改。改好程式和測試並提交後，開 PR 前執行：
+
+```text
+/unit-test-why
+```
+
+AI 起草原因，你確認或自己寫，再把產生的檔案一起提交。要先[設定 CI](.opencode/README.md#在-ci-強制把關)，才會擋下沒寫原因的 PR。
 
 ### 補 Javadoc
 
@@ -59,6 +79,7 @@ cat "$(git rev-parse --git-common-dir)/opencode-unit-test-plan.md"
 ## 限制
 
 - **合併前一定要有人看。** 程式能檢查測試有沒有執行、抓不抓得到錯，無法判斷預期結果或 Javadoc 內容對不對。
+- **沒有測試的規則被改掉，不會發現。** 原因寫得敷衍也擋不住，要靠審 PR 的人。
 - **不是沙箱。** AI 寫的測試會用你的帳號執行，讀得到你的檔案，也能連網路。需要隔離時，請在沒有帳密的容器裡執行。
 - 只支援 Maven 和 Claude Code；Gradle 和 Ant 專案會直接停下。多模組專案可以用，但原始碼要在各模組的 `src/main/java`。
 - 專案要先能用 Maven 編譯，而且已經加入 JUnit。工具會在寫測試前試跑一次，跑不起來就說明原因並停下。

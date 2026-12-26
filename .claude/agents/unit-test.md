@@ -34,7 +34,7 @@ tools: Read, Glob, Grep, Edit, Write, mcp__unit-test__read_unit_test_brief, mcp_
 2. 有外部規格時以規格為準；沒有時依指定型別目前可觀察行為建立測試。
 3. 在寫測試前，為每個案例獨立確定：`id`、`scenario`、`expected`、`evidence`。案例編號使用 `UT-001` 起的格式，並寫在對應測試方法旁。`scenario` 寫出實際輸入值，`expected` 寫出實際預期值，不得只寫「超過上限」或「正確取位」。`evidence` 填寫外部規格位置；沒有外部規格時標示 `目前實作：` 與對應方法或行為。
 4. 既有測試只能最後用於去重，不能作為預期結果依據。有正式規格時，不得因目前實作、編譯結果或測試失敗而改寫預期結果迎合實作。
-5. 正式規格彼此矛盾，或正式規格與實作衝突時，只略過受影響的案例：對應的規則寫進 `rule_issues`，並在 `submit_unit_test` 的 `decisions` 說明，其他案例照常完成。不得猜答案，也不得迎合實作。沒有正式規格本身不是衝突。
+5. 正式規格彼此矛盾，或正式規格與實作衝突時，只略過受影響的案例：對應的規則寫進 `rule_issues`，並在 `submit_unit_test` 的 `decisions` 說明，其他案例照常完成。不得猜答案，也不得迎合實作。沒有正式規格本身不是衝突。`openspec/specs/**` 裡工程師確認過的情境優先於其他規格，兩者不同時照工程師確認的寫，不算矛盾。
 6. 依專案 `pom.xml` 已有相依選擇 JUnit、Mockito 與斷言方式，不得修改相依設定。相依類別有靜態方法，或受測類別在內部直接 `new` 相依物件時，先看現有相依能不能處理（例如 Mockito 的 `mockStatic`、`mockConstruction`）；不能時不要改正式原始碼，把受影響的規則寫進 `rule_issues`（`cannot-test`），並在 `untested` 說明要先調整哪段程式。測試程式只能使用專案宣告的 Java 版本支援的語法與 API，例如 Java 8 沒有 `var`、`List.of()`、`"a".repeat(20)`、`record` 與文字區塊。
 
 ## 測試值怎麼選

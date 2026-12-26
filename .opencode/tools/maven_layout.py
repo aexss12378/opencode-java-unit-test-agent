@@ -19,7 +19,7 @@ TEST_ROOT = PurePosixPath("src/test/java")
 # 這些目錄不會有專案自己的模組；`src` 裡的 pom.xml 通常是測試用的範例。
 IGNORED_DIRECTORIES = {WORKTREE_DIRECTORY, "build", "node_modules", "src", "target"}
 SOURCE_LOCATION = re.compile(rf"(?:.+/)?{SOURCE_ROOT}/.+")
-SPECIFICATION_LOCATION = re.compile(r"(?:.+/)?(?:README[^/]*|(?:docs|src/main/resources)/.+)")
+SPECIFICATION_LOCATION = re.compile(r"(?:.+/)?(?:README[^/]*|(?:docs|openspec/specs|src/main/resources)/.+)")
 DECLARED_ENCODING = re.compile(
     r"<project\.build\.sourceEncoding>\s*([\w.-]+)\s*</project\.build\.sourceEncoding>"
 )
@@ -49,13 +49,13 @@ def source_modules(repo: Path) -> list[PurePosixPath]:
 
 
 def documentation_files(repo: Path) -> list[Path]:
-    """專案根目錄與各模組的 README* 和 docs/。"""
+    """專案根目錄與各模組的 README*、docs/ 和 openspec/specs/。"""
     folders = [repo, *(d for d in project_directories(repo) if (d / "pom.xml").is_file())]
     return sorted(
         {
             path
             for folder in folders
-            for pattern in ("README*", "docs/**/*")
+            for pattern in ("README*", "docs/**/*", "openspec/specs/**/*")
             for path in folder.glob(pattern)
             if path.is_file()
         }
@@ -158,7 +158,7 @@ def is_source(location: str) -> bool:
 
 
 def is_specification(location: str) -> bool:
-    """規格可以放在專案根目錄或各模組的 README*、docs/ 與 src/main/resources/。"""
+    """規格可以放在專案根目錄或各模組的 README*、docs/、openspec/specs/ 與 src/main/resources/。"""
     path = re.split(r"[:#]", location, maxsplit=1)[0]
     return not path.endswith(".java") and SPECIFICATION_LOCATION.fullmatch(path) is not None
 
