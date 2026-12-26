@@ -58,7 +58,7 @@ class FooTest {
     @TempDir Path folder; // 違規 ExternalResource
 
     @Test
-    void time() throws Exception {
+    void time() throws Exception { // 違規 MissingAssertion
         Thread.sleep(10); // 違規 ThreadSleep
         TimeUnit.SECONDS.sleep(1); // 違規 ThreadSleep
         LocalDate.now(); // 違規 CurrentTime
@@ -78,7 +78,7 @@ class FooTest {
     }
 
     @Test
-    void random() {
+    void random() { // 違規 MissingAssertion
         new Random().nextInt(); // 違規 RandomValue
         Math.random(); // 違規 RandomValue
         UUID.randomUUID(); // 違規 RandomValue
@@ -89,7 +89,7 @@ class FooTest {
     }
 
     @Test
-    void external() throws Exception {
+    void external() throws Exception { // 違規 MissingAssertion
         Files.readAllLines(Path.of("a")); // 違規 ExternalResource
         new FileReader("a"); // 違規 ExternalResource
         new ProcessBuilder("ls").start(); // 違規 ExternalResource
@@ -127,10 +127,14 @@ class FooTest {
         } catch (IllegalStateException e) {
             throw new AssertionError(e);
         }
-        // 由 TestAssertionChecker 檢查。
         try {
             assertEquals(1, foo.run());
-        } catch (AssertionError e) {
+        } catch (AssertionError e) { // 違規 SwallowedAssertion
+        }
+        try {
+            assertEquals(1, foo.run());
+        } catch (Throwable e) {
+            throw e;
         }
     }
 
@@ -192,7 +196,7 @@ class FooTest {
     }
 
     @Test
-    void mocks() {
+    void mocks() { // 違規 MissingAssertion
         mock(Foo.class); // 違規 MockedTarget
         spy(new Foo()); // 違規 MockedTarget
         mock(BigDecimal.class); // 違規 MockedValue
@@ -224,6 +228,38 @@ class FooTest {
         }
         foo.run();
     }
+}
+"""
+
+ASSERTIONS = """package example;
+
+class FooTest {
+    @Test void exact() { assertThat(foo.x()).isEqualTo(1); }
+    @Test void interaction() { verify(port, never()).go(any()); }
+    @Test void exception() { assertThatThrownBy(() -> foo.x()).isInstanceOf(X.class); }
+    @Test void noThrow() { assertThatCode(() -> foo.x()).doesNotThrowAnyException(); }
+    @Test void grouped() { assertAll(() -> assertThat(foo.x()).isEqualTo(1)); }
+    @Test void negative() { assertEquals(-1, foo.x()); }
+    @Test void sameCallTwice() { assertEquals(foo.x(), foo.x()); }
+    @Test void notNullAndMore() { assertThat(foo.x()).isNotNull().isEqualTo(1); }
+    @Test void viaHelper() { check(1); }
+    @Test void viaThis() { this.check(1); }
+    @Test void viaSeveralHelpers() { first(); }
+    private void first() { second(); }
+    private void second() { third(); }
+    private void third() { check(3); }
+    private void check(int value) { assertEquals(value, foo.x()); }
+    void notATest() { }
+
+    @Test void none() { foo.x(); when(port.y()).thenReturn(1); } // 違規 MissingAssertion
+    @Test void sameNameElsewhere() { foo.check(1); } // 違規 MissingAssertion
+    @Test void emptyHelper() { nothing(); } // 違規 MissingAssertion
+    private void nothing() { again(); }
+    private void again() { nothing(); }
+    @Test void dangling() { assertThat(foo.x()); } // 違規 MissingAssertion
+    @Test void constant() { assertThat(true).isTrue(); assertEquals(1, 1); assertTrue(true); } // 違規 MissingAssertion
+    @Test void sameVariable() { int r = foo.x(); assertThat(r).as("r").isEqualTo(r); assertEquals(r, r); } // 違規 MissingAssertion
+    @ParameterizedTest void notNull() { assertThat(foo.x()).isNotNull(); assertNotNull(foo.x()); } // 違規 MissingAssertion
 }
 """
 
@@ -308,7 +344,7 @@ class RulesTest(LintTestCase):
         return {rule for rule, _ in expected}
 
     def test_bad_lines_are_reported_and_good_lines_are_not(self) -> None:
-        covered = self.check(JUNIT_5) | self.check(JUNIT_4)
+        covered = self.check(JUNIT_5) | self.check(JUNIT_4) | self.check(ASSERTIONS)
         ruleset = (unit_test_lint.LINT_DIRECTORY / "ruleset.xml").read_text(encoding="utf-8")
         defined = set(re.findall(r'<rule name="(\w+)"', ruleset))
         self.assertEqual(defined - unit_test_lint.TARGET_RULES, covered)
