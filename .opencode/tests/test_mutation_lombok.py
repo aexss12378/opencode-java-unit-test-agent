@@ -63,6 +63,15 @@ class LoanTest {
     }
 }
 """
+# 受測專案常間接帶入舊版 ASM，讀不懂新版 class 檔就會拋出這個例外。
+OLD_ASM = """package org.objectweb.asm;
+
+public class ClassReader {
+    public ClassReader(byte[] bytes) {
+        throw new IllegalArgumentException();
+    }
+}
+"""
 
 
 def launcher_jar() -> Path:
@@ -81,7 +90,7 @@ def lombok_jar() -> Path | None:
     "需要 JDK，以及本機 Maven 儲存庫的 JUnit 5 與 Lombok",
 )
 class LombokMutationTest(unittest.TestCase):
-    def mutate(self, checks: str) -> MutationRun:
+    def mutate(self, checks: str, old_asm: str = "") -> MutationRun:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             source = "src/main/java/example/Loan.java"
@@ -93,8 +102,15 @@ class LombokMutationTest(unittest.TestCase):
             classpath = os.pathsep.join(
                 [str(root / "classes"), *map(str, junit_jars()), str(launcher_jar()), lombok]
             )
+            others = []
+            if old_asm:
+                write(root / "asm/ClassReader.java", old_asm)
+                others = ["asm/ClassReader.java"]
             subprocess.run(
-                ["javac", "-g", "-cp", classpath, "-processorpath", lombok, "-d", "classes", source, test],
+                [
+                    "javac", "-g", "-cp", classpath, "-processorpath", lombok, "-d", "classes",
+                    source, test, *others,
+                ],
                 cwd=root, check=True, capture_output=True,
             )
             return run_mutation_tests(
@@ -110,6 +126,12 @@ class LombokMutationTest(unittest.TestCase):
             (21, "算術運算", "return days() - today;", "Replaced integer subtraction with addition"),
             [(x["line"], x["operator"], x["original"], x["mutated"]) for x in result.survivors],
         )
+
+    def test_old_asm_of_the_project_does_not_break_mutation(self) -> None:
+        expected = self.mutate("")
+        result = self.mutate("", OLD_ASM)
+        self.assertEqual(result.summary, expected.summary)
+        self.assertEqual(result.survivors, expected.survivors)
 
     def test_strong_tests_detect_every_change(self) -> None:
         result = self.mutate(

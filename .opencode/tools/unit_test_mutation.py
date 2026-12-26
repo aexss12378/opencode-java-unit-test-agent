@@ -341,15 +341,20 @@ def run_mutation_tests(
         services.mkdir(parents=True)
         for service, name in ADDED_MUTATORS.items():
             (services / service).write_text(name, encoding="utf-8")
+        # PIT 自己只用自己的套件，否則會用到專案的舊版 ASM 而無法執行；
+        # 跑測試時專案的套件放前面，測試才會用到專案自己的版本。
+        tested = work / "classpath.txt"
+        tested.write_text("\n".join([*entries, str(added), *tools]), encoding="utf-8")
         report = work / "report"
         result = run(
             [
                 str(java_home / "bin/java"),
                 "-cp",
-                # 專案的套件放前面，測試才會用到專案自己的版本。
-                os.pathsep.join([*entries, str(added), *tools]),
+                os.pathsep.join([str(added), *tools]),
                 "org.pitest.mutationtest.commandline.MutationCoverageReport",
                 f"--reportDir={report}",
+                "--includeLaunchClasspath=false",
+                f"--classPathFile={tested}",
                 f"--targetClasses={target_class},{target_class}$*",
                 f"--targetTests={candidate_class}",
                 "--sourceDirs=src/main/java",
