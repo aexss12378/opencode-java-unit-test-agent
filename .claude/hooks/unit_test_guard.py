@@ -6,12 +6,11 @@
 
 from __future__ import annotations
 
-import json
-import os
 import re
-import sys
 from pathlib import Path, PurePath
 from typing import Any
+
+from agent_guard import relative_path, run, secret_file
 
 WORKER = "unit-test"
 ORCHESTRATOR = "unit-test-orchestrator"
@@ -32,16 +31,6 @@ RESTRICTED_TOOLS = {
 }
 SOURCE_PATH = re.compile(r"(?:.+/)?src/main/java/.+")
 TEST_PATH = re.compile(r"unit-test-worktrees/[^/]+/src/test/.+")
-
-
-def relative_path(root: Path, cwd: Path, value: str) -> str | None:
-    """解析符號連結與 `..` 後，回傳專案內的相對路徑；在專案外則回傳 None。"""
-    path = (cwd / value).resolve()
-    return path.relative_to(root).as_posix() if path.is_relative_to(root) else None
-
-
-def secret_file(name: str) -> bool:
-    return (name == ".env" or name.startswith(".env.")) and name != ".env.example"
 
 
 def decide_read(
@@ -91,24 +80,5 @@ def decide(data: dict[str, Any], root: Path) -> tuple[str, str] | None:
     return "deny", f"{agent} 不得使用 {tool}。"
 
 
-def main() -> None:
-    root = Path(os.environ["CLAUDE_PROJECT_DIR"]).resolve()
-    decision = decide(json.load(sys.stdin), root)
-    if decision is None:
-        return
-    print(
-        json.dumps(
-            {
-                "hookSpecificOutput": {
-                    "hookEventName": "PreToolUse",
-                    "permissionDecision": decision[0],
-                    "permissionDecisionReason": decision[1],
-                }
-            },
-            ensure_ascii=False,
-        )
-    )
-
-
 if __name__ == "__main__":
-    main()
+    run(decide)
