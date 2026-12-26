@@ -176,6 +176,10 @@ def concise_result(result: dict[str, Any], worktree: Path) -> dict[str, Any]:
         if len(items) > MAXIMUM_ITEMS:
             concise[f"omitted_{name}"] = len(items) - MAXIMUM_ITEMS
 
+    # 只有實際使用的 JDK 和專案宣告的版本不同時才有註記。
+    java_note = result.get("validation", {}).get("java", {}).get("note")
+    if java_note:
+        concise["java_note"] = java_note
     validation: dict[str, Any] = {}
     coverage = result.get("validation", {}).get("coverage")
     # 通過時只需要知道通過；行號只在需要補覆蓋率時才有用。

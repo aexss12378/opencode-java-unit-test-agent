@@ -13,6 +13,7 @@ from unittest.mock import patch
 TOOLS = Path(__file__).resolve().parents[1] / "tools"
 sys.path.insert(0, str(TOOLS))
 
+from java_environment import JavaEnvironment
 from validate_unit_test import (
     MAXIMUM_ATTEMPTS_VARIABLE,
     MUTATION_HINTS,
@@ -37,6 +38,7 @@ from unit_test_worktree import (
     validation_log,
 )
 
+JAVA = JavaEnvironment(Path("/jdk"), 17, 17, {})
 CASES = {
     "test_cases": [
         {"id": "UT-001", "scenario": "s", "expected": "e", "evidence": "目前實作：x"}
@@ -62,9 +64,10 @@ def write(path: Path, content: str) -> None:
 class ValidateUnitTestDiagnosticsTest(unittest.TestCase):
     def setUp(self) -> None:
         # 這組測試只看 Maven 失敗診斷，暫存目錄不是 Git 工作樹。
-        patcher = patch("validate_unit_test.unexpected_changes", return_value=[])
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        for name, value in (("unexpected_changes", []), ("resolve_java", JAVA)):
+            patcher = patch(f"validate_unit_test.{name}", return_value=value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def write_report(self, root: Path) -> None:
         report_directory = root / "target/surefire-reports"
@@ -244,6 +247,7 @@ class MutationStatusTest(unittest.TestCase):
             )
             with (
                 patch("validate_unit_test.unexpected_changes", return_value=[]),
+                patch("validate_unit_test.resolve_java", return_value=JAVA),
                 patch(
                     "validate_unit_test.run_maven",
                     return_value={"command": "mvn test", "exit_code": 0, "timed_out": False, "maven_errors": ""},
@@ -397,9 +401,10 @@ class ChildEnvironmentTest(unittest.TestCase):
             write(root / "mvnw", "#!/bin/sh\nenv > seen.txt\n")
             (root / "mvnw").chmod(0o755)
             with patch.dict(os.environ, self.SECRETS):
-                run_maven(root, "example.FooTest")
+                run_maven(root, "example.FooTest", JAVA)
             seen = (root / "seen.txt").read_text(encoding="utf-8")
         self.assertIn("PATH=", seen)
+        self.assertIn("JAVA_HOME=/jdk\n", seen)
         self.assertNotIn("secret", seen)
 
 
@@ -423,6 +428,7 @@ class EnvironmentRetryTest(unittest.TestCase):
             ]
             with (
                 patch("validate_unit_test.unexpected_changes", return_value=[]),
+                patch("validate_unit_test.resolve_java", return_value=JAVA),
                 patch("validate_unit_test.time.sleep"),
                 patch("validate_unit_test.run_maven", side_effect=results) as maven,
             ):
@@ -460,8 +466,9 @@ class AssertionCheckTest(unittest.TestCase):
             void viaHelper() { check(1); }
             private void check(int value) { assertEquals(value, foo.x()); }
             void rethrows() { try { assertEquals(1, foo.x()); } catch (Throwable e) { throw e; } }
+            @Test(expected = X.class) public void junit4Expected() { foo.x(); }
 
-            void none() { foo.x(); when(port.y()).thenReturn(1); }
+            @Test(timeout = 1) void none() { foo.x(); when(port.y()).thenReturn(1); }
             void dangling() { assertThat(foo.x()); }
             void constant() { foo.x(); assertThat(true).isTrue(); assertEquals(1, 1); }
             void sameVariable() { int r = foo.x(); assertThat(r).as("r").isEqualTo(r); }
@@ -469,7 +476,7 @@ class AssertionCheckTest(unittest.TestCase):
             void swallowed() { try { assertEquals(1, foo.x()); } catch (AssertionError e) { } }
             void notExecuted() { }
         }"""
-        good = ["exact", "interaction", "exception", "noThrow", "viaHelper", "rethrows"]
+        good = ["exact", "interaction", "exception", "noThrow", "viaHelper", "rethrows", "junit4Expected"]
         weak = ["none", "dangling", "constant", "sameVariable", "notNull", "swallowed"]
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -742,15 +749,15 @@ class FooTest {
         for operator in MUTATION_HINTS:
             self.assertIn(f'"{operator}"', source)
 
-    def test_non_junit_platform_project_is_rejected(self) -> None:
+    def test_unsupported_test_framework_is_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             write(
                 root / "target/surefire-reports/r.xml",
                 '<testsuite><properties><property name="java.home" value="/jdk"/>'
-                '<property name="surefire.test.class.path" value="/m2/junit-4.13.2.jar"/></properties></testsuite>',
+                '<property name="surefire.test.class.path" value="/m2/testng-7.10.2.jar"/></properties></testsuite>',
             )
-            with self.assertRaisesRegex(RequestError, "JUnit 5"):
+            with self.assertRaisesRegex(RequestError, "只支援 JUnit 4"):
                 maven_test_environment(root, "r.xml")
 
 

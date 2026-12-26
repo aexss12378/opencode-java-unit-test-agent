@@ -19,6 +19,13 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from java_environment import (
+    ENVIRONMENT_RETRY_DELAYS,
+    JavaEnvironment,
+    JavaEnvironmentError,
+    environment_problem,
+    resolve_java,
+)
 from unit_test_feedback import CONCISE, FeedbackError, concise_result, feedback_mode
 from unit_test_worktree import (
     GIT_TIMEOUT_SECONDS,
@@ -44,15 +51,7 @@ DEFAULT_MAXIMUM_ATTEMPTS = 10
 OUTPUT_DIRECTORY = "opencode-unit-test-output"
 MAVEN_OUTPUT_TAIL = 2_000
 # 下載或網路問題不是候選測試的錯，由工具自行等待後重試，不算進修正次數。
-ENVIRONMENT_RETRY_DELAYS = (5, 20)
-UNCOUNTED_STATUSES = {"cancelled", "environment-failed"}
-ENVIRONMENT_PROBLEM = re.compile(
-    r"Failed to fetch|Failed to validate Maven distribution|^(?:curl|wget): "
-    r"|Could not transfer artifact|Connection (?:refused|reset|timed out)|(?:Read|connect) timed out"
-    r"|UnknownHostException|Unknown host|Temporary failure in name resolution"
-    r"|status(?: code)?: ?(?:429|5\d\d)|No space left on device",
-    re.MULTILINE | re.IGNORECASE,
-)
+UNCOUNTED_STATUSES = {"cancelled", "environment-failed", "java-environment-failed"}
 ASSERTION_PROBLEMS = {
     "missing": "沒有任何斷言，受測程式寫錯也會通過。請驗證具體的值、例外或互動。",
     "constant": "斷言只比較常數或同一個變數，永遠成立。請比較受測程式的實際結果。",
@@ -240,7 +239,11 @@ def unexpected_changes(target: Target) -> list[str]:
     return [path for path in paths if path != target.test_file]
 
 
-def validation_pom(project: Path, candidate_class: str) -> Path:
+def validation_pom(
+    project: Path,
+    candidate_class: str,
+    plugin_versions: dict[tuple[str, str], str] | None = None,
+) -> Path:
     source = project / "pom.xml"
     try:
         tree = ET.parse(source)
@@ -317,6 +320,15 @@ def validation_pom(project: Path, candidate_class: str) -> Path:
         goals = ET.SubElement(execution, tag("goals"))
         ET.SubElement(goals, tag("goal")).text = "prepare-agent"
 
+    for (group_id, artifact_id), required in (plugin_versions or {}).items():
+        plugin = find_plugin(plugins, group_id, artifact_id)
+        if plugin is None:
+            plugin = add_plugin(group_id, artifact_id)
+        version = plugin.find(tag("version"))
+        if version is None:
+            version = ET.SubElement(plugin, tag("version"))
+        version.text = required
+
     # 隔離後只編譯候選測試；既有 Groovy 測試依賴的 Java 輔助類別不在其中，不能一起編譯。
     groovy = find_plugin(plugins, "org.codehaus.gmavenplus", "gmavenplus-plugin")
     executions = groovy.find(tag("executions")) if groovy is not None else None
@@ -350,8 +362,8 @@ def clear_maven_outputs(project: Path) -> None:
         shutil.rmtree(target)
 
 
-def run_maven(project: Path, candidate_class: str) -> dict[str, Any]:
-    pom = validation_pom(project, candidate_class)
+def run_maven(project: Path, candidate_class: str, java: JavaEnvironment) -> dict[str, Any]:
+    pom = validation_pom(project, candidate_class, java.plugin_upgrades)
     try:
         result = run_command(
             [
@@ -365,7 +377,7 @@ def run_maven(project: Path, candidate_class: str) -> dict[str, Any]:
             ],
             cwd=project,
             timeout=MAVEN_TIMEOUT_SECONDS,
-            env=child_environment(),
+            env={**child_environment(), "JAVA_HOME": str(java.home)},
         )
     finally:
         pom.unlink(missing_ok=True)
@@ -382,21 +394,13 @@ def run_maven(project: Path, candidate_class: str) -> dict[str, Any]:
     }
 
 
-def environment_problem(output: str) -> str | None:
-    """回傳第一行顯示環境問題的訊息；已經開始編譯測試時視為測試本身的問題。"""
-    if ".java:[" in output:
-        return None
-    return next(
-        (line.strip() for line in output.splitlines() if ENVIRONMENT_PROBLEM.search(line)),
-        None,
-    )
-
-
-def run_maven_with_retries(target: Target) -> tuple[dict[str, Any], str | None]:
+def run_maven_with_retries(
+    target: Target, java: JavaEnvironment
+) -> tuple[dict[str, Any], str | None]:
     """環境問題自動重試；回傳最後一次結果，以及仍未排除的環境問題。"""
     for delay in (*ENVIRONMENT_RETRY_DELAYS, None):
         clear_maven_outputs(target.worktree)
-        maven = run_maven(target.worktree, target.candidate_class)
+        maven = run_maven(target.worktree, target.candidate_class, java)
         if maven["exit_code"] in (0, 124, 130) or surefire_failures(
             target.worktree, target.candidate_class, target.target_class
         )["failures"]:
@@ -598,8 +602,8 @@ def coverage_summary(project: Path, target_class: str) -> dict[str, Any]:
     }
 
 
-def maven_test_environment(project: Path, report_name: str) -> tuple[Path, str]:
-    """從 Surefire 報告取得剛才執行測試的 JDK 與 classpath，避免再啟動一次 Maven。"""
+def maven_test_environment(project: Path, report_name: str) -> tuple[Path, str, Path]:
+    """從 Surefire 報告取得剛才執行測試的 JDK、classpath 與對應的測試執行程式，避免再啟動一次 Maven。"""
     try:
         root = ET.parse(project / "target/surefire-reports" / report_name).getroot()
     except (ET.ParseError, OSError) as exc:
@@ -615,18 +619,20 @@ def maven_test_environment(project: Path, report_name: str) -> tuple[Path, str]:
         raise RequestError("Surefire 報告沒有 java.home 或測試 classpath")
 
     entries = [entry for entry in classpath.split(os.pathsep) if entry]
-    if not any(Path(entry).name.startswith("junit-platform-launcher-") for entry in entries):
+
+    def find_jar(prefix: str) -> Path | None:
+        return next((Path(entry) for entry in entries if Path(entry).name.startswith(prefix)), None)
+
+    runner = JAVA_TOOLS / "MutationTestRunner.java"
+    launcher_included = find_jar("junit-platform-launcher-") is not None
+    engine = find_jar("junit-platform-engine-")
+    if engine is None and not launcher_included:
+        # 與 Surefire 相同：沒有 JUnit Platform 時，才以 JUnit 4 執行。
+        if find_jar("junit-4.") is None:
+            raise RequestError("突變測試只支援 JUnit 4 與 JUnit Platform（JUnit 5 以上）")
+        runner = JAVA_TOOLS / "junit4/MutationTestRunner.java"
+    elif not launcher_included:
         # Surefire 會自行下載與 engine 同版本的 launcher，但不列入測試 classpath。
-        engine = next(
-            (
-                Path(entry)
-                for entry in entries
-                if Path(entry).name.startswith("junit-platform-engine-")
-            ),
-            None,
-        )
-        if engine is None:
-            raise RequestError("突變測試只支援以 JUnit Platform（JUnit 5）執行的測試")
         version = engine.parent.name
         launcher = (
             engine.parents[2]
@@ -637,7 +643,47 @@ def maven_test_environment(project: Path, report_name: str) -> tuple[Path, str]:
         if not launcher.is_file():
             raise RequestError(f"本機 Maven 儲存庫找不到 junit-platform-launcher {version}")
         entries.append(str(launcher))
-    return Path(java_home) / "bin/java", os.pathsep.join(entries)
+    home = Path(java_home)
+    if home.name == "jre":
+        # Java 8 的 java.home 指向 JDK 內的 jre 目錄。
+        home = home.parent
+    return home, os.pathsep.join(entries), runner
+
+
+def run_java_tool(
+    java_home: Path, name: str, arguments: list[str], *, cwd: Path, timeout: int
+) -> subprocess.CompletedProcess[str]:
+    """以受測專案的 JDK 編譯並執行 JAVA_TOOLS 內的工具；Java 8 不能直接執行原始檔。"""
+    with tempfile.TemporaryDirectory(prefix="opencode-java-tool-") as output:
+        entries = [output]
+        # Java 8 的編譯器 API 放在 tools.jar，之後的版本已內建。
+        tools_jar = java_home / "lib/tools.jar"
+        if tools_jar.is_file():
+            entries.append(str(tools_jar))
+        classpath = os.pathsep.join(entries)
+        compiled = run_command(
+            [
+                str(java_home / "bin/javac"),
+                "-encoding",
+                "UTF-8",
+                "-cp",
+                classpath,
+                "-d",
+                output,
+                str(JAVA_TOOLS / f"{name}.java"),
+            ],
+            cwd=cwd,
+            timeout=timeout,
+            env=child_environment(),
+        )
+        if compiled.returncode != 0:
+            return compiled
+        return run_command(
+            [str(java_home / "bin/java"), "-cp", classpath, name, *arguments],
+            cwd=cwd,
+            timeout=timeout,
+            env=child_environment(),
+        )
 
 
 def executed_methods(project: Path, reports: list[str]) -> set[str]:
@@ -657,12 +703,13 @@ def unexecuted_cases(
     target: Target, data: dict[str, Any], reports: list[str]
 ) -> list[str]:
     """找出只寫在檔案某處、沒有標在任何已執行測試方法旁的案例編號。"""
-    java, _ = maven_test_environment(target.worktree, reports[0])
-    result = run_command(
-        [str(java), str(JAVA_TOOLS / "TestCaseLocator.java"), target.test_file],
+    java_home, _, _ = maven_test_environment(target.worktree, reports[0])
+    result = run_java_tool(
+        java_home,
+        "TestCaseLocator",
+        [target.test_file],
         cwd=target.worktree,
         timeout=MAVEN_TIMEOUT_SECONDS,
-        env=child_environment(),
     )
     if result.returncode != 0:
         raise RequestError(f"無法解析候選測試的案例編號：{result.stderr.strip()[-2_000:]}")
@@ -677,12 +724,13 @@ def unexecuted_cases(
 
 def check_assertions(target: Target, reports: list[str]) -> tuple[int, list[dict[str, Any]]]:
     """回傳有效斷言總數，以及沒有真正驗證行為的測試。"""
-    java, _ = maven_test_environment(target.worktree, reports[0])
-    result = run_command(
-        [str(java), str(JAVA_TOOLS / "TestAssertionChecker.java"), target.test_file],
+    java_home, _, _ = maven_test_environment(target.worktree, reports[0])
+    result = run_java_tool(
+        java_home,
+        "TestAssertionChecker",
+        [target.test_file],
         cwd=target.worktree,
         timeout=MAVEN_TIMEOUT_SECONDS,
-        env=child_environment(),
     )
     if result.returncode != 0:
         raise RequestError(f"無法檢查候選測試的斷言：{result.stderr.strip()[-2_000:]}")
@@ -700,26 +748,23 @@ def check_assertions(target: Target, reports: list[str]) -> tuple[int, list[dict
 
 
 def run_mutation_tests(target: Target, report_name: str) -> dict[str, Any]:
-    java, classpath = maven_test_environment(target.worktree, report_name)
+    java_home, classpath, runner = maven_test_environment(target.worktree, report_name)
     source = PurePosixPath("src/main/java", *target.target_class.split("."))
     with tempfile.TemporaryDirectory(prefix="opencode-mutation-") as work:
-        result = run_command(
+        result = run_java_tool(
+            java_home,
+            "MutationTester",
             [
-                str(java),
-                "-cp",
-                classpath,
-                str(JAVA_TOOLS / "MutationTester.java"),
                 f"{source}.java",
                 target.target_class,
                 target.candidate_class,
                 classpath,
                 work,
                 str(MUTATION_WORKERS),
-                str(JAVA_TOOLS / "MutationTestRunner.java"),
+                str(runner),
             ],
             cwd=target.worktree,
             timeout=MUTATION_TIMEOUT_SECONDS,
-            env=child_environment(),
         )
     if result.returncode in (124, 130):
         return {"exit_code": result.returncode}
@@ -774,10 +819,17 @@ def validate(target: Target, data: dict[str, Any]) -> dict[str, Any]:
             target,
             unexpected_files=unexpected,
         )
-    maven, problem = run_maven_with_retries(target)
+    try:
+        java = resolve_java(target.worktree, run_command)
+    except JavaEnvironmentError as exc:
+        if cancelled():
+            return failure("cancelled", "單元測試工作已取消。", target)
+        return failure("java-environment-failed", str(exc), target)
+    maven, problem = run_maven_with_retries(target, java)
 
     validation: dict[str, Any] = {
-        key: maven[key] for key in ("command", "exit_code", "timed_out")
+        "java": java.summary(),
+        **{key: maven[key] for key in ("command", "exit_code", "timed_out")},
     }
     if maven["exit_code"] == 130 and cancelled():
         return failure("cancelled", "單元測試工作已取消。", target, validation)
