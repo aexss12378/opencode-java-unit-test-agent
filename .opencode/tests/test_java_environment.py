@@ -358,7 +358,7 @@ class LtsProjectsTest(unittest.TestCase):
             root = Path(temporary).resolve()
             create_project(root, version, junit4)
             prepared = prepare(root, ["example.Fee"])
-            self.assertEqual(prepared["java"]["jdk_version"], version)
+            self.assertEqual(prepared["java"][0]["jdk_version"], version)
             data = {
                 **prepared["worktrees"][0],
                 "test_cases": [{"id": "UT-001", "scenario": "s", "expected": "e", "evidence": "x"}],

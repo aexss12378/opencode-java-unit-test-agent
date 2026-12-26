@@ -217,6 +217,11 @@ def _child(node: ET.Element | None, name: str) -> ET.Element | None:
     return next((child for child in node if child.tag.rsplit("}", 1)[-1] == name), None)
 
 
+def _children(node: ET.Element | None, name: str) -> list[ET.Element]:
+    child = _child(node, name)
+    return [] if child is None else list(child)
+
+
 def _text(node: ET.Element | None, name: str) -> str | None:
     child = _child(node, name)
     return child.text if child is not None else None
@@ -265,13 +270,13 @@ def read_build_settings(path: Path) -> BuildSettings:
     root = ET.parse(path).getroot()
     plugins = {
         _text(plugin, "artifactId"): plugin
-        for plugin in _child(_child(root, "build"), "plugins") or ()
+        for plugin in _children(_child(root, "build"), "plugins")
     }
 
     def configuration(artifact: str, name: str, execution_id: str | None = None) -> str | None:
         """executions 的設定優先於外掛層級。"""
         plugin = plugins.get(artifact)
-        for execution in _child(plugin, "executions") or ():
+        for execution in _children(plugin, "executions"):
             if _text(execution, "id") == execution_id:
                 value = _text(_child(execution, "configuration"), name)
                 if value is not None:
