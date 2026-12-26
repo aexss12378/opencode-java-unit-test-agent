@@ -12,18 +12,18 @@ NOTICE = "<!-- 由 .claude/sync_unit_test_prompts.py 產生，請改 .opencode/a
 
 WORKER_HEADER = """---
 name: unit-test
-description: 只由 /unit-test 指令派工。在指定的獨立工作樹內完成單一 Java 型別測試，驗證後自行提交、推送並建立 Draft PR。
+description: 只由 /unit-test 指令派工。在指定的獨立工作樹內完成單一 Java 型別測試，驗證後存成一個 commit。
 model: haiku
 permissionMode: dontAsk
-tools: Read, Glob, Grep, Edit, Write, mcp__unit-test__validate_unit_test, mcp__unit-test__publish_unit_test
+tools: Read, Glob, Grep, Edit, Write, mcp__unit-test__validate_unit_test, mcp__unit-test__submit_unit_test
 ---
 """
 ORCHESTRATOR_HEADER = """---
 name: unit-test-orchestrator
-description: 只由 /unit-test 指令啟動。用工具挑出最值得先測的 Java 型別，準備獨立工作樹，並平行派給 unit-test 子代理。
+description: 只由 /unit-test 指令啟動。用工具挑出最值得先測的 Java 型別，準備獨立工作樹，平行派給 unit-test 子代理，最後依功能建立 Draft PR。
 model: inherit
 permissionMode: dontAsk
-tools: Read, Glob, Grep, Agent, mcp__unit-test__rank_unit_test_targets, mcp__unit-test__prepare_unit_test_workspaces
+tools: Read, Glob, Grep, Agent, mcp__unit-test__rank_unit_test_targets, mcp__unit-test__prepare_unit_test_workspaces, mcp__unit-test__publish_unit_test
 ---
 """
 

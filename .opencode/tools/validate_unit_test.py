@@ -272,9 +272,11 @@ def validation_pom(project: Path, candidate_class: str) -> Path:
     for existing in configuration.findall(tag("testIncludes")):
         configuration.remove(existing)
     includes = ET.SubElement(configuration, tag("testIncludes"))
-    ET.SubElement(includes, tag("testInclude")).text = (
-        candidate_class.replace(".", "/") + ".java"
-    )
+    # 整組重跑時會以逗號分隔多個類別，和 Surefire 的 -Dtest 格式相同。
+    for name in candidate_class.split(","):
+        ET.SubElement(includes, tag("testInclude")).text = (
+            name.replace(".", "/") + ".java"
+        )
 
     # 覆蓋率需要 JaCoCo agent；專案沒有啟用時，只在暫存 pom 補上。
     jacoco = find_plugin(plugins, "org.jacoco", "jacoco-maven-plugin")
@@ -840,6 +842,8 @@ def attempt_record(
         record["line_coverage_percent"] = validation["coverage"]["percent"]
     if "mutation" in validation:
         record["mutation"] = validation["mutation"]
+    if "mutation_survivors" in result:
+        record["mutation_survivors"] = result["mutation_survivors"]
     return record
 
 

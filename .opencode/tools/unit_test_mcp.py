@@ -6,7 +6,7 @@
 #   "tree-sitter-java==0.23.5",
 # ]
 # ///
-"""把單元測試的排序、準備、驗證與發布工具包成 MCP，供 OpenCode 以外的 harness 使用。"""
+"""把單元測試的排序、準備、驗證、提交與發布工具包成 MCP，供 OpenCode 以外的 harness 使用。"""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ import json
 import os
 import sys
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from mcp.server import MCPServer
 from pydantic import BaseModel, ConfigDict, Field
@@ -53,6 +53,43 @@ class TestCase(Input):
         max_length=4000,
         description="外部規格位置，或以「目前實作：」標示的行為依據",
     )
+
+
+Location = Annotated[
+    str,
+    Field(
+        pattern=r"^[^:`\s][^:`]*:[0-9]+(-[0-9]+)?$",
+        max_length=300,
+        description="專案內的相對路徑加行號，例如 docs/rules.md:12 或 docs/rules.md:12-15",
+    ),
+]
+ShortText = Annotated[str, Field(min_length=1, max_length=200)]
+TestNames = Annotated[
+    list[Annotated[str, Field(pattern=r"^[A-Za-z_$][\w$]*$")]],
+    Field(min_length=1, max_length=50, description="對應的測試方法名稱，不含括號"),
+]
+
+
+class Decision(Input):
+    summary: ShortText = Field(description="一句白話，說明要工程師決定什麼")
+    locations: list[Location] = Field(min_length=1, max_length=4)
+
+
+class Rule(Input):
+    rule: ShortText = Field(description="用白話寫規格要求什麼")
+    spec: Location
+    tests: TestNames
+
+
+class Assumption(Input):
+    behavior: ShortText = Field(description="規格沒寫、照現有程式推測的行為")
+    code: Location
+    tests: TestNames
+
+
+class Untested(Input):
+    behavior: ShortText = Field(description="沒有測到的組合或行為")
+    reason: ShortText
 
 
 def project_root() -> Path:
@@ -174,12 +211,43 @@ async def validate_unit_test(
 
 
 @server.tool(structured_output=False)
-async def publish_unit_test(target_class: TargetClass, worktree: Worktree) -> str:
-    """將 validate_unit_test 通過的候選測試建立分支、提交、推送並建立 Draft PR；不會轉為 Ready、合併或清理 worktree。"""
+async def submit_unit_test(
+    target_class: TargetClass,
+    worktree: Worktree,
+    outcome: Annotated[
+        Literal["passed", "blocked"],
+        Field(description="驗證通過填 passed；停止而沒有通過填 blocked"),
+    ],
+    decisions: Annotated[list[Decision], Field(max_length=5)],
+    rules: Annotated[list[Rule], Field(max_length=30)],
+    assumptions: Annotated[list[Assumption], Field(max_length=30)],
+    untested: Annotated[list[Untested], Field(max_length=30)],
+    blocked_reason: Annotated[
+        ShortText | None, Field(description="outcome 為 blocked 時必填：停止的原因")
+    ] = None,
+) -> str:
+    """交出單一型別的結果：通過驗證的測試存成一個 commit，並記錄給工程師看的說明；不推送、不建立 PR。"""
     return await run_backend(
-        "publish_unit_test.py",
-        {"target_class": target_class, "worktree": worktree},
+        "submit_unit_test.py",
+        {
+            "target_class": target_class,
+            "worktree": worktree,
+            "outcome": outcome,
+            "decisions": [item.model_dump() for item in decisions],
+            "rules": [item.model_dump() for item in rules],
+            "assumptions": [item.model_dump() for item in assumptions],
+            "untested": [item.model_dump() for item in untested],
+            "blocked_reason": blocked_reason,
+        },
     )
+
+
+@server.tool(structured_output=False)
+async def publish_unit_test(
+    run_id: Annotated[str, Field(pattern=r"^[0-9a-f]{8}$")],
+) -> str:
+    """全部子代理結束後呼叫一次：把通過驗證的提交依功能合併，整組重跑測試，再各建立一個 Draft PR；不會轉為 Ready 或合併。"""
+    return await run_backend("publish_unit_test.py", {"run_id": run_id})
 
 
 if __name__ == "__main__":

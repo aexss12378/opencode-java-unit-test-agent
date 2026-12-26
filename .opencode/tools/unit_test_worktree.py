@@ -1,7 +1,8 @@
-"""單元測試工作樹的路徑檢查與驗證紀錄，供驗證與發布工具共用。
+"""單元測試工作樹的路徑檢查與流程紀錄，供準備、驗證、提交與發布工具共用。
 
-紀錄放在各工作樹專屬的 Git 目錄（`.git/worktrees/<名稱>/`）：子代理只能編輯工作樹內的
-測試檔，因此改不到紀錄；紀錄也不會進入提交，並在移除工作樹時一併刪除。
+驗證與提交紀錄放在各工作樹專屬的 Git 目錄（`.git/worktrees/<名稱>/`）：子代理只能編輯
+工作樹內的測試檔，因此改不到紀錄；紀錄也不會進入提交，並在移除工作樹時一併刪除。
+每次 `/unit-test` 的類別清單則放在主專案的 Git 目錄。
 """
 
 from __future__ import annotations
@@ -14,6 +15,8 @@ from typing import Any
 
 WORKTREE_DIRECTORY = "unit-test-worktrees"
 VALIDATION_LOG_NAME = "opencode-unit-test-validations.jsonl"
+SUBMISSION_NAME = "opencode-unit-test-submission.json"
+RUN_DIRECTORY = "opencode-unit-test-runs"
 GIT_TIMEOUT_SECONDS = 120
 
 
@@ -35,11 +38,11 @@ def content_hash(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def validation_log(worktree: Path) -> Path:
+def git_directory(repo: Path, option: str = "--absolute-git-dir") -> Path:
     try:
         result = subprocess.run(
-            ["git", "rev-parse", "--absolute-git-dir"],
-            cwd=worktree,
+            ["git", "rev-parse", option],
+            cwd=repo,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -48,10 +51,14 @@ def validation_log(worktree: Path) -> Path:
             check=False,
         )
     except (FileNotFoundError, subprocess.TimeoutExpired) as exc:
-        raise WorktreeError("無法執行 Git 以取得工作樹的 Git 目錄") from exc
+        raise WorktreeError("無法執行 Git 以取得 Git 目錄") from exc
     if result.returncode != 0:
-        raise WorktreeError(f"無法取得工作樹的 Git 目錄：{result.stderr.strip()[-2_000:]}")
-    return Path(result.stdout.strip()) / VALIDATION_LOG_NAME
+        raise WorktreeError(f"無法取得 Git 目錄：{result.stderr.strip()[-2_000:]}")
+    return (repo / result.stdout.strip()).resolve()
+
+
+def validation_log(worktree: Path) -> Path:
+    return git_directory(worktree) / VALIDATION_LOG_NAME
 
 
 def read_validations(worktree: Path) -> list[dict[str, Any]]:
@@ -67,3 +74,25 @@ def read_validations(worktree: Path) -> list[dict[str, Any]]:
 def append_validation(worktree: Path, record: dict[str, Any]) -> None:
     with validation_log(worktree).open("a", encoding="utf-8") as stream:
         stream.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+
+def read_record(path: Path) -> dict[str, Any] | None:
+    if not path.exists():
+        return None
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise WorktreeError(f"紀錄已損毀：{path.name}") from exc
+
+
+def write_record(path: Path, record: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+
+
+def submission_file(worktree: Path) -> Path:
+    return git_directory(worktree) / SUBMISSION_NAME
+
+
+def run_file(repo: Path, run_id: str) -> Path:
+    return git_directory(repo, "--git-common-dir") / RUN_DIRECTORY / f"{run_id}.json"

@@ -125,7 +125,7 @@ class PrepareUnitTestWorkspacesTest(unittest.TestCase):
         self.assertEqual(len({item["worktree"] for item in result["worktrees"]}), 2)
 
     def test_no_targets_creates_nothing(self) -> None:
-        self.assertEqual(prepare(self.repo, []), {"worktrees": []})
+        self.assertEqual(prepare(self.repo, [])["worktrees"], [])
         self.assert_no_worktree_left()
 
     def test_failure_midway_removes_finished_and_half_created_worktrees(self) -> None:

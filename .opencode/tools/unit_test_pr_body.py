@@ -1,0 +1,207 @@
+"""產生單元測試 PR 的說明：要工程師決定的事放最前面，數字一律來自工具紀錄。"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from typing import Any
+
+from pull_request_platforms import description_length
+
+MAXIMUM_LISTED_SURVIVORS = 3
+STATUS_TEXT = {
+    "test-failed": "測試失敗",
+    "maven-failed": "Maven 編譯或執行失敗",
+    "validation-timeout": "Maven 逾時",
+    "candidate-not-executed": "測試沒有全部執行",
+    "test-case-not-executed": "有案例沒有對應的測試",
+    "coverage-below-threshold": "行覆蓋率不足",
+    "mutation-survived": "突變測試有改法沒抓到",
+    "mutation-timeout": "突變測試逾時",
+    "unexpected-file-changes": "改到測試檔以外的檔案",
+    "validation-passed": "通過",
+}
+
+
+@dataclass
+class ClassReport:
+    target_class: str
+    submission: dict[str, Any] | None = None
+    validations: list[dict[str, Any]] = field(default_factory=list)
+    # 有值表示沒有收進 PR。
+    excluded_reason: str | None = None
+
+    @property
+    def name(self) -> str:
+        return self.target_class.rsplit(".", 1)[-1]
+
+    @property
+    def decisions(self) -> list[dict[str, Any]]:
+        return self.submission["decisions"] if self.submission else []
+
+    @property
+    def latest(self) -> dict[str, Any]:
+        return self.validations[-1] if self.validations else {}
+
+
+def plain(text: str) -> str:
+    """AI 寫的文字只當純文字顯示，避免撐破表格、插入圖片、通知他人或關閉議題。"""
+    text = " ".join(text.split()).replace("|", "\\|")
+    parts = text.split("`")
+    if len(parts) % 2 == 0:
+        parts = ["".join(parts)]
+    for index in range(0, len(parts), 2):
+        part = parts[index].replace("<", "&lt;").replace("[", "\\[")
+        parts[index] = re.sub(r"([@#])(?=\w)", "\\1\u200b", part)
+    return "`".join(parts)
+
+
+def places(locations: list[str]) -> str:
+    return "、".join(f"`{location}`" for location in locations)
+
+
+def validation_status(report: ClassReport) -> str:
+    if not report.validations:
+        return "沒有驗證過"
+    status = report.latest["status"]
+    return f"驗證 {len(report.validations)} 次，最後結果：{STATUS_TEXT.get(status, status)}"
+
+
+def decision_lines(reports: list[ClassReport]) -> list[str]:
+    return [
+        f"- **{report.name}**{'（沒有收進這個 PR）' if report.excluded_reason else ''}："
+        f"{plain(decision['summary'])}（{places(decision['locations'])}）"
+        for report in reports
+        for decision in report.decisions
+    ] or ["無"]
+
+
+def table_lines(
+    included: list[ClassReport], key: str, text: str, place: str, header: str
+) -> list[str]:
+    lines: list[str] = []
+    for report in included:
+        entries = report.submission[key]
+        if entries:
+            lines += [f"**{report.name}**", "", header, "| --- | --- | --- |"]
+            lines += [
+                f"| {plain(entry[text])} | `{entry[place]}` | "
+                f"{'<br>'.join(f'`{name}`' for name in entry['tests'])} |"
+                for entry in entries
+            ]
+            lines.append("")
+    return lines or ["無", ""]
+
+
+def count_lines(included: list[ClassReport], key: str) -> list[str]:
+    lines = [
+        f"- {report.name}：{len(report.submission[key])} 條"
+        for report in included
+        if report.submission[key]
+    ]
+    return [*(lines or ["無"]), ""]
+
+
+def untested_lines(reports: list[ClassReport]) -> list[str]:
+    return [
+        f"- {report.name}：{plain(item['behavior'])}（{plain(item['reason'])}）"
+        for report in reports
+        if report.submission
+        for item in report.submission["untested"]
+    ] or ["無"]
+
+
+def mutation_lines(included: list[ClassReport], excluded: list[ClassReport]) -> list[str]:
+    lines = [
+        "故意改壞程式，看測試會不會失敗：",
+        "",
+        "| 類別 | 改壞次數 | 抓到 | 沒抓到 |",
+        "| --- | --- | --- | --- |",
+    ]
+    for report in included:
+        mutation = report.latest["mutation"]
+        lines.append(
+            f"| {report.name} | {mutation['total']} | {mutation['detected']} | {mutation['survived']} |"
+        )
+    lines.append("")
+    for report in excluded:
+        survivors = report.latest.get("mutation_survivors", [])
+        for survivor in survivors[:MAXIMUM_LISTED_SURVIVORS]:
+            lines.append(
+                f"- {report.name}（沒有收進這個 PR）第 {survivor['line']} 行沒抓到："
+                f"{plain(survivor['original'])} → {plain(survivor['mutated'])}"
+            )
+        omitted = report.latest.get("mutation", {}).get("survived", 0) - len(
+            survivors[:MAXIMUM_LISTED_SURVIVORS]
+        )
+        if omitted > 0:
+            lines.append(f"- {report.name} 另有 {omitted} 個沒抓到的改法未列出")
+    return lines
+
+
+def render(
+    included: list[ClassReport],
+    excluded: list[ClassReport],
+    skipped: dict[str, int],
+    tests: int,
+    *,
+    detailed: bool,
+) -> str:
+    if detailed:
+        rules = table_lines(included, "rules", "rule", "spec", "| 規則 | 規格 | 測試 |")
+        assumptions = table_lines(
+            included, "assumptions", "behavior", "code", "| 行為 | 程式 | 測試 |"
+        )
+    else:
+        rules = ["內容超過平台的長度上限，只列數量：", "", *count_lines(included, "rules")]
+        assumptions = count_lines(included, "assumptions")
+    lines = [
+        "## 1. 要你決定的事",
+        "",
+        *decision_lines([*included, *excluded]),
+        "",
+        "## 2. 測了哪些規則",
+        "",
+        *rules,
+        "## 3. 規格沒寫，照現有程式推測",
+        "",
+        *assumptions,
+        "## 4. 突變測試",
+        "",
+        *mutation_lines(included, excluded),
+        "",
+        "## 5. 沒有測到的部分",
+        "",
+        "沒有收進來的類別：",
+        "",
+        *([f"- **{report.name}**：{plain(report.excluded_reason)}" for report in excluded] or ["無"]),
+    ]
+    if skipped:
+        reasons = "、".join(f"{plain(reason)} {count} 個" for reason, count in skipped.items())
+        lines += ["", f"另有 {sum(skipped.values())} 個類別這次沒有排入：{reasons}。"]
+    lines += [
+        "",
+        "已收進來的類別中，沒有測到的行為：",
+        "",
+        *untested_lines(included),
+        "",
+        "---",
+        f"{len(included)} 個測試類別放在一起重跑，{tests} 個測試全部通過。"
+        "每個類別一個 commit，不要的可以單獨拿掉。"
+        "第 1 到 3 節的文字由 AI 撰寫，工具只核對過位置和測試名稱存在；其餘由工具產生。",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def pull_request_body(
+    included: list[ClassReport],
+    excluded: list[ClassReport],
+    skipped: dict[str, int],
+    tests: int,
+    limit: int | None,
+) -> str:
+    body = render(included, excluded, skipped, tests, detailed=True)
+    if limit is not None and description_length(body) > limit:
+        body = render(included, excluded, skipped, tests, detailed=False)
+    return body

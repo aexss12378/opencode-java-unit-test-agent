@@ -95,11 +95,14 @@ def test_each_agent_only_gets_its_own_tools(project: Path) -> None:
     assert decision(project, "unit-test", "Agent", subagent_type="unit-test") == "deny"
     for agent in ("unit-test", orchestrator):
         assert decision(project, agent, "Bash", command="ls") == "deny"
-    for tool in ("validate_unit_test", "publish_unit_test"):
-        name = f"mcp__unit-test__{tool}"
-        assert decision(project, "unit-test", name) == "allow"
-        for agent in (orchestrator, "Explore", None):
-            assert decision(project, agent, name) == "deny"
+    for tool, owner in {
+        "validate_unit_test": "unit-test",
+        "submit_unit_test": "unit-test",
+        "publish_unit_test": orchestrator,
+    }.items():
+        for agent in ("unit-test", orchestrator, "Explore", None):
+            expected = "allow" if agent == owner else "deny"
+            assert decision(project, agent, f"mcp__unit-test__{tool}") == expected
 
 
 def test_other_agents_keep_normal_permissions(project: Path) -> None:
