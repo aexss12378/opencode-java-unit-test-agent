@@ -14,6 +14,139 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  static:
+    name: 型別檢查與 lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - run: uv run --locked --python 3.13 ruff check
+      - run: uv run --locked --python 3.13 mypy
+        if: ${{ !cancelled() }}
+
+  test:
+    name: Java 與 Python 工具測試
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # 快取的理由見下方 java-versions。
+      - name: 使用自己的 Maven 快取
+        run: |
+          mkdir -p cache-key/.mvn/wrapper
+          echo 'Java 與 Python 工具測試' > cache-key/.mvn/wrapper/maven-wrapper.properties
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+      # 下載 Maven 本身被限流時多等一下；下載成功後就會留在快取。
+      - run: for delay in 30 60 120 0; do ./mvnw -v && break; sleep "$delay"; done
+      - name: Java 測試
+        run: ./mvnw -B -ntp test
+      - name: 下載突變測試要用的 Lombok
+        run: ./mvnw -B -ntp dependency:3.8.1:get -Dartifact=org.projectlombok:lombok:1.18.46
+      # 先下載好，平行執行的測試才不會同時寫入同一份快取。
+      - name: 下載 Javadoc 檢查要用的 Checkstyle
+        run: |
+          for version in 9.3 10.26.1; do
+            ./mvnw -B -ntp -f .opencode/tools/javadoc/pom.xml -Dcheckstyle.version=$version \
+              org.apache.maven.plugins:maven-dependency-plugin:3.1.2:build-classpath
+          done
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        if: ${{ !cancelled() }}
+        with:
+          enable-cache: false
+      # 放在 Java 測試之後：突變測試的測試要用 Maven 下載好的 JUnit。少了任何一項就算失敗，不會默默略過。
+      - name: Python 工具測試
+        if: ${{ !cancelled() }}
+        run: >-
+          uv run --locked --python 3.13 pytest -n auto --dist worksteal .opencode/tests
+          --deselect .opencode/tests/test_java_environment.py::LtsProjectsTest
+          --deselect .opencode/tests/test_project_shapes.py::ProjectShapesTest
+          --deselect .opencode/tests/test_javadoc_project_shapes.py
+        env:
+          FORBID_SKIPS: "1"
+
+  java-versions:
+    name: 受測專案 ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Java 8, java: 8, test: test_java_8 }
+          - { name: Java 11, java: 11, test: test_java_11 }
+          - { name: Java 17, java: 17, test: test_java_17 }
+          - { name: Java 21, java: 21, test: test_java_21 }
+          - { name: Java 25, java: 25, test: test_java_25 }
+          - { name: Java 8 加 JUnit 4, java: 8, test: test_junit4_java_8 }
+          - { name: Java 11 加 JUnit 4, java: 11, test: test_junit4_java_11 }
+          - { name: PR 重新驗證, java: 17, test: test_pull_request_check }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # setup-java 的快取以檔案內容區分。每一列下載的 Maven 與套件不同，共用同一份快取時只有最先存檔的
+      # 那列有效，其餘每次都要重新下載，容易被 Maven Central 限流（HTTP 429）。
+      - name: 每一列使用自己的 Maven 快取
+        run: |
+          mkdir -p cache-key/.mvn/wrapper
+          sha256sum .opencode/tests/test_java_environment.py .opencode/tools/java_environment.py \
+            .opencode/tools/unit_test_lint.py .opencode/tools/unit_test_mutation.py \
+            .opencode/tools/pit/pom.xml > cache-key/.mvn/wrapper/maven-wrapper.properties
+          echo '${{ matrix.test }}' >> cache-key/.mvn/wrapper/maven-wrapper.properties
+      # 最後安裝的 17 會成為 JAVA_HOME，確認工具會自己找到專案需要的版本。
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: |
+            ${{ matrix.java }}
+            17
+          cache: maven
+          cache-dependency-path: cache-key/.mvn/wrapper/maven-wrapper.properties
+      - run: python3 .opencode/tests/test_java_environment.py -k ${{ matrix.test }}
+        env:
+          JAVA_VERSIONS_TEST: "1"
+
+  project-shapes:
+    name: 各種專案結構
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # 快取的理由見上方 java-versions。
+      - name: 使用自己的 Maven 快取
+        run: |
+          mkdir -p cache-key/.mvn/wrapper
+          sha256sum .opencode/tests/test_project_shapes.py .opencode/tests/test_javadoc_project_shapes.py \
+            .opencode/tools/lint/pom.xml .opencode/tools/javadoc/pom.xml \
+            .opencode/tools/unit_test_mutation.py .opencode/tools/pit/pom.xml \
+            > cache-key/.mvn/wrapper/maven-wrapper.properties
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+          cache-dependency-path: cache-key/.mvn/wrapper/maven-wrapper.properties
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - run: uv run --locked --python 3.13 pytest -n 4 .opencode/tests/test_project_shapes.py .opencode/tests/test_javadoc_project_shapes.py
+        env:
+          JAVA_VERSIONS_TEST: "1"
+          FORBID_SKIPS: "1"
+
   # 規則變更把關；AI 寫的測試 PR 改為重新驗證測試。
   pull-request-rules:
     name: PR 把關
@@ -24,7 +157,7 @@ jobs:
   passed:
     name: 全部檢查通過
     if: ${{ always() }}
-    needs: [pull-request-rules]
+    needs: [static, test, java-versions, project-shapes, pull-request-rules]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

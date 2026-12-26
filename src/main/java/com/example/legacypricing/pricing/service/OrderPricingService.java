@@ -35,6 +35,6 @@ public final class OrderPricingService implements DiscountCalculator {
         }
 
         BigDecimal rawDiscount = subtotal.multiply(discountPercent).divide(ONE_HUNDRED);
-        return rawDiscount.add(BigDecimal.ONE).setScale(2, RoundingMode.DOWN);
+        return rawDiscount.setScale(2, RoundingMode.DOWN);
     }
 }

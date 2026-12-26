@@ -19,7 +19,7 @@ jobs:
     # 其他 PR 會略過；GitHub 把略過的工作視為通過，不會卡住。
     if: startsWith(github.head_ref, 'opencode/unit-test/')
     runs-on: ubuntu-latest
-    timeout-minutes: 59
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -32,7 +32,7 @@ jobs:
           cache: maven
       - name: 檢查
         env:
-          BASE: cc87b3d67621e10437c4dd03b70acd12d2999a5b
+          BASE: origin/${{ github.base_ref }}
         run: |
           # 使用目標分支上的檢查工具，PR 改不到。
           tools="$(mktemp -d)"
@@ -44,7 +44,7 @@ jobs:
     # AI 寫的測試 PR 不改正式程式，由上面的工作檢查。
     if: ${{ !startsWith(github.head_ref, 'opencode/unit-test/') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 59
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -57,7 +57,7 @@ jobs:
           cache: maven
       - name: 檢查
         env:
-          BASE: cc87b3d67621e10437c4dd03b70acd12d2999a5b
+          BASE: origin/${{ github.base_ref }}
         run: |
           # 使用目標分支上的檢查工具，PR 改不到。
           tools="$(mktemp -d)"
