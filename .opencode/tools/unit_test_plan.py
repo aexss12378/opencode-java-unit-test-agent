@@ -8,15 +8,17 @@ from __future__ import annotations
 
 from collections import Counter
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, cast
 
+from unit_test_records import Inventory, Plan, TestEntry
 from unit_test_worktree import (
     WorktreeError,
     git_directory,
     read_record,
+    read_run,
+    read_submission,
     resolve_worktree,
     run_file,
-    submission_file,
     write_record,
 )
 
@@ -50,8 +52,8 @@ def shared_file(repo: Path, name: str) -> Path:
     return git_directory(repo, "--git-common-dir") / name
 
 
-def read_inventory(repo: Path, head: str) -> dict[str, Any]:
-    inventory = read_record(shared_file(repo, INVENTORY_NAME))
+def read_inventory(repo: Path, head: str) -> Inventory:
+    inventory = cast(Inventory | None, read_record(shared_file(repo, INVENTORY_NAME)))
     if inventory is None:
         raise PlanError("還沒有盤點結果，請先呼叫 rank_unit_test_targets")
     if inventory["head"] != head:
@@ -59,29 +61,27 @@ def read_inventory(repo: Path, head: str) -> dict[str, Any]:
     return inventory
 
 
-def write_inventory(repo: Path, inventory: dict[str, Any]) -> None:
+def write_inventory(repo: Path, inventory: Inventory) -> None:
     write_record(shared_file(repo, INVENTORY_NAME), inventory)
 
 
-def read_plan(repo: Path) -> dict[str, dict[str, Any]]:
-    return read_record(shared_file(repo, PLAN_NAME)) or {}
+def read_plan(repo: Path) -> Plan:
+    return cast(Plan | None, read_record(shared_file(repo, PLAN_NAME))) or {}
 
 
-def write_plan(repo: Path, plan: dict[str, dict[str, Any]]) -> None:
+def write_plan(repo: Path, plan: Plan) -> None:
     write_record(shared_file(repo, PLAN_NAME), plan)
 
 
-def progress(repo: Path, name: str, entry: dict[str, Any], covered: bool) -> State:
+def progress(repo: Path, name: str, entry: TestEntry, covered: bool) -> State:
     """依實際的提交與發布紀錄判斷進度，不採用模型的說法。"""
     if not entry["starts"]:
         return State(PENDING)
-    run = read_record(run_file(repo, entry["run_id"])) or {}
-    if any(name in item["classes"] for item in run.get("pull_requests", [])):
+    run = read_run(run_file(repo, entry["run_id"]))
+    if run and any(name in item["classes"] for item in run["pull_requests"]):
         return State(DONE)
     try:
-        submission = read_record(
-            submission_file(resolve_worktree(repo, entry["worktree"]))
-        )
+        submission = read_submission(resolve_worktree(repo, entry["worktree"]))
     except WorktreeError:
         # 工程師已清掉工作樹；測試有留下來就算完成。
         if covered:
@@ -93,13 +93,13 @@ def progress(repo: Path, name: str, entry: dict[str, Any], covered: bool) -> Sta
         return State(PENDING)
     if submission["outcome"] == "blocked":
         return State(BLOCKED, submission["blocked_reason"])
-    if run.get("finished"):
+    if run and run.get("finished"):
         return State(BLOCKED, "測試通過，但沒有收進 PR")
     return State(DONE)
 
 
 def classify(
-    repo: Path, inventory: dict[str, Any], plan: dict[str, dict[str, Any]]
+    repo: Path, inventory: Inventory, plan: Plan
 ) -> dict[str, State]:
     """算出範圍內每個型別目前的狀態，確保沒有型別默默消失。"""
     states = {}
@@ -133,7 +133,7 @@ def classify(
     return states
 
 
-def pending(states: dict[str, State], plan: dict[str, dict[str, Any]]) -> list[str]:
+def pending(states: dict[str, State], plan: Plan) -> list[str]:
     names = [name for name, state in states.items() if state.status == PENDING]
     return sorted(names, key=lambda name: plan[name]["order"])
 
@@ -157,16 +157,14 @@ def unpublished_runs(repo: Path) -> list[str]:
     """找出已有測試通過、但還沒走完發布就中斷的批次。"""
     result = []
     for path in sorted(run_file(repo, "x").parent.glob("*.json")):
-        run = read_record(path)
+        run = read_run(path)
         # 舊版紀錄沒有這個欄位，無法判斷，不主動補發。
-        if run.get("finished") is not False:
+        if run is None or run.get("finished") is not False:
             continue
         published = {name for item in run["pull_requests"] for name in item["classes"]}
         for item in run["worktrees"]:
             try:
-                submission = read_record(
-                    submission_file(resolve_worktree(repo, item["worktree"]))
-                )
+                submission = read_submission(resolve_worktree(repo, item["worktree"]))
             except WorktreeError:
                 continue
             if (
@@ -181,8 +179,8 @@ def unpublished_runs(repo: Path) -> list[str]:
 
 def write_report(
     repo: Path,
-    inventory: dict[str, Any],
-    plan: dict[str, dict[str, Any]],
+    inventory: Inventory,
+    plan: Plan,
     states: dict[str, State],
 ) -> str:
     order = pending(states, plan)

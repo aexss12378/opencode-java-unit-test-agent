@@ -135,6 +135,7 @@ def test_hook_blocks_when_guard_fails(stdin: str) -> None:
         env={**os.environ, "CLAUDE_PROJECT_DIR": str(ROOT)},
         capture_output=True,
         text=True,
+        check=False,
     )
     # Claude Code 只有在結束碼為 2 時才會擋下工具。
     assert result.returncode == 2

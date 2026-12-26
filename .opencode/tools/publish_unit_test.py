@@ -10,7 +10,12 @@ import sys
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from java_environment import JavaEnvironment, JavaEnvironmentError, resolve_java
+from java_environment import (
+    JavaEnvironment,
+    JavaEnvironmentError,
+    environment_problem,
+    resolve_java,
+)
 from pull_request_platforms import (
     PlatformError,
     PullRequestPublisher,
@@ -30,28 +35,28 @@ from unit_test_survivors import (
     label,
     reviewed,
 )
+from unit_test_records import PassedSubmission, PullRequest, Run
 from unit_test_pr_body import ClassReport, pull_request_body, validation_status
 from unit_test_worktree import (
     GIT_TIMEOUT_SECONDS,
     WORKTREE_DIRECTORY,
     WorktreeError,
-    read_record,
+    read_run,
+    read_submission,
     resolve_worktree,
     run_file,
-    submission_file,
-    write_record,
+    write_run,
 )
 from validate_unit_test import (
     RequestError,
     cancelled,
     candidate_path,
     clear_maven_outputs,
-    environment_problem,
     install_signal_handlers,
     run_command,
     run_maven,
     surefire_failures,
-    test_summary as summarize_tests,
+    surefire_summary,
 )
 
 BRANCH_PREFIX = "opencode/unit-test"
@@ -84,12 +89,13 @@ def upstream(repo: Path) -> tuple[str, str]:
     return remote, base_branch
 
 
-def verify_submission(worktree: Path, report: ClassReport, base_commit: str) -> None:
+def verify_submission(
+    worktree: Path, report: ClassReport, submission: PassedSubmission, base_commit: str
+) -> None:
     """重新核對提交，合併流程不能繞過驗證。"""
-    submission = report.submission
     latest = passed_validation(worktree, report.target_class, submission["test_sha256"])
     problems = explanation_problems(
-        latest.get("mutation_survivors", []), submission.get("survivors", [])
+        latest.get("mutation_survivors", []), submission["survivors"]
     )
     if problems:
         raise RequestError("；".join(problems))
@@ -108,16 +114,14 @@ def load_report(repo: Path, target_class: str, relative: str, base_commit: str) 
     try:
         worktree = resolve_worktree(repo, relative)
         report.validations = class_validations(worktree, target_class)
-        report.submission = read_record(submission_file(worktree))
-        if report.submission is None:
+        submission = report.submission = read_submission(worktree)
+        if submission is None:
             report.excluded_reason = f"子代理沒有回報結果（{validation_status(report)}）"
-        elif report.submission["outcome"] == "blocked":
-            report.excluded_reason = (
-                f"{report.submission['blocked_reason']}（{validation_status(report)}）"
-            )
+        elif submission["outcome"] == "blocked":
+            report.excluded_reason = f"{submission['blocked_reason']}（{validation_status(report)}）"
         else:
-            verify_submission(worktree, report, base_commit)
-            report.survivors = reviewed(worktree, report.submission)
+            verify_submission(worktree, report, submission, base_commit)
+            report.survivors = reviewed(worktree, submission)
             rejected = [item for item in report.survivors if item.get("verdict") == REJECTED]
             if rejected:
                 report.excluded_reason = "沒抓到的改法理由不成立，還沒補測試：" + "；".join(
@@ -162,7 +166,7 @@ def run_group_tests(
             message = " ".join((failed[0]["message"] or failed[0]["kind"]).split())
             failures[item.target_class] = f"`{failed[0]['test']}` 失敗：{message}"
         elif maven["exit_code"] == 0:
-            summary = summarize_tests(worktree, candidate)
+            summary = surefire_summary(worktree, candidate)
             tests += summary["executed"]
             if summary["executed"] == 0 or summary["skipped"]:
                 failures[item.target_class] = "測試沒有全部執行"
@@ -187,7 +191,7 @@ def run_group_tests(
 def pick_commit(worktree: Path, report: ClassReport) -> None:
     unsigned = ("-c", "commit.gpgSign=false")
     git(
-        worktree, *unsigned, "cherry-pick", report.submission["commit_sha"],
+        worktree, *unsigned, "cherry-pick", report.passed["commit_sha"],
         message="無法合併測試提交",
     )
     if report.survivors:
@@ -246,14 +250,14 @@ def push_branch(worktree: Path, remote: str, branch: str) -> None:
 def publish_group(
     repo: Path,
     run_id: str,
-    run: dict[str, Any],
+    run: Run,
     label: str,
     feature: str,
     members: list[ClassReport],
     publisher: PullRequestPublisher,
     remote: str,
     base_branch: str,
-) -> dict[str, Any]:
+) -> PullRequest:
     slug = re.sub(r"[^a-z0-9]+", "-", feature).strip("-") or "group"
     name = unused_name(repo, f"{slug}-{run_id}")
     branch = f"{BRANCH_PREFIX}/{name}"
@@ -262,7 +266,7 @@ def publish_group(
         repo, "worktree", "add", "--quiet", "-b", branch, str(worktree), run["base_commit"],
         message=f"無法建立 {label} 的合併工作樹",
     )
-    result: dict[str, Any] = {"feature": label}
+    result: PullRequest = {"feature": label, "status": "publication-failed", "classes": []}
     pushed = False
     try:
         tests = combine(
@@ -292,7 +296,8 @@ def publish_group(
     except (RequestError, PlatformError, WorktreeError, JavaEnvironmentError, OSError) as exc:
         if cancelled():
             raise
-        result.update(status="publication-failed", message=str(exc))
+        result["status"] = "publication-failed"
+        result["message"] = str(exc)
     finally:
         # 還沒推送就停止時不留下空的分支；推送後失敗則保留，供人工核對。
         if not pushed:
@@ -309,12 +314,12 @@ def discard_group(repo: Path, worktree: Path, branch: str) -> None:
         ("worktree", "remove", "--force", str(worktree)),
         ("branch", "-D", "--quiet", branch),
     ):
-        run_command(["git", "-C", str(repo), *arguments], cwd=repo, timeout=GIT_TIMEOUT_SECONDS)
+        run_command(["git", "-C", str(repo), *arguments], cwd=repo, timeout=GIT_TIMEOUT_SECONDS, env=None)
 
 
 def publish(repo: Path, run_id: str) -> dict[str, Any]:
     manifest = run_file(repo, run_id)
-    run = read_record(manifest)
+    run = read_run(manifest)
     if run is None:
         raise RequestError(f"找不到 run_id：{run_id}")
     size = maximum_classes()
@@ -345,7 +350,7 @@ def publish(repo: Path, run_id: str) -> dict[str, Any]:
             "先用 review_unit_test_survivors 逐項判斷，再重新呼叫。",
             "pending": pending,
         }
-    results: list[dict[str, Any]] = []
+    results: list[PullRequest] = []
     unreported = dict(reports)
     groups = group_by_feature(reports, project_classes(repo, run["base_commit"]))
     for feature, names in groups.items():
@@ -364,14 +369,14 @@ def publish(repo: Path, run_id: str) -> dict[str, Any]:
             results.append(result)
             if result["status"] == "draft-pr-created":
                 run["pull_requests"].append(result)
-                write_record(manifest, run)
+                write_run(manifest, run)
                 for item in members:
                     unreported.pop(item.target_class)
 
     failed = any(item["status"] != "draft-pr-created" for item in results)
     # 走到這裡就不再主動補發；中途中斷的批次會在下次執行時繼續。
     run["finished"] = True
-    write_record(manifest, run)
+    write_run(manifest, run)
     return {
         "status": "publication-incomplete"
         if failed

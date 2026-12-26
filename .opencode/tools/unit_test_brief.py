@@ -7,19 +7,20 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, Literal, cast
 
+from unit_test_records import Brief, BriefRule
 from unit_test_worktree import brief_file, read_record, write_record
 
 BATCH_SIZE = 5
 SOURCE_ROOT = "src/main/java"
 
 
-def read_brief(worktree: Path) -> dict[str, Any] | None:
-    return read_record(brief_file(worktree))
+def read_brief(worktree: Path) -> Brief | None:
+    return cast(Brief | None, read_record(brief_file(worktree)))
 
 
-def write_brief(worktree: Path, brief: dict[str, Any]) -> None:
+def write_brief(worktree: Path, brief: Brief) -> None:
     write_record(brief_file(worktree), brief)
 
 
@@ -40,7 +41,7 @@ def build_brief(
     location_problem: Callable[[Path, str], str | None],
     *,
     include_rules: bool = True,
-) -> tuple[dict[str, Any], list[str]]:
+) -> tuple[Brief, list[str]]:
     """回傳任務單與格式問題；位置必須真的存在，避免協調代理憑印象填寫。"""
     problems = []
     for path in request["specs"]:
@@ -52,10 +53,10 @@ def build_brief(
             or not resolved.is_file()
         ):
             problems.append(f"規格檔不存在或不在允許的位置：{path}")
-    rules = []
+    rules: list[BriefRule] = []
     for number, item in enumerate(request["rules"], start=1):
         source = item["source"]
-        basis = "spec" if is_specification(source) else "code"
+        basis: Literal["spec", "code"] = "spec" if is_specification(source) else "code"
         # 含 .. 的路徑可能借規格資料夾的名義指到別的檔案。
         if ".." in PurePosixPath(source).parts or (
             basis == "code" and not source.startswith(f"{SOURCE_ROOT}/")
@@ -83,7 +84,7 @@ def build_brief(
         )
     if not rules:
         problems.append("rules 至少要有一條")
-    brief = {
+    brief: Brief = {
         "version": 1,
         "target_class": target_class,
         "specs": request["specs"],
@@ -93,7 +94,7 @@ def build_brief(
     return brief, [f"{target_class}：{problem}" for problem in problems]
 
 
-def brief_batch(brief: dict[str, Any], number: int) -> dict[str, Any]:
+def brief_batch(brief: Brief, number: int) -> dict[str, Any]:
     """一次只給幾條規則，減少小模型遺漏；第一批附上整個型別共用的資訊。"""
     rules = brief["rules"]
     batches = max(1, -(-len(rules) // BATCH_SIZE))

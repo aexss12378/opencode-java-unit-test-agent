@@ -10,26 +10,38 @@ from itertools import product
 from math import prod
 from typing import Any
 
+from unit_test_records import (
+    Brief,
+    BriefRule,
+    CheckedCombination,
+    Combinations,
+    DescribedRuleIssue,
+    MissingCombination,
+    MissingRule,
+    RuleIssue,
+    UncheckedCombination,
+    ValidationRecord,
+)
+
 # 超過這個數量就不強制測完，改列入 PR 說明。
 MAXIMUM_COMBINATIONS = 200
 MAXIMUM_MISSING_LINES = 10
-ISSUE_FIELDS = ("rule_id", "kind", "reason")
 
 
-def brief_rules(brief: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
+def brief_rules(brief: Brief | None) -> dict[str, BriefRule]:
     return {rule["id"]: rule for rule in brief["rules"]} if brief else {}
 
 
 def rule_problems(
-    brief: dict[str, Any] | None, data: dict[str, Any]
-) -> tuple[list[dict[str, str]], list[str]]:
+    brief: Brief | None, data: dict[str, Any]
+) -> tuple[list[MissingRule], list[str]]:
     """回傳沒有測試也沒有說明的規則，以及任務單沒有的編號。"""
     if brief is None:
         return [], []
     rules = brief_rules(brief)
     tested = {rule_id for case in data["test_cases"] for rule_id in case.get("rule_ids", [])}
     explained = {issue["rule_id"] for issue in data.get("rule_issues", [])}
-    missing = [
+    missing: list[MissingRule] = [
         {"rule_id": rule_id, "rule": rule["rule"], "source": rule["source"]}
         for rule_id, rule in rules.items()
         if rule_id not in tested | explained
@@ -42,21 +54,26 @@ def rule_problems(
 
 
 def described_issues(
-    brief: dict[str, Any] | None, data: dict[str, Any], combinations: dict[str, Any]
-) -> list[dict[str, str]]:
+    brief: Brief | None, data: dict[str, Any], combinations: Combinations | None
+) -> list[DescribedRuleIssue]:
     """補上規則內容，讓工程師不必回頭查編號。"""
     rules = {rule_id: rule["rule"] for rule_id, rule in brief_rules(brief).items()}
     rules.update(
-        {item["rule_id"]: f"{item['name']} 的全部組合" for item in combinations.get("checked", [])}
+        {item["rule_id"]: f"{item['name']} 的全部組合" for item in (combinations["checked"] if combinations else [])}
     )
     return [
-        {**{name: issue[name] for name in ISSUE_FIELDS}, "rule": rules.get(issue["rule_id"], "")}
+        {
+            "rule_id": issue["rule_id"],
+            "kind": issue["kind"],
+            "reason": issue["reason"],
+            "rule": rules.get(issue["rule_id"], ""),
+        }
         for issue in data.get("rule_issues", [])
     ]
 
 
 def rule_tests(
-    brief: dict[str, Any] | None, data: dict[str, Any], case_methods: dict[str, list[str]]
+    brief: Brief | None, data: dict[str, Any], case_methods: dict[str, list[str]]
 ) -> dict[str, list[str]]:
     """每條規則對應到哪些實際執行過的測試方法。"""
     result: dict[str, list[str]] = {}
@@ -94,14 +111,14 @@ def grouped(combinations: list[tuple[str, ...]]) -> list[str]:
 
 
 def check_combinations(
-    brief: dict[str, Any] | None, methods: list[dict[str, Any]], issues: list[dict[str, str]]
-) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    brief: Brief | None, methods: list[dict[str, Any]], issues: list[RuleIssue]
+) -> tuple[Combinations, list[MissingCombination]]:
     """比對應有與實際執行過的組合，回傳紀錄與必須補測的項目。
 
     任務單有指定組合時以任務單為準；其餘方法有兩個以上 enum 或 boolean 參數時自動核對。
     """
     requirements: list[tuple[str, str, list[tuple[dict[str, Any], list[int]]]]] = []
-    unchecked: list[dict[str, str]] = []
+    unchecked: list[UncheckedCombination] = []
     handled: set[int] = set()
     for rule_id, rule in brief_rules(brief).items():
         wanted = rule["combinations"]
@@ -131,8 +148,8 @@ def check_combinations(
             )
 
     explained = {issue["rule_id"] for issue in issues}
-    checked: list[dict[str, Any]] = []
-    missing: list[dict[str, Any]] = []
+    checked: list[CheckedCombination] = []
+    missing: list[MissingCombination] = []
     for rule_id, name, matches in requirements:
         first, positions = matches[0]
         constants = [first["constants"][position] for position in positions]
@@ -157,7 +174,7 @@ def check_combinations(
         )
         if untested and rule_id not in explained:
             lines = grouped(untested)
-            item = {
+            item: MissingCombination = {
                 "rule_id": rule_id,
                 "name": name,
                 "total": total,
@@ -170,14 +187,14 @@ def check_combinations(
     return {"checked": checked, "unchecked": unchecked}, missing
 
 
-def expected_changes(validations: list[dict[str, Any]]) -> list[dict[str, str]]:
+def expected_changes(validations: list[ValidationRecord]) -> list[dict[str, str]]:
     """找出測試失敗後，AI 改掉預期結果的案例；可能是修正筆誤，也可能是迎合程式。"""
     changes: dict[str, dict[str, str]] = {}
-    for previous, current in zip(validations, validations[1:]):
+    for previous, current in zip(validations, validations[1:], strict=False):
         if previous["status"] != "test-failed":
             continue
-        for case_id, before in previous.get("expected", {}).items():
-            after = current.get("expected", {}).get(case_id, before)
+        for case_id, before in previous["expected"].items():
+            after = current["expected"].get(case_id, before)
             if before.split() != after.split():
                 changes.setdefault(case_id, {"id": case_id, "before": before})["after"] = after
     return [item for item in changes.values() if item["before"].split() != item["after"].split()]

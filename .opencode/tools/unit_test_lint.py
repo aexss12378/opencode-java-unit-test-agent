@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 import tempfile
 import time
@@ -21,6 +20,7 @@ from java_environment import (
     environment_problem,
     maven_command,
 )
+from unit_test_records import LintViolation
 
 LINT_DIRECTORY = Path(__file__).resolve().parent / "lint"
 # 3.1.2 仍可在舊版 Maven Wrapper 與 Java 8 執行。
@@ -50,7 +50,7 @@ class LintEnvironmentError(LintError):
 
 @dataclass(frozen=True)
 class LintResult:
-    violations: list[dict[str, Any]]
+    violations: list[LintViolation]
     # 測試檔有語法錯誤時 PMD 無法檢查，由編譯器回報細節。
     syntax_error: str | None = None
 
@@ -123,7 +123,7 @@ def run_pmd(
     )
     if result.returncode != 0 or not report.is_file():
         raise LintError(f"PMD 執行失敗：{(result.stdout + result.stderr).strip()[-2_000:]}")
-    content = json.loads(report.read_text(encoding="utf-8"))
+    content: dict[str, Any] = json.loads(report.read_text(encoding="utf-8"))
     if content["configurationErrors"]:
         raise LintError(f"PMD 規則設定錯誤：{content['configurationErrors']}")
     return content
@@ -154,13 +154,13 @@ def lint_test(
         report = run_pmd(files, work, classpath, java_home, java_version, run, environment)
 
         def is_test(item: dict[str, Any]) -> bool:
-            return os.path.basename(item["filename"]) == test.name
+            return Path(item["filename"]).name == test.name
 
         # 受測類別無法解析時不放寬任何規則。
         error = next((item for item in report["processingErrors"] if is_test(item)), None)
         if error is not None:
             return LintResult([], error["message"])
-        found: dict[str, dict[str, Any]] = {}
+        found: dict[str, LintViolation] = {}
         target_rules: set[str] = set()
         for item in report["files"]:
             for violation in item["violations"]:

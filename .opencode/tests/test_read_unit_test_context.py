@@ -10,8 +10,8 @@ import pytest
 TOOLS = Path(__file__).resolve().parents[1] / "tools"
 sys.path.insert(0, str(TOOLS))
 
-import read_unit_test_context as tool  # noqa: E402
-from unit_test_worktree import WorktreeError, validation_log  # noqa: E402
+import read_unit_test_context as tool
+from unit_test_worktree import WorktreeError, validation_log
 
 WORKTREE = "unit-test-worktrees/service-1"
 FILES = {
@@ -240,6 +240,7 @@ def test_command_line_switch(repo: Path) -> None:
             env={"PATH": "/usr/bin:/bin", "UNIT_TEST_CONTEXT": mode},
             capture_output=True,
             text=True,
+            check=False,
         )
         return json.loads(result.stdout)
 

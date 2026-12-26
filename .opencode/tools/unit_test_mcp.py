@@ -2,7 +2,7 @@
 # requires-python = ">=3.11"
 # dependencies = [
 #   "mcp==2.4.1",
-#   "tree-sitter==0.26.0",
+#   "tree-sitter==0.26.1",
 #   "tree-sitter-java==0.23.5",
 # ]
 # ///
@@ -313,7 +313,7 @@ async def read_unit_test_context(
         "read_unit_test_context.py",
         {"target_class": target_class, "worktree": worktree, "omitted": omitted},
     )
-    return json.loads(result).get("context", result)
+    return str(json.loads(result).get("context", result))
 
 
 @server.tool(structured_output=False)
@@ -324,7 +324,7 @@ async def validate_unit_test(
     rule_issues: Annotated[
         list[RuleIssue],
         Field(max_length=100, description="沒有測試的規則與理由；不得用來略過能測的規則"),
-    ] = [],
+    ] = [],  # noqa: B006 - 只會轉成 JSON，不會被改動
 ) -> str:
     """在 prepare 建立的 detached worktree 中驗證單一 Java 型別測試檔，核對 Maven、Surefire 與 JaCoCo。"""
     return await run_backend(
@@ -356,7 +356,7 @@ async def submit_unit_test(
     survivors: Annotated[
         list[SurvivorExplanation],
         Field(max_length=100, description="突變測試沒抓到而且確定測不到的改法，逐項說明"),
-    ] = [],
+    ] = [],  # noqa: B006 - 只會轉成 JSON，不會被改動
 ) -> str:
     """交出單一型別的結果：通過驗證的測試存成一個 commit，並記錄給工程師看的說明；不推送、不建立 PR。"""
     return await run_backend(

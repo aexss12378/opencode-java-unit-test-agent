@@ -1,7 +1,7 @@
 # /// script
 # requires-python = ">=3.11"
 # dependencies = [
-#   "tree-sitter==0.26.0",
+#   "tree-sitter==0.26.1",
 #   "tree-sitter-java==0.23.5",
 # ]
 # ///
@@ -47,6 +47,7 @@ from unit_test_plan import (
     write_plan,
     write_report,
 )
+from unit_test_records import Inventory
 from unit_test_worktree import WorktreeError, content_hash
 
 SOURCE_ROOT = PurePosixPath("src/main/java")
@@ -212,6 +213,15 @@ def text(node: Node | None) -> str:
     return node.text.decode("utf-8", "replace") if node and node.text else ""
 
 
+def required_child(node: Node, name: str) -> Node:
+    """取得語法上一定存在的子節點；沒有就代表原始碼有語法錯誤。"""
+    child = node.child_by_field_name(name)
+    if child is None:
+        line = node.start_point[0] + 1
+        raise RequestError(f"Java 原始碼第 {line} 行有語法錯誤，無法分析")
+    return child
+
+
 def annotation_names(declaration: Node) -> set[str]:
     return {
         text(node.child_by_field_name("name")).rsplit(".", 1)[-1]
@@ -228,8 +238,8 @@ def split_condition(node: Node) -> Iterator[Node]:
     elif node.type == "binary_expression" and text(
         node.child_by_field_name("operator")
     ) in ("&&", "||"):
-        yield from split_condition(node.child_by_field_name("left"))
-        yield from split_condition(node.child_by_field_name("right"))
+        yield from split_condition(required_child(node, "left"))
+        yield from split_condition(required_child(node, "right"))
     else:
         yield node
 
@@ -285,10 +295,10 @@ class SignalCounter:
 
     def count_if(self, node: Node) -> bool:
         """整個條件都是空值檢查，而且只丟例外時，視為一項空值檢查。"""
-        conditions = list(split_condition(node.child_by_field_name("condition")))
+        conditions = list(split_condition(required_child(node, "condition")))
         if all(
             BLANK_CHECK.fullmatch(text(part)) for part in conditions
-        ) and only_throws(node.child_by_field_name("consequence")):
+        ) and only_throws(required_child(node, "consequence")):
             self.counts["空值檢查"] += 1
             return True
         self.counts["判斷"] += len(conditions)
@@ -323,8 +333,8 @@ class SignalCounter:
         if node.type == "update_expression":
             changed = node.named_children[0]
         else:
-            changed = node.child_by_field_name("left")
-            value = node.child_by_field_name("right")
+            changed = required_child(node, "left")
+            value = required_child(node, "right")
             # setter 只是把參數存進欄位。
             if value.type == "identifier" and is_setter(node):
                 return
@@ -337,9 +347,10 @@ class SignalCounter:
 
 
 def is_setter(node: Node) -> bool:
-    while node and node.type != "method_declaration":
-        node = node.parent
-    return node is not None and text(node.child_by_field_name("name")).startswith("set")
+    method: Node | None = node
+    while method and method.type != "method_declaration":
+        method = method.parent
+    return method is not None and text(method.child_by_field_name("name")).startswith("set")
 
 
 def has_code(declaration: Node) -> bool:
@@ -387,7 +398,7 @@ def classify_type(
     name = java_type.name
     annotations = annotation_names(declaration)
     header = content[
-        declaration.start_byte : declaration.child_by_field_name("body").start_byte
+        declaration.start_byte : required_child(declaration, "body").start_byte
     ]
     interface = declaration.type == "interface_declaration"
     if annotations & CONFIGURATION:
@@ -407,7 +418,7 @@ def classify_type(
         return
 
     counter = SignalCounter(bool(DECIMAL_TYPE.search(content)))
-    counter.visit(declaration.child_by_field_name("body"))
+    counter.visit(required_child(declaration, "body"))
     java_type.signals = +counter.counts
 
     imports = [
@@ -575,7 +586,7 @@ def rank(repo: Path, request: dict[str, Any]) -> dict[str, Any]:
     plan = read_plan(repo)
     requested = {t.name for t in named}
     in_scope = requested | {t.name for t in pool}
-    inventory: dict[str, Any] = {
+    inventory: Inventory = {
         "head": git(repo, "rev-parse", "HEAD"),
         "types": {
             t.name: {
@@ -592,6 +603,7 @@ def rank(repo: Path, request: dict[str, Any]) -> dict[str, Any]:
             }
             for t in types
         },
+        "shown": [],
     }
     # 工程師再次直接指定時要重新決定；正在排隊的維持原計畫。
     before = classify(repo, inventory, plan)

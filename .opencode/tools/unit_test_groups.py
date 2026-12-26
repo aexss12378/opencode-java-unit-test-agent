@@ -27,7 +27,7 @@ OTHER = "other"
 
 def common_package(classes: Iterable[str]) -> list[str]:
     packages = [name.split(".")[:-1] for name in classes]
-    return os.path.commonprefix(packages) if packages else []
+    return list(os.path.commonprefix(packages)) if packages else []
 
 
 def feature_of(target_class: str, root: list[str]) -> tuple[str, bool]:

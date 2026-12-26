@@ -10,8 +10,11 @@ from __future__ import annotations
 import hashlib
 import json
 import subprocess
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
+
+from unit_test_records import Run, Submission, ValidationRecord
 
 WORKTREE_DIRECTORY = "unit-test-worktrees"
 VALIDATION_LOG_NAME = "opencode-unit-test-validations.jsonl"
@@ -62,7 +65,7 @@ def validation_log(worktree: Path) -> Path:
     return git_directory(worktree) / VALIDATION_LOG_NAME
 
 
-def read_validations(worktree: Path) -> list[dict[str, Any]]:
+def read_validations(worktree: Path) -> list[ValidationRecord]:
     log = validation_log(worktree)
     if not log.exists():
         return []
@@ -72,7 +75,7 @@ def read_validations(worktree: Path) -> list[dict[str, Any]]:
         raise WorktreeError("驗證紀錄已損毀") from exc
 
 
-def append_validation(worktree: Path, record: dict[str, Any]) -> None:
+def append_validation(worktree: Path, record: ValidationRecord) -> None:
     with validation_log(worktree).open("a", encoding="utf-8") as stream:
         stream.write(json.dumps(record, ensure_ascii=False) + "\n")
 
@@ -81,12 +84,12 @@ def read_record(path: Path) -> dict[str, Any] | None:
     if not path.exists():
         return None
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        return cast(dict[str, Any], json.loads(path.read_text(encoding="utf-8")))
     except json.JSONDecodeError as exc:
         raise WorktreeError(f"紀錄已損毀：{path.name}") from exc
 
 
-def write_record(path: Path, record: dict[str, Any]) -> None:
+def write_record(path: Path, record: Mapping[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
 
@@ -100,5 +103,21 @@ def submission_file(worktree: Path) -> Path:
     return git_directory(worktree) / SUBMISSION_NAME
 
 
+def read_submission(worktree: Path) -> Submission | None:
+    return cast(Submission | None, read_record(submission_file(worktree)))
+
+
+def write_submission(worktree: Path, submission: Submission) -> None:
+    write_record(submission_file(worktree), submission)
+
+
 def run_file(repo: Path, run_id: str) -> Path:
     return git_directory(repo, "--git-common-dir") / RUN_DIRECTORY / f"{run_id}.json"
+
+
+def read_run(path: Path) -> Run | None:
+    return cast(Run | None, read_record(path))
+
+
+def write_run(path: Path, run: Run) -> None:
+    write_record(path, run)

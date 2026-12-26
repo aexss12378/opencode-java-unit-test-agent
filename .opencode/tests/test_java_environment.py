@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -162,8 +163,13 @@ class InspectProjectTest(unittest.TestCase):
             return inspect_project(Path("/project"), Path("/jdk"), run), len(remaining)
 
     def test_download_failure_is_retried(self) -> None:
-        result, remaining = self.inspect_with((1, "wget: Failed to fetch https://x"), (0, ""))
-        self.assertEqual((result, remaining), ((None, {}), 0))
+        for message in (
+            "wget: Failed to fetch https://x",
+            "[FATAL] Non-parseable POM /home/me/.m2/repository/org/x/1/x-1.pom: only whitespace",
+        ):
+            with self.subTest(message=message):
+                result, remaining = self.inspect_with((1, message), (0, ""))
+                self.assertEqual((result, remaining), ((None, {}), 0))
 
     def test_other_failures_are_not_retried(self) -> None:
         with self.assertRaisesRegex(JavaEnvironmentError, "Non-parseable POM"):
@@ -187,13 +193,25 @@ JUNIT_5_DEPENDENCY = "<groupId>org.junit.jupiter</groupId><artifactId>junit-jupi
 JUNIT_4_DEPENDENCY = "<groupId>junit</groupId><artifactId>junit</artifactId>"
 
 
+# Java 8 加 JUnit 4 的老專案通常也使用較舊的 Maven；工具用到新版才有的參數或外掛時會在這裡失敗。
+OLD_MAVEN = "3.6.0"
+
+
 def create_project(root: Path, version: int, junit4: bool = False) -> None:
     dependency = JUNIT_4_DEPENDENCY if junit4 else JUNIT_5_DEPENDENCY
     junit = "4.12" if junit4 else JUNIT[version]
-    # JUnit 4 的老專案通常也使用較舊的 Surefire。
     surefire = "2.20" if junit4 else "3.5.3"
+    old_maven = junit4 and version == 8
+    compiler = "3.8.1" if old_maven else "3.13.0"
     shutil.copy2(REPOSITORY / "mvnw", root / "mvnw")
     shutil.copytree(REPOSITORY / ".mvn", root / ".mvn")
+    if old_maven:
+        wrapper = root / ".mvn/wrapper/maven-wrapper.properties"
+        content, replaced = re.subn(
+            r"apache-maven(/|-)\d[\d.]*\d", rf"apache-maven\g<1>{OLD_MAVEN}", wrapper.read_text("utf-8")
+        )
+        assert replaced == 2, content
+        wrapper.write_text(content, encoding="utf-8")
     write(root / ".gitignore", "target/\nunit-test-worktrees/\n")
     declared = (
         "<maven.compiler.source>1.8</maven.compiler.source><maven.compiler.target>1.8</maven.compiler.target>"
@@ -210,7 +228,7 @@ def create_project(root: Path, version: int, junit4: bool = False) -> None:
     {dependency}<version>{junit}</version><scope>test</scope>
   </dependency></dependencies>
   <build><plugins>
-    <plugin><artifactId>maven-compiler-plugin</artifactId><version>3.13.0</version></plugin>
+    <plugin><artifactId>maven-compiler-plugin</artifactId><version>{compiler}</version></plugin>
     <plugin><artifactId>maven-surefire-plugin</artifactId><version>{surefire}</version></plugin>
     <plugin>
       <groupId>org.jacoco</groupId><artifactId>jacoco-maven-plugin</artifactId>
@@ -229,6 +247,8 @@ def create_project(root: Path, version: int, junit4: bool = False) -> None:
         "package example;\n\npublic class Fee {\n    public int total(int base) {\n"
         f"        {EXPRESSIONS[version]}\n    }}\n}}\n",
     )
+    # 專案裡其他編譯不過的測試不能影響候選測試。
+    write(root / "src/test/java/example/BrokenTest.java", "class BrokenTest { Missing missing; }\n")
     git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgSign=false"]
     for arguments in (["init", "--quiet"], ["add", "--all"], ["commit", "--quiet", "-m", "base"]):
         subprocess.run([*git, *arguments], cwd=root, check=True)
@@ -266,6 +286,13 @@ WEAK = "assertEquals(true, new Fee().total(10) > 0);"
 )
 class LtsProjectsTest(unittest.TestCase):
     """各版本互相獨立，可用 -k <測試名稱> 分開平行執行。"""
+
+    def setUp(self) -> None:
+        # 第一次執行要下載很多套件，容易被 Maven Central 限流。只有下載問題會重試，其他失敗不受影響。
+        for module in ("java_environment", "unit_test_lint", "validate_unit_test"):
+            patcher = patch(f"{module}.ENVIRONMENT_RETRY_DELAYS", (5, 20, 60, 120, 240))
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def check(self, version: int, junit4: bool = False) -> None:
         test_source = JUNIT_4_TEST if junit4 else JUNIT_5_TEST

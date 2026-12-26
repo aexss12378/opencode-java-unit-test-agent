@@ -13,11 +13,12 @@ import shutil
 import subprocess
 import time
 from abc import ABC, abstractmethod
-from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, unquote, urlsplit
+
+from java_environment import RunCommand
 
 PLATFORM_CONFIG_KEY = "opencode.platform"
 CLI_TIMEOUT_SECONDS = 180
@@ -26,8 +27,6 @@ VERIFY_DELAY_SECONDS = 2
 AZURE_DESCRIPTION_LIMIT = 4_000
 GITHUB_DESCRIPTION_LIMIT = 65_536
 AZURE_TRUNCATION_NOTICE = "\n\n（內容超過 Azure DevOps 的 4000 字元上限，其餘已省略）"
-
-Runner = Callable[..., subprocess.CompletedProcess[str]]
 
 
 class PlatformError(RuntimeError):
@@ -61,7 +60,7 @@ class PullRequestPublisher(ABC):
     # 平台的描述長度上限（UTF-16 單位）；None 表示不需要顧慮。
     description_limit: int | None = None
 
-    def __init__(self, run: Runner = run_process) -> None:
+    def __init__(self, run: RunCommand = run_process) -> None:
         self._run = run
 
     @abstractmethod
@@ -113,16 +112,19 @@ class PullRequestPublisher(ABC):
             raise PlatformError(message + (f"：{detail}" if detail else ""))
         return result.stdout.strip()
 
-    def _json(self, command: list[str], *, worktree: Path, message: str, **kw: Any) -> Any:
-        output = self._output(command, worktree=worktree, message=message, **kw)
+    def _json(
+        self, command: list[str], *, worktree: Path, message: str, env: dict[str, str] | None = None
+    ) -> dict[str, Any]:
+        output = self._output(command, worktree=worktree, message=message, env=env)
         try:
-            return json.loads(output)
+            value: dict[str, Any] = json.loads(output)
         except json.JSONDecodeError as error:
             raise PlatformError(f"{message}：{self.executable} 沒有回傳有效 JSON") from error
+        return value
 
 
 def last_url(output: str, message: str) -> str:
-    urls = re.findall(r"https?://[^\s]+", output)
+    urls: list[str] = re.findall(r"https?://[^\s]+", output)
     if not urls:
         raise PlatformError(message)
     return urls[-1].rstrip(".,)")
@@ -215,7 +217,7 @@ class AzureDevOpsPublisher(PullRequestPublisher):
     executable = "az"
     description_limit = AZURE_DESCRIPTION_LIMIT
 
-    def __init__(self, repository: AzureRepository, run: Runner = run_process) -> None:
+    def __init__(self, repository: AzureRepository, run: RunCommand = run_process) -> None:
         super().__init__(run)
         self._repository = repository
 
@@ -327,12 +329,12 @@ def parse_azure_repository(host: str, path: str) -> AzureRepository:
 
 
 def select_publisher(
-    repo: Path, remote: str, platform: str = "auto", run: Runner = run_process
+    repo: Path, remote: str, platform: str = "auto", run: RunCommand = run_process
 ) -> PullRequestPublisher:
     """依明確指定、Git 設定、remote 主機的順序決定平台。"""
 
     def git(*arguments: str) -> str:
-        result = run(["git", "-C", str(repo), *arguments], cwd=repo, timeout=30)
+        result = run(["git", "-C", str(repo), *arguments], cwd=repo, timeout=30, env=None)
         return result.stdout.strip() if result.returncode == 0 else ""
 
     url = git("remote", "get-url", "--push", remote)

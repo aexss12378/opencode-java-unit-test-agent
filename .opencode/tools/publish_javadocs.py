@@ -1,7 +1,7 @@
 # /// script
 # requires-python = ">=3.11"
 # dependencies = [
-#   "tree-sitter==0.26.0",
+#   "tree-sitter==0.26.1",
 #   "tree-sitter-java==0.23.5",
 # ]
 # ///

@@ -1,0 +1,53 @@
+# 只供開發與 CI 使用：工具本身由各檔案檔頭宣告相依套件，以 `uv run --script` 執行。
+[project]
+name = "java-unit-test-agent-tools"
+version = "0"
+requires-python = ">=3.11"
+dependencies = []
+
+[dependency-groups]
+# 前三項必須和工具檔頭的版本相同，由 test_repository.py 核對。
+dev = [
+    "mcp==2.4.1",
+    "tree-sitter==0.26.1",
+    "tree-sitter-java==0.23.5",
+    "mypy==2.5.0",
+    "pytest==9.0.2",
+    "pytest-xdist==3.8.0",
+    "ruff==0.16.9",
+]
+
+[tool.uv]
+package = false
+
+[tool.mypy]
+# 資料夾名稱以「.」開頭，要明確列出；pyright 會自動略過這種資料夾而顯示 0 個錯誤。
+files = [".opencode/tools", ".claude/hooks", ".claude/sync_unit_test_prompts.py"]
+mypy_path = ".opencode/tools"
+python_version = "3.11"
+strict = true
+warn_unreachable = true
+enable_error_code = ["ignore-without-code"]
+
+[[tool.mypy.overrides]]
+module = ["apply_javadocs", "publish_javadocs", "validate_javadocs"]
+warn_return_any = false
+
+[tool.ruff]
+target-version = "py311"
+extend-exclude = ["target"]
+
+[tool.ruff.lint]
+# 只選會造成錯誤的規則，不管排版風格。
+select = [
+    "E9",      # 語法錯誤
+    "F",       # 未定義、未使用的名稱
+    "B",       # 常見錯誤寫法，例如可變的預設值、zip 長度不同
+    "BLE",     # 攔截所有例外
+    "PLE",     # 執行時必定出錯的寫法
+    "PLW1510", # subprocess.run 沒有寫明 check
+    "RUF100",  # 沒有作用的 noqa
+    "S602",    # 以 shell 執行指令
+    "S604",
+    "S605",
+]

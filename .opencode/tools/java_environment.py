@@ -9,10 +9,13 @@ import subprocess
 import tempfile
 import time
 import xml.etree.ElementTree as ET
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from dataclasses import dataclass
 from itertools import chain
 from pathlib import Path
+from typing import Protocol
+
+from unit_test_records import JavaSummary
 
 MAVEN_TIMEOUT_SECONDS = 600
 PROBE_TIMEOUT_SECONDS = 30
@@ -22,7 +25,9 @@ ENVIRONMENT_PROBLEM = re.compile(
     r"Failed to fetch|Failed to validate Maven distribution|^(?:curl|wget): "
     r"|Could not transfer artifact|Connection (?:refused|reset|timed out)|(?:Read|connect) timed out"
     r"|UnknownHostException|Unknown host|Temporary failure in name resolution"
-    r"|status(?: code)?: ?(?:429|5\d\d)|No space left on device",
+    r"|status(?: code)?: ?(?:429|5\d\d)|No space left on device"
+    # Maven 3.5 會把限流的錯誤訊息當成下載成功，存進本機儲存庫。
+    r"|Non-parseable POM \S*[/\\]\.m2[/\\]",
     re.MULTILINE | re.IGNORECASE,
 )
 # 3.2.0 仍可在舊版 Maven Wrapper 與 Java 8 執行；較新的版本需要 Maven 3.6.3 以上。
@@ -55,7 +60,12 @@ JDK_LOCATIONS = (
     "~/.jdks/*",
 )
 
-RunCommand = Callable[..., "subprocess.CompletedProcess[str]"]
+
+class RunCommand(Protocol):
+    def __call__(
+        self, command: list[str], /, *, cwd: Path, timeout: int, env: dict[str, str] | None
+    ) -> subprocess.CompletedProcess[str]:
+        """`env` 必須明確指定；None 代表沿用全部環境變數，包含憑證。"""
 
 
 class JavaEnvironmentError(RuntimeError):
@@ -83,8 +93,8 @@ class JavaEnvironment:
             and _numbers(self.plugin_versions[plugin]) < _numbers(minimum)
         }
 
-    def summary(self) -> dict[str, object]:
-        result: dict[str, object] = {"jdk_version": self.version}
+    def summary(self) -> JavaSummary:
+        result: JavaSummary = {"jdk_version": self.version}
         if self.required not in (None, self.version):
             result["note"] = f"專案宣告 Java {self.required}，實際用 JDK {self.version} 執行。"
         if self.plugin_upgrades:
@@ -128,6 +138,7 @@ def jdk_version(home: Path) -> int | None:
             encoding="utf-8",
             errors="replace",
             timeout=PROBE_TIMEOUT_SECONDS,
+            check=False,
         )
     except (OSError, subprocess.TimeoutExpired):
         return None
@@ -268,6 +279,7 @@ def configured_java_home(project: Path, run: RunCommand) -> tuple[int, Path] | N
         ["git", "config", "--get", JAVA_HOME_SETTING],
         cwd=project,
         timeout=PROBE_TIMEOUT_SECONDS,
+        env=None,
     )
     value = result.stdout.strip()
     if result.returncode != 0 or not value:

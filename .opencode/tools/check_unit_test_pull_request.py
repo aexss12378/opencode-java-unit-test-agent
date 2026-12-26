@@ -9,11 +9,11 @@ from __future__ import annotations
 import argparse
 import json
 import re
-import sys
 from pathlib import Path, PurePosixPath
 from typing import Any
 
 from unit_test_feedback import concise_result
+from unit_test_records import Combinations, ValidationResult
 from unit_test_survivors import split_confirmed
 from unit_test_worktree import GIT_TIMEOUT_SECONDS
 from validate_unit_test import (
@@ -35,11 +35,12 @@ def changed_files(repo: Path, base: str) -> list[tuple[str, str]]:
         ["git", "diff", "--name-status", "--no-renames", "-z", f"{base}...HEAD"],
         cwd=repo,
         timeout=GIT_TIMEOUT_SECONDS,
+        env=None,
     )
     if result.returncode != 0:
         raise RequestError(f"無法比對 {base}：{result.stderr.strip()[-2_000:]}")
     fields = result.stdout.split("\0")[:-1]
-    return list(zip(fields[::2], fields[1::2]))
+    return list(zip(fields[::2], fields[1::2], strict=True))
 
 
 def target_for(repo: Path, status: str, path: str) -> Target | None:
@@ -62,6 +63,7 @@ def commit_messages(repo: Path, base: str, path: str) -> str:
         ["git", "log", "--format=%B", f"{base}..HEAD", "--", path],
         cwd=repo,
         timeout=GIT_TIMEOUT_SECONDS,
+        env=None,
     )
     if result.returncode != 0:
         raise RequestError(f"無法讀取提交訊息：{result.stderr.strip()[-2_000:]}")
@@ -69,8 +71,8 @@ def commit_messages(repo: Path, base: str, path: str) -> str:
 
 
 def accept_confirmed(
-    repo: Path, base: str, target: Target, result: dict[str, Any]
-) -> tuple[dict[str, Any], list[str]]:
+    repo: Path, base: str, target: Target, result: ValidationResult
+) -> tuple[ValidationResult, list[str]]:
     """沒抓到的改法全部確認過才算通過；確認過的仍逐項列出。"""
     if result["status"] != "mutation-survived":
         return result, []
@@ -83,11 +85,12 @@ def accept_confirmed(
         for item in confirmed
     ]
     if unconfirmed:
-        return {
+        result = {
             **result,
             "message": f"{len(unconfirmed)} 個改壞的地方沒被測試抓到，也沒有確認紀錄。",
             "mutation_survivors": unconfirmed,
-        }, warnings
+        }
+        return result, warnings
     return {**result, "status": "validation-passed", "mutation_survivors": []}, warnings
 
 
@@ -111,14 +114,15 @@ def check(repo: Path, base: str, target: Target) -> dict[str, Any]:
         result, survivor_warnings = accept_confirmed(repo, base, target, result)
     except (RequestError, OSError, UnicodeError) as exc:
         return {"status": "validation-failed", "message": str(exc)}
-    combinations = result.get("validation", {}).get("combinations", {})
+    validation = result.get("validation")
+    combinations: Combinations | None = validation.get("combinations") if validation else None
     return {
         **concise_result(result, repo),
         "warnings": survivor_warnings
         + [
             f"{item['name']} 共 {item['total']} 組，有 {item['missing_count']} 組沒測："
             + "；".join(item["missing"])
-            for item in combinations.get("missing", [])
+            for item in (combinations.get("missing", []) if combinations else [])
         ],
     }
 
@@ -141,8 +145,14 @@ def check_pull_request(repo: Path, base: str) -> bool:
     changes = changed_files(repo, base)
     if not changes:
         raise RequestError(f"和 {base} 相比沒有任何變更")
-    targets = [(path, target_for(repo, status, path)) for status, path in changes]
-    unexpected = [path for path, target in targets if target is None]
+    targets: list[tuple[str, Target]] = []
+    unexpected: list[str] = []
+    for status, path in changes:
+        target = target_for(repo, status, path)
+        if target is None:
+            unexpected.append(path)
+        else:
+            targets.append((path, target))
     if unexpected:
         # 正式程式、建置設定或工具被改過時，後面的驗證結果都不能相信。
         print(

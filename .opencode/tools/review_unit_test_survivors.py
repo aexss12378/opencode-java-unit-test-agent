@@ -9,21 +9,21 @@ from pathlib import Path
 from typing import Any
 
 from submit_unit_test import git, is_specification, location_problem, resolve_location
+from unit_test_records import PassedSubmission
 from unit_test_survivors import (
     NO_EFFECT,
     REJECTED,
     SPEC_CONFLICT,
     read_verdicts,
-    review_file,
     reviewed,
+    write_review,
 )
 from unit_test_worktree import (
     WorktreeError,
-    read_record,
+    read_run,
+    read_submission,
     resolve_worktree,
     run_file,
-    submission_file,
-    write_record,
 )
 from validate_unit_test import RequestError, install_signal_handlers
 
@@ -31,13 +31,13 @@ CONTEXT_LINES = 3
 SOURCE_ROOT = "src/main/java"
 
 
-def submissions(repo: Path, run_id: str) -> dict[str, tuple[Path, dict[str, Any]]]:
+def submissions(repo: Path, run_id: str) -> dict[str, tuple[Path, PassedSubmission]]:
     """這一批裡通過提交、還沒進 PR，而且有改法沒抓到的類別。"""
-    run = read_record(run_file(repo, run_id))
+    run = read_run(run_file(repo, run_id))
     if run is None:
         raise RequestError(f"找不到 run_id：{run_id}")
     published = {name for item in run["pull_requests"] for name in item["classes"]}
-    found = {}
+    found: dict[str, tuple[Path, PassedSubmission]] = {}
     for item in run["worktrees"]:
         if item["target_class"] in published:
             continue
@@ -46,8 +46,8 @@ def submissions(repo: Path, run_id: str) -> dict[str, tuple[Path, dict[str, Any]
         except WorktreeError:
             # 工作樹已被清掉的類別由發布工具說明原因。
             continue
-        submission = read_record(submission_file(worktree))
-        if submission and submission["outcome"] == "passed" and submission.get("survivors"):
+        submission = read_submission(worktree)
+        if submission and submission["outcome"] == "passed" and submission["survivors"]:
             found[item["target_class"]] = (worktree, submission)
     return found
 
@@ -83,8 +83,8 @@ def review(repo: Path, run_id: str, reviews: list[dict[str, Any]]) -> dict[str, 
     for item in reviews:
         key = (item["target_class"], item["id"])
         name = f"{item['target_class']} {item['id']}"
-        worktree, submission = found.get(item["target_class"], (None, {}))
-        if worktree is None or item["id"] not in {s["id"] for s in submission["survivors"]}:
+        worktree, submission = found.get(item["target_class"], (None, None))
+        if worktree is None or submission is None or item["id"] not in {s["id"] for s in submission["survivors"]}:
             problems.append(f"{name}：沒有這個待確認的項目")
         elif key in seen:
             problems.append(f"{name}：同一個項目只能判斷一次")
@@ -109,8 +109,8 @@ def review(repo: Path, run_id: str, reviews: list[dict[str, Any]]) -> dict[str, 
                 "reason": item["reason"],
                 "evidence": [resolve_location(worktree, place) for place in item["evidence"]],
             }
-        write_record(
-            review_file(worktree),
+        write_review(
+            worktree,
             {"test_sha256": submission["test_sha256"], "verdicts": verdicts},
         )
 

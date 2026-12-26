@@ -1,14 +1,13 @@
 # /// script
 # requires-python = ">=3.11"
 # dependencies = [
-#   "tree-sitter==0.26.0",
+#   "tree-sitter==0.26.1",
 #   "tree-sitter-java==0.23.5",
 # ]
 # ///
 
 from __future__ import annotations
 
-import os
 import subprocess
 import sys
 import tempfile
@@ -25,7 +24,6 @@ from prepare_javadoc_workspace import java_files, prepare
 from publish_javadocs import pr_body, publish
 from pull_request_platforms import GitHubPublisher
 from validate_javadocs import (
-    ValidationError,
     scan as validation_scan,
     validate,
 )

@@ -253,3 +253,18 @@ git config opencode.platform gitlab   # 或 github、azure-devops
 ```
 
 這個設定只存在本機的 `.git/config`，不會被提交。Azure DevOps 官方 CLI 不支援自架的 Azure DevOps Server，因此這裡也不支援。
+
+## 修改這些工具時
+
+每個 PR 都會執行下列檢查，本機可用同樣的指令先跑：
+
+```bash
+uv run ruff check    # lint：設定在 pyproject.toml
+uv run mypy          # 嚴格型別檢查
+uv run pytest -n auto --dist worksteal .opencode/tests
+```
+
+- 工具之間交換的紀錄，格式都定義在 `.opencode/tools/unit_test_records.py`。欄位改名或刪除時，mypy 會指出還在使用舊欄位的地方。
+- 型別和 lint 看不到的約定由 `.opencode/tests/test_repository.py` 檢查，例如每種驗證狀態都要寫進提示詞、CI 與工具檔頭的套件版本要一致。
+- CI 設定 `FORBID_SKIPS=1`，少裝套件而略過測試時會失敗。本機沒有這項限制。
+- 新增 CI 工作時，要列進 `.github/workflows/tests.yml` 的「全部檢查通過」。

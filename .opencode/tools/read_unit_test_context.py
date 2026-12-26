@@ -1,7 +1,7 @@
 # /// script
 # requires-python = ">=3.11"
 # dependencies = [
-#   "tree-sitter==0.26.0",
+#   "tree-sitter==0.26.1",
 #   "tree-sitter-java==0.23.5",
 # ]
 # ///
@@ -102,7 +102,7 @@ def modifiers(node: Node) -> Node | None:
     return next((item for item in node.named_children if item.type == "modifiers"), None)
 
 
-def annotations(node: Node) -> set[str]:
+def annotation_names(node: Node) -> set[str]:
     found = modifiers(node)
     return {
         text(item.child_by_field_name("name")).rsplit(".", 1)[-1]
@@ -191,7 +191,7 @@ class Project:
                 packages.append(imported)
             else:
                 exact[imported.rsplit(".", 1)[-1]] = imported
-        found = set()
+        found: set[str | None] = set()
         for name in identifiers(nodes):
             candidates = (
                 [exact[name]]
@@ -205,7 +205,7 @@ class Project:
                     qualified = re.sub(r"\s", "", text(item))
                     if CLASS_NAME.fullmatch(qualified):
                         found.add(self.locate(qualified))
-        return sorted(found - {None, file.name})
+        return sorted(name for name in found if name and name != file.name)
 
 
 def types_to_construct(file: JavaFile, called: set[str]) -> list[Node]:
@@ -217,7 +217,7 @@ def types_to_construct(file: JavaFile, called: set[str]) -> list[Node]:
         nodes += [
             item for item in declaration.named_children if item.type == "extends_interfaces"
         ]
-        marks = annotations(declaration)
+        marks = annotation_names(declaration)
         if marks & SPRING_BEANS:
             continue
         if declaration.type == "record_declaration":
