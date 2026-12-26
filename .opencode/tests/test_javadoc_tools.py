@@ -77,6 +77,30 @@ class JavadocToolsTest(unittest.TestCase):
         command("git", "push", "-u", "origin", "main", cwd=repo)
         return temporary, repo
 
+    def test_scanners_survive_declarations_after_line_256(self) -> None:
+        # 在另一個 Python 執行：問題重現時是直接當掉，會連測試程式一起中斷。
+        script = (
+            "import sys\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "import apply_javadocs, validate_javadocs\n"
+            "count = 3000\n"
+            "source = b'class Big {\\n' + b''.join(\n"
+            "    b'  @Deprecated\\n  int f%d;\\n' % i for i in range(count)\n"
+            ") + b'}\\n'\n"
+            "expected = [('Big', 1)] + [(f'f{i}', 3 + 2 * i) for i in range(count)]\n"
+            "for module in (validate_javadocs, apply_javadocs):\n"
+            "    for _ in range(3):\n"
+            "        found = module.scan(source, 'Big.java')\n"
+            "        assert [(item.name, item.line) for item in found] == expected\n"
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", script, str(TOOLS)],
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_scanner_finds_required_public_api(self) -> None:
         source = (
             b"package example;\n"
