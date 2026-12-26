@@ -201,7 +201,7 @@ cat "$(git -C unit-test-worktrees/<名稱> rev-parse --absolute-git-dir)/opencod
 
 ## 以 Claude Code 建立單元測試
 
-單元測試流程也能在 Claude Code 執行，指令同樣是 `/unit-test`；Javadoc 流程目前只支援 OpenCode。前置條件和 OpenCode 版相同，另外需要 `python3` 和 [`uv`](https://docs.astral.sh/uv/)。
+單元測試流程也能在 Claude Code 執行，指令同樣是 `/unit-test`；Javadoc 見下一節。前置條件和 OpenCode 版相同，另外需要 `python3` 和 [`uv`](https://docs.astral.sh/uv/)。
 
 1. 在專案根目錄執行 `claude`，第一次會詢問是否信任這個專案，以及是否啟用 `.mcp.json` 裡的 `unit-test` 工具，兩者都要同意。
 2. 輸入 `/unit-test`。換模型的方法見上面「兩層用不同的模型」。Claude Code 只正式支援 Claude 模型，其他模型請用 OpenCode。
@@ -213,6 +213,25 @@ cat "$(git -C unit-test-worktrees/<名稱> rev-parse --absolute-git-dir)/opencod
 ```bash
 python3 .claude/sync_unit_test_prompts.py
 ```
+
+## 以 Claude Code 更新 Javadoc
+
+前置條件和啟用方式同上一節，第一次使用時另外要同意啟用 `javadoc` 工具：
+
+```text
+/javadoc                                             整個專案
+/javadoc src/main/java/com/example/OrderService.java 只處理這個檔案
+```
+
+1. 從遠端預設分支建立獨立的 Git worktree，不會動到目前的工作目錄。
+2. 協調代理分批派工，每個檔案一個 `javadoc-worker` 子代理。下一批有哪些檔案由工具決定；派出兩次都沒有回報的檔案列為未完成。
+3. 子代理回報完成時，工具當場檢查公開宣告有沒有漏寫 Javadoc，漏掉就退回補完。
+4. 全部檔案都有結果後才能驗證：還原未完成的檔案，確認只改了 Javadoc，再執行 Maven 編譯；專案有設定 `maven-javadoc-plugin` 時也會執行 Javadoc 檢查。
+5. 建立一個 Draft PR，列出未完成的檔案，以及規格與原始碼衝突的宣告。
+
+工具檢查不出內容寫得對不對，仍要人看。Maven 驗證沒通過時，整次都不會開 PR。
+
+子代理只能讀取這次的 worktree，也只能透過工具改 Javadoc，由 `.claude/hooks/javadoc_guard.py` 強制限制。要換模型，直接改 `.claude/agents/javadoc-orchestrator.md` 與 `.claude/agents/javadoc-worker.md` 開頭的 `model`；目前協調代理沿用主對話的模型，子代理用 Haiku。
 
 ## 支援的 Java 版本
 
