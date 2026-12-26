@@ -71,6 +71,7 @@ jobs:
           uv run --locked --python 3.13 pytest -n auto --dist worksteal .opencode/tests
           --deselect .opencode/tests/test_java_environment.py::LtsProjectsTest
           --deselect .opencode/tests/test_project_shapes.py::ProjectShapesTest
+          --deselect .opencode/tests/test_javadoc_project_shapes.py
         env:
           FORBID_SKIPS: "1"
 
@@ -128,7 +129,8 @@ jobs:
       - name: 使用自己的 Maven 快取
         run: |
           mkdir -p cache-key/.mvn/wrapper
-          sha256sum .opencode/tests/test_project_shapes.py .opencode/tools/lint/pom.xml \
+          sha256sum .opencode/tests/test_project_shapes.py .opencode/tests/test_javadoc_project_shapes.py \
+            .opencode/tools/lint/pom.xml .opencode/tools/javadoc/pom.xml \
             .opencode/tools/unit_test_mutation.py .opencode/tools/pit/pom.xml \
             > cache-key/.mvn/wrapper/maven-wrapper.properties
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
@@ -140,7 +142,7 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: false
-      - run: uv run --locked --python 3.13 pytest -n 4 .opencode/tests/test_project_shapes.py
+      - run: uv run --locked --python 3.13 pytest -n 4 .opencode/tests/test_project_shapes.py .opencode/tests/test_javadoc_project_shapes.py
         env:
           JAVA_VERSIONS_TEST: "1"
           FORBID_SKIPS: "1"

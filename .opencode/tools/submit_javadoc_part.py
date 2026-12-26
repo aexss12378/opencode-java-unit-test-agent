@@ -16,7 +16,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from apply_javadocs import ApplyError, normalize_javadoc
+from apply_javadocs import ApplyError, check_encoding, normalize_javadoc
 from javadoc_parts import open_part, part_problems, save_part
 from javadoc_style import StyleError
 from validate_javadocs import ValidationError
@@ -54,6 +54,8 @@ def submit(repo: Path, payload: dict[str, Any]) -> dict[str, Any]:
             if (line, name) not in ordinals:
                 raise ValidationError(f"{name}@{line} 不是這一份要處理的宣告")
             ordinal = ordinals[line, name]
+            if field == "changes":
+                check_encoding(item[key], large.codec)
             saved[ordinal] = normalize_javadoc(item[key]) if field == "changes" else item[key]
             # 同一個宣告以最後一次交的為準。
             other.pop(ordinal, None)

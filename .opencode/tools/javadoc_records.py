@@ -27,6 +27,16 @@ class CommandRun(TypedDict):
     output: str
 
 
+class Build(TypedDict):
+    """一個要從同一個目錄編譯的 Maven 專案；modules 相對於 directory。"""
+
+    directory: str
+    modules: list[str]
+    java_home: str
+    java_note: str
+    javadoc: bool
+
+
 class Validation(TypedDict):
     changed_files: list[str]
     failed_files: list[FailedFile]
@@ -90,6 +100,9 @@ class State(TypedDict):
     base_sha: str
     status: Literal["prepared", "validated", "published"]
     files: list[str]
+    builds: list[Build]
+    # 派工前就知道不能處理的檔案。
+    skipped_files: list[FailedFile]
     validation: Validation | None
     style_tool: StyleTool
     dispatches: NotRequired[dict[str, int]]

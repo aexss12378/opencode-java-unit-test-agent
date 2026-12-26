@@ -174,21 +174,32 @@ def python_codec(name: str) -> str | None:
         return None
 
 
-def read_source(path: Path) -> str:
-    """讀取原始碼或文件；不是 UTF-8 時，依 pom.xml 宣告的編碼，沒有宣告時試台灣常見的 Big5。"""
-    content = path.read_bytes()
-    try:
-        return content.decode("utf-8")
-    except UnicodeDecodeError:
-        pass
+def declared_codec(path: Path) -> str | None:
+    """往上找最近一個宣告原始碼編碼的 pom.xml，到 Git 根目錄為止。"""
     for directory in path.resolve().parents:
         pom = directory / "pom.xml"
         match = DECLARED_ENCODING.search(pom.read_text("utf-8", "replace")) if pom.is_file() else None
         if match:
-            codec = python_codec(match[1])
-            if codec not in (None, "utf-8"):
-                return content.decode(codec or "utf-8", "replace")
-            break
+            return python_codec(match[1])
         if (directory / ".git").exists():
             break
-    return content.decode("cp950", "replace")
+    return None
+
+
+def source_codec(content: bytes, path: Path) -> str:
+    """判斷原始碼的編碼；不是 UTF-8 時，依 pom.xml 宣告的編碼，沒有宣告時試台灣常見的 Big5。"""
+    declared = declared_codec(path)
+    if content.isascii():
+        # 看不出編碼；之後寫入中文時要照專案宣告的編碼。
+        return declared or "utf-8"
+    try:
+        content.decode("utf-8")
+        return "utf-8"
+    except UnicodeDecodeError:
+        return declared if declared not in (None, "utf-8") else "cp950"
+
+
+def read_source(path: Path) -> str:
+    """讀取原始碼或文件；編碼的判斷見 source_codec。"""
+    content = path.read_bytes()
+    return content.decode(source_codec(content, path), "replace")
