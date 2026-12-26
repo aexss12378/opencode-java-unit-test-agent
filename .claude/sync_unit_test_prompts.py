@@ -15,7 +15,7 @@ name: unit-test
 description: 只由 /unit-test 指令派工。在指定的獨立工作樹內完成單一 Java 型別測試，驗證後自行提交、推送並建立 Draft PR。
 model: haiku
 permissionMode: dontAsk
-tools: Read, Glob, Grep, Edit, Write, mcp__unit-test__validate_unit_test, mcp__unit-test__publish_unit_test
+tools: Read, Glob, Grep, Edit, Write, mcp__unit-test__read_unit_test_context, mcp__unit-test__validate_unit_test, mcp__unit-test__publish_unit_test
 ---
 """
 ORCHESTRATOR_HEADER = """---
