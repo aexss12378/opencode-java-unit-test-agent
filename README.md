@@ -55,7 +55,7 @@
 
 ## 以 OpenCode 建立所有 Service 單元測試
 
-先確認目前位於乾淨的 `main`，而且本機 `main`、追蹤分支及 GitHub 遠端 SHA 完全一致，接著在專案根目錄開啟 OpenCode 並輸入：
+先確認目前位於乾淨的 `main`，而且本機 `main`、追蹤分支及遠端 SHA 完全一致，接著在專案根目錄開啟 OpenCode 並輸入：
 
 ```text
 /unit-test-all
@@ -64,3 +64,23 @@
 此指令會盤點 `src/main/java` 中所有簡單類別名稱以 `Service` 結尾的具體頂層類別，並在同一輪平行觸發全部 `unit-test` 子代理。每個 Service 都使用獨立本機分支、Git worktree 與測試檔；驗證通過後會提交、推送並建立 Draft PR。
 
 有外部規格時以規格為準；沒有時依目前可觀察行為建立測試，但不得宣稱已驗證商業規則。外部規格彼此矛盾或與實作衝突時停止該 Service 並回報。流程不會自行合併 PR，所有工作樹都會保留供工程師檢查。
+
+## 支援的 Git 平台
+
+單元測試的發布工具（`publish_unit_test`）依 remote 主機名稱自動選擇平台，並使用該平台的官方 CLI。執行前需自行安裝並登入：
+
+| 平台 | CLI | 草稿形式 |
+| --- | --- | --- |
+| GitHub | `gh` | Draft PR |
+| GitLab（含自架） | `glab`；自架需先 `glab auth login --hostname <主機>` | Draft MR |
+| Azure DevOps Services（雲端） | `az` 加上 `az extension add --name azure-devops` | Draft PR |
+
+主機名稱看不出平台時（例如自架 GitLab 使用 `git.example.com`），在該專案執行一次：
+
+```bash
+git config opencode.platform gitlab   # 或 github、azure-devops
+```
+
+這個設定只存在本機的 `.git/config`，不會被提交。Azure DevOps 官方 CLI 不支援自架的 Azure DevOps Server，因此這裡也不支援。
+
+Javadoc 流程（`/javadoc`）目前仍只支援 GitHub。
