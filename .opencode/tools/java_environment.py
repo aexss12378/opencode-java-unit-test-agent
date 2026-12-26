@@ -11,6 +11,7 @@ import time
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from itertools import chain
 from pathlib import Path
 
 MAVEN_TIMEOUT_SECONDS = 600
@@ -278,24 +279,8 @@ def configured_java_home(project: Path, run: RunCommand) -> tuple[int, Path] | N
     return version, home
 
 
-def substitute_jdk(required: int, jdks: list[tuple[int, Path]]) -> tuple[int, Path]:
-    """本機沒有專案宣告的版本時的處理方式，只在這裡決定。
-
-    改用較新的 JDK：目前使用中的優先，其次是最接近的版本。較舊的 JDK 無法編譯，因此直接停止。
-    """
-    if jdks[0][0] > required:
-        return jdks[0]
-    newer = [jdk for jdk in jdks if jdk[0] > required]
-    if newer:
-        return min(newer, key=lambda jdk: jdk[0])
-    available = "、".join(str(value) for value in sorted({value for value, _ in jdks}))
-    raise JavaEnvironmentError(
-        f"專案需要 JDK {required}，但本機只找到 JDK {available}。請安裝 JDK {required} 以上的版本。"
-    )
-
-
 def resolve_java(project: Path, run: RunCommand) -> JavaEnvironment:
-    """優先選出與專案宣告版本相同的 JDK。"""
+    """選出與專案宣告版本相同的 JDK；本機沒有時停止，不改用其他版本。"""
     configured = configured_java_home(project, run)
     jdks = installed_jdks()
     current = configured or next(jdks, None)
@@ -305,13 +290,12 @@ def resolve_java(project: Path, run: RunCommand) -> JavaEnvironment:
     if configured or required is None:
         return JavaEnvironment(current[1], current[0], required, plugin_versions)
 
-    found = [current]
-    if current[0] != required:
-        for jdk in jdks:
-            found.append(jdk)
-            if jdk[0] == required:
-                break
-    version, home = found[-1]
-    if version != required:
-        version, home = substitute_jdk(required, found)
-    return JavaEnvironment(home, version, required, plugin_versions)
+    found: set[int] = set()
+    for version, home in chain([current], jdks):
+        if version == required:
+            return JavaEnvironment(home, version, required, plugin_versions)
+        found.add(version)
+    available = "、".join(map(str, sorted(found)))
+    raise JavaEnvironmentError(
+        f"專案需要 JDK {required}，但本機只找到 JDK {available}。請安裝 JDK {required} 後再執行。"
+    )
