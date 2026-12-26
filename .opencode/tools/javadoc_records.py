@@ -67,6 +67,18 @@ class Outcome(TypedDict):
     status: Literal["completed", "failed"]
     message: str
     blocked_declarations: list[ReportedConflict]
+    # 大檔案有幾份沒完成時，那幾份的宣告保持原樣，其餘照常更新。
+    unfinished_declarations: NotRequired[list[ReportedConflict]]
+
+
+class PartResult(TypedDict):
+    """大檔案其中一份的進度；行號都是原始檔案的行號，不會因為別份寫入而改變。"""
+
+    status: Literal["draft", "completed", "failed"]
+    message: str
+    # 以宣告在檔案中的順序為鍵。
+    javadocs: dict[str, str]
+    blocked: dict[str, str]
 
 
 class State(TypedDict):

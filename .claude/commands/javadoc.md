@@ -16,14 +16,9 @@ disallowed-tools: Bash, NotebookEdit
 
 1. 呼叫一次 `prepare_javadocs`。沒有指定範圍時省略 `target_path`；有指定時只填那一個檔案的專案相對路徑，去掉開頭的 `@`。
 2. 呼叫 `next_javadoc_files`：
-   - `dispatch`：在同一則回覆中，為 `files` 的每個檔案各呼叫一次 `Agent`。`subagent_type` 必須是 `javadoc-worker`，`run_in_background` 必須是 `false`，`prompt` 只有以下兩行：
+   - `dispatch`：在同一則回覆中，為 `prompts` 的每一項各呼叫一次 `Agent`。`subagent_type` 必須是 `javadoc-worker`，`run_in_background` 必須是 `false`，`prompt` 原樣填入那一項，不要增減內容。大檔案會分成幾份，每份是一項。
 
-     ```text
-     worktree: <回傳的 worktree>
-     path: <檔案路徑>
-     ```
-
-     這一批全部結束後，再呼叫一次 `next_javadoc_files`。不必判讀子代理的回覆，結果由工具記錄；沒有回報的檔案會再次出現在下一批。
+     這一批全部結束後，再呼叫一次 `next_javadoc_files`。不必判讀子代理的回覆，結果由工具記錄；沒有回報的會再次出現在下一批。
    - `all-reported`：進入下一步。
 3. 呼叫 `validate_javadocs`。
 4. 回傳 `validated` 時，呼叫一次 `publish_javadocs`。
