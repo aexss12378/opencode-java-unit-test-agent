@@ -193,6 +193,7 @@ class FooTest {
         verify(repository).save("a");
         verify(repository, times(1)).save("a");
         when(repository.find("a")).thenReturn("b");
+        verify(repository).find("a"); // 違規 VerifiedQuery
     }
 
     @Test
@@ -350,6 +351,39 @@ class RulesTest(LintTestCase):
         self.assertEqual(defined - unit_test_lint.TARGET_RULES, covered)
         self.assertLessEqual(set(unit_test_lint.EXEMPTIONS), defined)
         self.assertLessEqual(set(unit_test_lint.EXEMPTIONS.values()), defined)
+
+    def test_only_redundant_query_verification_is_reported(self) -> None:
+        stub = 'when(port.findBy("a")).thenReturn("b"); '
+        bad = (
+            stub + 'verify(port).findBy("a");',
+            stub + 'verify(this.port).findBy("a");',
+            stub + 'verify(port, atLeastOnce()).findBy("a");',
+            'given(port.findBy("a")).willReturn("b"); then(port).should().findBy("a");',
+            'doReturn("b").when(port).findBy("a"); verify(port).findBy("a");',
+        )
+        good = (
+            # 次數本身是規則，或規格要求不得呼叫。
+            stub + 'verify(port, times(1)).findBy("a");',
+            stub + "verify(port, never()).findBy(any());",
+            # 會改變狀態的動作，即使有回傳值。
+            'when(port.save("a")).thenReturn("a"); verify(port).save("a");',
+            "when(port.getAndIncrement()).thenReturn(1); verify(port).getAndIncrement();",
+            'when(port.findForUpdate("a")).thenReturn("b"); verify(port).findForUpdate("a");',
+            # 回傳預設值，從結果看不出有沒有查詢。
+            'when(port.exists("a")).thenReturn(false); verify(port).exists("a");',
+            'when(port.findBy("a")).thenReturn(Optional.empty()); verify(port).findBy("a");',
+            # 沒有設定回傳值，或設定的是另一個替身。
+            'verify(port).findBy("a");',
+            stub + 'verify(other).findBy("a");',
+        )
+        # 每個例子用不同名稱的替身，放在同一支檔案也不會互相影響。
+        lines = [
+            f"@Test void x{i}() {{ {body.replace('port', f'port{i}')} }}{mark}"
+            for i, (body, mark) in enumerate(
+                [(body, " // 違規 VerifiedQuery") for body in bad] + [(body, "") for body in good]
+            )
+        ]
+        self.check("import java.util.*;\nclass FooTest {\n" + "\n".join(lines) + "\n}\n")
 
     def test_same_rule_is_reported_once_with_its_fix(self) -> None:
         body = "void a() { LocalDate.now(); }\nvoid b() { LocalDate.now(); }"
