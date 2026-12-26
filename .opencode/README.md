@@ -104,6 +104,7 @@
 | `ConditionalAssertion` | 斷言放在 `if` 或 `ifPresent` 裡，可能沒執行 |
 | `BroadException` | 只預期 `Exception` 或 `RuntimeException` |
 | `NeverWithConcreteArguments` | `verify(..., never())` 只檢查某一組參數 |
+| `VerifiedQuery` | 已設定回傳值的查詢，又用 `verify` 檢查有沒有呼叫 |
 | `MockedTarget`、`MockedValue` | 把受測類別，或字串、數字、時間、集合換成替身 |
 | `InjectMocks` | 使用 `@InjectMocks` |
 
