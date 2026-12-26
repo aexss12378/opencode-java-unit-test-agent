@@ -19,10 +19,9 @@
 | 檔案 | 工作 | 目前設定 |
 | --- | --- | --- |
 | `.claude/agents/unit-test.md` | 寫一個類別的測試 | `haiku` |
-| `.claude/agents/javadoc-orchestrator.md` | 分派檔案 | `inherit` |
 | `.claude/agents/javadoc-worker.md` | 寫一個檔案的 Javadoc | `haiku` |
 
-`/unit-test` 由主對話決定要測什麼、列出規則、查證理由，用的是主對話目前的模型，執行前用 `/model` 切換。
+`/unit-test` 由主對話決定要測什麼、列出規則、查證理由，用的是主對話目前的模型，執行前用 `/model` 切換。`/javadoc` 的派工也由主對話負責。
 
 下列環境變數要在開啟 Claude Code 前設定：
 
@@ -161,7 +160,7 @@
 - 檢查規則在 `.opencode/tools/javadoc/checkstyle.xml`，全部使用 Checkstyle 內建的檢查。Checkstyle 由專案自己的 Maven 下載（第一次約 20 MB），不會加進專案的 `pom.xml`。
 - 只支援 `/** */`，不支援 Java 23 起的 `///` Markdown 寫法。
 
-子代理只能讀取這次的 worktree，也只能透過工具改 Javadoc，由 `.claude/hooks/javadoc_guard.py` 強制限制。
+派工由執行 `/javadoc` 的主對話負責，只有一層子代理；協調用的工具只有主對話能呼叫。子代理只能讀取這次的 worktree，也只能透過工具改 Javadoc，由 `.claude/hooks/javadoc_guard.py` 強制限制。
 
 ## Java 版本
 
