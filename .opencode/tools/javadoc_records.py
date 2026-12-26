@@ -42,6 +42,21 @@ class Publication(TypedDict):
     publisher: NotRequired[str]
 
 
+class ReportedConflict(TypedDict):
+    line: int
+    name: str
+    reason: str
+
+
+class Outcome(TypedDict):
+    """單一檔案的結果；每個檔案各存一份，子代理同時回報時才不會互相覆蓋。"""
+
+    path: str
+    status: Literal["completed", "failed"]
+    message: str
+    blocked_declarations: list[ReportedConflict]
+
+
 class State(TypedDict):
     version: int
     run_id: str
@@ -52,4 +67,5 @@ class State(TypedDict):
     status: Literal["prepared", "validated", "published"]
     files: list[str]
     validation: Validation | None
+    dispatches: NotRequired[dict[str, int]]
     publication: NotRequired[Publication]

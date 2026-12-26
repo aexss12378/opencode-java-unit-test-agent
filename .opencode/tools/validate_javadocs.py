@@ -25,7 +25,14 @@ from typing import Any
 
 import tree_sitter_java
 from java_environment import JavaEnvironmentError, maven_command, resolve_java
-from javadoc_records import BlockedDeclaration, CommandRun, FailedFile, State, Validation
+from javadoc_records import (
+    BlockedDeclaration,
+    CommandRun,
+    FailedFile,
+    Outcome,
+    State,
+    Validation,
+)
 from tree_sitter import Language, Node, Parser
 
 TYPE_NODES = {
@@ -361,11 +368,52 @@ def blocked_declarations(
     return report
 
 
+def outcome_file(repo: Path, state: State, path: str) -> Path:
+    directory = state_file(repo, state["worktree"]).with_suffix("")
+    return directory / f"{state['files'].index(path)}.json"
+
+
+def load_outcomes(repo: Path, state: State) -> list[Outcome]:
+    files = [outcome_file(repo, state, path) for path in state["files"]]
+    return [json.loads(file.read_text(encoding="utf-8")) for file in files if file.is_file()]
+
+
+def check_file(
+    worktree: Path, base_sha: str, path: str, conflicts: list[Any]
+) -> list[BlockedDeclaration]:
+    """確認檔案只改了 Javadoc，而且必要宣告都有 Javadoc 或已回報規格衝突。"""
+    source = (worktree / path).read_bytes()
+    declarations = scan(source, path)
+    blocked = blocked_declarations(conflicts, declarations, path)
+    blocked_identities = {(item["line"], item["name"]) for item in blocked}
+    missing = [
+        item
+        for item in declarations
+        if item.required
+        and not item.has_javadoc
+        and (item.line, item.name) not in blocked_identities
+    ]
+    if missing:
+        raise ValidationError(
+            f"{path} 仍有必要宣告缺少 Javadoc（共 {len(missing)} 個）："
+            f"{[f'{item.name}@{item.line}' for item in missing[:10]]}"
+        )
+    if strip_javadocs(git_blob(worktree, base_sha, path), path) != strip_javadocs(
+        source, path
+    ):
+        raise ValidationError(f"{path} 含 Javadoc 以外的變更")
+    return blocked
+
+
 def validate(repo: Path, payload: dict[str, Any]) -> dict[str, Any]:
-    worktree_name, results = payload.get("worktree"), payload.get("file_results")
-    if not isinstance(worktree_name, str) or not isinstance(results, list):
-        raise ValidationError("worktree 必須是字串，file_results 必須是陣列")
+    worktree_name = payload.get("worktree")
+    if not isinstance(worktree_name, str):
+        raise ValidationError("worktree 必須是字串")
     state = load_state(repo, worktree_name)
+    # 沒有直接提供結果時，使用子代理以 submit_javadoc 回報的紀錄。
+    results = payload.get("file_results", load_outcomes(repo, state))
+    if not isinstance(results, list):
+        raise ValidationError("file_results 必須是陣列")
     if state["status"] != "prepared":
         raise ValidationError("目前執行狀態不可驗證")
     worktree = resolve_worktree(repo, worktree_name)
@@ -411,26 +459,9 @@ def validate(repo: Path, payload: dict[str, Any]) -> dict[str, Any]:
             reject_file(path, outcome["message"] or "逐檔子代理未完成")
             continue
         try:
-            source = (worktree / path).read_bytes()
-            declarations = scan(source, path)
-            file_blocked = blocked_declarations(outcome["blocked"], declarations, path)
-            blocked_identities = {(item["line"], item["name"]) for item in file_blocked}
-            missing = [
-                item
-                for item in declarations
-                if item.required
-                and not item.has_javadoc
-                and (item.line, item.name) not in blocked_identities
-            ]
-            if missing:
-                raise ValidationError(
-                    f"{path} 仍有必要宣告缺少 Javadoc："
-                    f"{[f'{item.name}@{item.line}' for item in missing[:10]]}"
-                )
-            if strip_javadocs(
-                git_blob(worktree, state["base_sha"], path), path
-            ) != strip_javadocs(source, path):
-                raise ValidationError(f"{path} 含 Javadoc 以外的變更")
+            file_blocked = check_file(
+                worktree, state["base_sha"], path, outcome["blocked"]
+            )
         except (ValidationError, OSError) as error:
             reject_file(path, f"檔案驗證失敗：{error}")
             continue

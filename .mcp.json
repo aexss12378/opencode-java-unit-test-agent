@@ -6,6 +6,13 @@
       "env": { "PYTHONDONTWRITEBYTECODE": "1" },
       "timeout": 3600000,
       "alwaysLoad": true
+    },
+    "javadoc": {
+      "command": "uv",
+      "args": ["run", "--script", "${CLAUDE_PROJECT_DIR:-.}/.opencode/tools/javadoc_mcp.py"],
+      "env": { "PYTHONDONTWRITEBYTECODE": "1" },
+      "timeout": 3600000,
+      "alwaysLoad": true
     }
   }
 }
