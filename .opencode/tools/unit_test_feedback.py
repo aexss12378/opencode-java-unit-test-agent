@@ -155,6 +155,7 @@ def concise_result(result: dict[str, Any], worktree: Path) -> dict[str, Any]:
             result["surefire_failures"]["failures"]
         )
     for name in (
+        "lint_violations",
         "mutation_survivors",
         "weak_tests",
         "missing_test_cases",

@@ -1,0 +1,26 @@
+# AI 測試把關。把這個工作加進受測專案的 .gitlab-ci.yml。
+# 不需要密鑰，也不呼叫模型。
+unit-test-check:
+  stage: test
+  image: eclipse-temurin:17-jdk # 改成專案宣告的 Java 版本
+  timeout: 1 hour
+  rules:
+    # 每個 MR 都要有 pipeline，否則開啟「Pipelines must succeed」後，其他 MR 會無法合併。
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  variables:
+    GIT_DEPTH: "0"
+  script:
+    - |
+      case "$CI_MERGE_REQUEST_SOURCE_BRANCH_NAME" in
+        opencode/unit-test/*) ;;
+        *) echo "不是 AI 測試的 MR，略過。"; exit 0 ;;
+      esac
+      set -eu
+      apt-get update -qq && apt-get install -y -qq git python3 >/dev/null
+      git fetch --quiet origin "+refs/heads/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME:refs/remotes/origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
+      base="origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
+      # 使用目標分支上的檢查工具，MR 改不到。
+      tools="$(mktemp -d)"
+      git archive "$base" .opencode/tools > "$tools/tools.tar"
+      tar -xf "$tools/tools.tar" -C "$tools"
+      python3 "$tools/.opencode/tools/check_unit_test_pull_request.py" --base "$base"

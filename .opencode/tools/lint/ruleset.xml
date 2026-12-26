@@ -1,0 +1,270 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  AI 寫的測試必須通過的固定規則。message 會原樣回傳給 AI，請維持一兩句、直接寫修法。
+  只收會讓測試抓不到錯誤或結果不穩定的寫法，不管排版。
+  最後兩條 Target 開頭的規則不會回報，只用來判斷受測類別是否需要放寬其他規則，見 unit_test_lint.py。
+-->
+<ruleset name="unit-test" xmlns="http://pmd.sourceforge.net/ruleset/2.0.0">
+    <description>AI 撰寫的單元測試檢查規則</description>
+
+    <rule name="ThreadSleep" language="java" class="net.sourceforge.pmd.lang.rule.xpath.XPathRule"
+          message="不要等待真實時間。改成注入固定的時間來源，或直接觸發要測的狀態。">
+        <description>等待時間太短會時好時壞，太長會拖慢整套測試。</description>
+        <priority>3</priority>
+        <properties>
+            <property name="xpath">
+                <value><![CDATA[
+                    //MethodCall[@MethodName = ('sleep', 'parkNanos', 'parkUntil')]
+                        [*[1][pmd-java:typeIs('java.lang.Thread') or pmd-java:typeIs('java.util.concurrent.TimeUnit')
+                            or pmd-java:typeIs('java.util.concurrent.locks.LockSupport')]]
+                ]]></value>
+            </property>
+        </properties>
+    </rule>
+
+    <rule name="CurrentTime" language="java" class="net.sourceforge.pmd.lang.rule.xpath.XPathRule"
+          message="不要讀取目前時間。改用寫死的時間，或傳入 Clock.fixed(...)。">
+        <description>結果會隨執行的日期和時區改變，期限、月底、跨日的錯誤也可能剛好沒被測到。now(clock) 不受限制。</description>
+        <priority>3</priority>
+        <properties>
+            <property name="xpath">
+                <value><![CDATA[
+                    //MethodCall[@MethodName = 'now']
+                        [*[1][self::TypeExpression][pmd-java:typeIs('java.time.temporal.TemporalAccessor')]]
+                        [ArgumentList[not(*) or *[pmd-java:typeIs('java.time.ZoneId')]]]
+                    | //MethodCall[@MethodName = ('currentTimeMillis', 'nanoTime')]
+                        [*[1][pmd-java:typeIs('java.lang.System')]]
+                    | //MethodCall[starts-with(@MethodName, 'system') or starts-with(@MethodName, 'tick')]
+                        [*[1][self::TypeExpression][pmd-java:typeIs('java.time.Clock')]]
+                    | //MethodCall[@MethodName = 'getInstance'][*[1][pmd-java:typeIs('java.util.Calendar')]]
+                    | //ConstructorCall[ClassType[pmd-java:typeIs('java.util.Date')]][ArgumentList[not(*)]]
+                ]]></value>
+            </property>
+        </properties>
+    </rule>
+
+    <rule name="RandomValue" language="java" class="net.sourceforge.pmd.lang.rule.xpath.XPathRule"
+          message="不要使用隨機值。改用寫死的值，隨機來源請用固定種子或替身。">
+        <description>每次執行的輸入不同，失敗時無法重現。new Random(固定種子) 不受限制。</description>
+        <priority>3</priority>
+        <properties>
+            <property name="xpath">
+                <value><![CDATA[
+                    //ConstructorCall[ClassType[pmd-java:typeIsExactly('java.util.Random')]][ArgumentList[not(*)]]
+                    | //ConstructorCall[ClassType[pmd-java:typeIs('java.security.SecureRandom')]]
+                    | //MethodCall[@MethodName = 'random'][*[1][pmd-java:typeIs('java.lang.Math')]]
+                    | //MethodCall[@MethodName = 'randomUUID'][*[1][pmd-java:typeIs('java.util.UUID')]]
+                    | //MethodCall[@MethodName = 'current']
+                        [*[1][pmd-java:typeIs('java.util.concurrent.ThreadLocalRandom')]]
+                ]]></value>
+            </property>
+        </properties>
+    </rule>
+
+    <rule name="ExternalResource" language="java" class="net.sourceforge.pmd.lang.rule.xpath.XPathRule"
+          message="單元測試不要碰檔案、網路、資料庫或外部程式。改用替身或記憶體內的資料。">
+        <description>結果會受執行環境影響，也可能留下檔案或動到真實服務。</description>
+        <priority>3</priority>
+        <properties>
+            <property name="xpath">
+                <value><![CDATA[
+                    //MethodCall[*[1][self::TypeExpression][pmd-java:typeIs('java.nio.file.Files')
+                        or pmd-java:typeIs('java.sql.DriverManager') or pmd-java:typeIs('java.net.http.HttpClient')]]
+                    | //MethodCall[@MethodName = ('openConnection', 'openStream')][*[1][pmd-java:typeIs('java.net.URL')]]
+                    | //MethodCall[@MethodName = 'exec'][*[1][pmd-java:typeIs('java.lang.Runtime')]]
+                    | //ConstructorCall[ClassType[pmd-java:typeIs('java.io.FileInputStream')
+                        or pmd-java:typeIs('java.io.FileOutputStream') or pmd-java:typeIs('java.io.FileReader')
+                        or pmd-java:typeIs('java.io.FileWriter') or pmd-java:typeIs('java.io.RandomAccessFile')
+                        or pmd-java:typeIs('java.net.Socket') or pmd-java:typeIs('java.net.ServerSocket')
+                        or pmd-java:typeIs('java.net.DatagramSocket') or pmd-java:typeIs('java.lang.ProcessBuilder')]]
+                    | //Annotation[@SimpleName = 'TempDir']
+                    | //FieldDeclaration/ClassType[@SimpleName = 'TemporaryFolder']
+                ]]></value>
+            </property>
+        </properties>
+    </rule>
+
+    <rule name="SpringContext" language="java" class="net.sourceforge.pmd.lang.rule.xpath.XPathRule"
+          message="不要啟動 Spring 或容器。用 new 建立受測物件，相依物件用 Mockito 替身。">
+        <description>啟動 Spring 會載入設定、資料庫與其他類別，失敗時看不出是哪裡錯；這類測試屬於整合測試。</description>
+        <priority>3</priority>
+        <properties>
+            <property name="xpath">
+                <value><![CDATA[
+                    //Annotation[@SimpleName = ('SpringBootTest', 'WebMvcTest', 'WebFluxTest', 'DataJpaTest',
+                        'DataJdbcTest', 'DataMongoTest', 'DataRedisTest', 'JdbcTest', 'JsonTest', 'RestClientTest',
+                        'ContextConfiguration', 'SpringJUnitConfig', 'SpringJUnitWebConfig', 'Testcontainers')]
+                    | //Annotation[@SimpleName = ('RunWith', 'ExtendWith')]
+                        [.//ClassLiteral/ClassType[@SimpleName = ('SpringRunner', 'SpringJUnit4ClassRunner', 'SpringExtension')]]
+                ]]></value>
+            </property>
+        </properties>
+    </rule>
+
+    <rule name="TestOrder" language="java" class="net.sourceforge.pmd.lang.rule.xpath.XPathRule"
+          message="測試不要依賴執行順序。拿掉順序設定，每個測試自己準備資料。">
+        <description>前一個測試留下的狀態會掩蓋錯誤，單獨執行時結果也可能不同。</description>
+        <priority>3</priority>
+        <properties>
+            <property name="xpath">
+                <value><![CDATA[
+                    //Annotation[@SimpleName = ('TestMethodOrder', 'FixMethodOrder')]
+                ]]></value>
+            </property>
+        </properties>
+    </rule>
+
+    <rule name="SwallowedException" language="java" class="net.sourceforge.pmd.lang.rule.xpath.XPathRule"
+          message="這個 catch 會讓沒丟出例外或丟錯例外時也通過。改用 assertThrows 或 assertThatThrownBy。">
+        <description>try 區塊正常結束時不會失敗，例外也被吃掉。攔截 AssertionError、Error、Throwable 由 TestAssertionChecker 檢查，這裡不重複。</description>
+        <priority>3</priority>
+        <properties>
+            <property name="xpath">
+                <value><![CDATA[
+                    //TryStatement[not(Block//MethodCall[@MethodName = ('fail', 'failBecauseExceptionWasNotThrown')])]
+                        /CatchClause
+                        [not(CatchParameter//ClassType[@SimpleName = ('Throwable', 'Error', 'AssertionError', 'AssertionFailedError')])]
+                        [not(Block//(ThrowStatement | ReturnStatement[*] | MethodCall[@MethodName = 'fail']))]
+                        [not(some $name in CatchParameter/VariableId/@Name
+                        satisfies Block//AssignmentExpression/VariableAccess[@Name = $name])]
+                ]]></value>
+            </property>
+        </properties>
+    </rule>
+
+    <rule name="ConditionalAssertion" language="java" class="net.sourceforge.pmd.lang.rule.xpath.XPathRule"
+          message="斷言可能沒有執行，測試仍會通過。先斷言條件本身，或把不同情況拆成不同測試。">
+        <description>條件不成立時，測試什麼都沒檢查就結束。迴圈和參數化測試常用條件排除部分組合，不受限制。</description>
+        <priority>3</priority>
+        <properties>
+            <property name="xpath">
+                <value><![CDATA[
+                    //MethodDeclaration[ModifierList/Annotation[@SimpleName = ('Test', 'RepeatedTest')]]
+                        //IfStatement[@Else = false()][not(ancestor::ForeachStatement or ancestor::ForStatement)]
+                        [.//MethodCall[matches(@MethodName, '^(assert|verify)')]
+                            or .//ReturnStatement[not(*)][not(ancestor::LambdaExpression)]]
+                    | //MethodCall[@MethodName = 'ifPresent']
+                        [ArgumentList//MethodCall[matches(@MethodName, '^(assert|verify)')]]
+                ]]></value>
+            </property>
+        </properties>
+    </rule>
+
+    <rule name="BroadException" language="java" class="net.sourceforge.pmd.lang.rule.xpath.XPathRule"
+          message="預期的例外太廣，丟出 NullPointerException 也會通過。改成確切的例外類別，或再驗證訊息。">
+        <description>受測程式因為別的錯誤中斷時，測試仍會通過。</description>
+        <priority>3</priority>
+        <properties>
+            <property name="xpath">
+                <value><![CDATA[
+                    (//MethodCall[@MethodName = ('assertThrows', 'expectThrows')][parent::ExpressionStatement or parent::LambdaExpression]
+                        | //MethodCall[@MethodName = ('isInstanceOf', 'isExactlyInstanceOf')][.//MethodCall[@MethodName = ('assertThatThrownBy', 'catchThrowable')]]
+                        | //MethodCall[@MethodName = 'assertThatExceptionOfType'])
+                        [ArgumentList/ClassLiteral/ClassType[@SimpleName = ('Exception', 'RuntimeException', 'Throwable')]]
+                        [not(ancestor-or-self::MethodCall[matches(@MethodName, '^(hasMessage|withMessage|hasCause|withCause|hasRootCause|isSameAs|isEqualTo|satisfies|matches|extracting)')])]
+                        [not(.//MethodCall[matches(@MethodName, '^(hasMessage|hasCause|hasRootCause|isSameAs|isEqualTo|satisfies|matches|extracting)')])]
+                    | //MethodCall[@MethodName = ('assertThatException', 'assertThatRuntimeException')]
+                        [not(ancestor::MethodCall[matches(@MethodName, '^(withMessage|withCause|satisfies|matches|havingCause|extracting)')])]
+                    | //ExpressionStatement/MethodCall[@MethodName = 'assertThatThrownBy']
+                    | //Annotation[@SimpleName = 'Test']//MemberValuePair[@Name = 'expected']
+                        /ClassLiteral/ClassType[@SimpleName = ('Exception', 'RuntimeException', 'Throwable')]
+                ]]></value>
+            </property>
+        </properties>
+    </rule>
+
+    <rule name="NeverWithConcreteArguments" language="java" class="net.sourceforge.pmd.lang.rule.xpath.XPathRule"
+          message="verify(..., never()) 給了確切的值，用其他參數呼叫就抓不到。參數改用 any()、anyString() 等比對器。">
+        <description>never() 搭配確切的值，只能證明沒有用這組值呼叫。</description>
+        <priority>3</priority>
+        <properties>
+            <property name="xpath">
+                <value><![CDATA[
+                    //MethodCall[ArgumentList[*]]
+                        [not(ArgumentList/MethodCall[matches(@MethodName, '^(any.*|eq|same|isNull|isNotNull|notNull|isA|argThat|nullable|refEq|contains|startsWith|endsWith|matches|.*That|capture|assertArg)$')])]
+                        [*[1][self::MethodCall[@MethodName = ('verify', 'should')]
+                            [ArgumentList/MethodCall[@MethodName = 'never' or @MethodName = 'times' and ArgumentList/NumericLiteral[@Image = '0']]]]]
+                ]]></value>
+            </property>
+        </properties>
+    </rule>
+
+    <rule name="MockedTarget" language="java" class="net.sourceforge.pmd.lang.rule.xpath.XPathRule"
+          message="受測類別被換成替身，測到的不是真正的程式。用 new 建立受測物件，只替換它的相依物件。">
+        <description>替身預設什麼都不做，測試只是在驗證自己設定的回傳值。</description>
+        <priority>3</priority>
+        <properties>
+            <property name="xpath">
+                <value><![CDATA[
+                    //(FieldDeclaration | FormalParameter)[ModifierList/Annotation[@SimpleName = ('Mock', 'Spy', 'MockBean', 'SpyBean', 'MockitoBean', 'MockitoSpyBean')]]
+                        /ClassType[concat(@SimpleName, 'Test') = //ClassDeclaration[@Nested = false()]/@SimpleName]
+                    | //MethodCall[@MethodName = ('mock', 'spy')][ArgumentList[count(*) = 1]
+                        /(ClassLiteral/ClassType | ConstructorCall/ClassType)
+                        [concat(@SimpleName, 'Test') = //ClassDeclaration[@Nested = false()]/@SimpleName]]
+                ]]></value>
+            </property>
+        </properties>
+    </rule>
+
+    <rule name="MockedValue" language="java" class="net.sourceforge.pmd.lang.rule.xpath.XPathRule"
+          message="不要替換字串、數字、時間、集合或 Optional。直接用真實的值。">
+        <description>替身沒設定的方法會回傳空值或 0，和真實物件的行為不同，算錯也看不出來。</description>
+        <priority>3</priority>
+        <properties>
+            <property name="xpath">
+                <value><![CDATA[
+                    //(FieldDeclaration | FormalParameter)[ModifierList/Annotation[@SimpleName = 'Mock']]
+                        /ClassType[pmd-java:typeIs('java.lang.CharSequence')
+                        or pmd-java:typeIs('java.lang.Number') or pmd-java:typeIs('java.time.temporal.TemporalAccessor')
+                        or pmd-java:typeIs('java.time.temporal.TemporalAmount') or pmd-java:typeIs('java.util.Date')
+                        or pmd-java:typeIs('java.util.Collection') or pmd-java:typeIs('java.util.Map')
+                        or pmd-java:typeIs('java.util.Optional')]
+                    | //MethodCall[@MethodName = 'mock']/ArgumentList/ClassLiteral/ClassType[pmd-java:typeIs('java.lang.CharSequence')
+                        or pmd-java:typeIs('java.lang.Number') or pmd-java:typeIs('java.time.temporal.TemporalAccessor')
+                        or pmd-java:typeIs('java.time.temporal.TemporalAmount') or pmd-java:typeIs('java.util.Date')
+                        or pmd-java:typeIs('java.util.Collection') or pmd-java:typeIs('java.util.Map')
+                        or pmd-java:typeIs('java.util.Optional')]
+                ]]></value>
+            </property>
+        </properties>
+    </rule>
+
+    <rule name="InjectMocks" language="java" class="net.sourceforge.pmd.lang.rule.xpath.XPathRule"
+          message="不要用 @InjectMocks。改用 new 和建構子建立受測物件。">
+        <description>Mockito 找不到可注入的替身時不會報錯，欄位會是 null，相依物件漏接也不會發現。</description>
+        <priority>3</priority>
+        <properties>
+            <property name="xpath">
+                <value><![CDATA[
+                    //Annotation[@SimpleName = 'InjectMocks']
+                ]]></value>
+            </property>
+        </properties>
+    </rule>
+
+    <rule name="TargetInjectsFields" language="java" class="net.sourceforge.pmd.lang.rule.xpath.XPathRule"
+          message="只供判斷是否放寬 InjectMocks。">
+        <description>受測類別用欄位注入時，沒有建構子可用。</description>
+        <priority>3</priority>
+        <properties>
+            <property name="xpath">
+                <value><![CDATA[
+                    //FieldDeclaration/ModifierList/Annotation[@SimpleName = ('Autowired', 'Inject', 'Resource')]
+                ]]></value>
+            </property>
+        </properties>
+    </rule>
+
+    <rule name="TargetThrowsBroadException" language="java" class="net.sourceforge.pmd.lang.rule.xpath.XPathRule"
+          message="只供判斷是否放寬 BroadException。">
+        <description>受測類別自己就丟出這些例外時，測試只能預期它。</description>
+        <priority>3</priority>
+        <properties>
+            <property name="xpath">
+                <value><![CDATA[
+                    //ThrowStatement/ConstructorCall/ClassType[@SimpleName = ('Exception', 'RuntimeException', 'Throwable')]
+                ]]></value>
+            </property>
+        </properties>
+    </rule>
+</ruleset>

@@ -25,6 +25,7 @@ from java_environment import (
     read_effective_pom,
     resolve_java,
 )
+from check_unit_test_pull_request import check_pull_request
 from prepare_unit_test_workspaces import prepare
 from validate_unit_test import load_target, run_command, validate
 
@@ -292,6 +293,27 @@ class LtsProjectsTest(unittest.TestCase):
 
             write(test_file, test_source.replace("ASSERTIONS", WEAK))
             self.assertEqual(validate(target, data)["status"], "mutation-survived")
+
+            write(test_file, test_source.replace("ASSERTIONS", "Thread.sleep(1); " + STRONG))
+            result = validate(target, data)
+            self.assertEqual(result["status"], "lint-failed", result)
+            self.assertEqual([item["rule"] for item in result["lint_violations"]], ["ThreadSleep"])
+
+    def test_pull_request_check(self) -> None:
+        """CI 不看本機驗證紀錄，直接從 PR 的提交重新驗證。"""
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            create_project(root, 17)
+            git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgSign=false"]
+            subprocess.run([*git, "branch", "base"], cwd=root, check=True)
+            for assertions, expected in ((STRONG, True), (WEAK, False)):
+                write(
+                    root / "src/test/java/example/FeeTest.java",
+                    JUNIT_5_TEST.replace("ASSERTIONS", assertions),
+                )
+                for arguments in (["add", "--all"], ["commit", "--quiet", "-m", "test"]):
+                    subprocess.run([*git, *arguments], cwd=root, check=True)
+                self.assertEqual(check_pull_request(root, "base"), expected)
 
     def test_java_8(self) -> None:
         self.check(8)

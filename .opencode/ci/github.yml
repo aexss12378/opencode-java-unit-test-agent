@@ -1,0 +1,40 @@
+# AI 測試把關。放到受測專案的 .github/workflows/unit-test-check.yml。
+# 不需要密鑰，也不呼叫模型。
+name: AI 測試把關
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  unit-test-check:
+    # 這個名稱就是分支規則要選的必過檢查。
+    name: AI 測試把關
+    # 其他 PR 會略過；GitHub 把略過的工作視為通過，不會卡住。
+    if: startsWith(github.head_ref, 'opencode/unit-test/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "17" # 改成專案宣告的 Java 版本
+          cache: maven
+      - name: 檢查
+        env:
+          BASE: origin/${{ github.base_ref }}
+        run: |
+          # 使用目標分支上的檢查工具，PR 改不到。
+          tools="$(mktemp -d)"
+          git archive "$BASE" .opencode/tools | tar -x -C "$tools"
+          python3 "$tools/.opencode/tools/check_unit_test_pull_request.py" --base "$BASE"

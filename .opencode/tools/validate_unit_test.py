@@ -27,6 +27,7 @@ from java_environment import (
     resolve_java,
 )
 from unit_test_feedback import CONCISE, FeedbackError, concise_result, feedback_mode
+from unit_test_lint import LintEnvironmentError, LintError, LintResult, lint_test
 from unit_test_worktree import (
     GIT_TIMEOUT_SECONDS,
     WorktreeError,
@@ -791,6 +792,18 @@ def run_mutation_tests(target: Target, report_name: str) -> dict[str, Any]:
     }
 
 
+def run_lint(target: Target, java: JavaEnvironment) -> LintResult:
+    return lint_test(
+        target.worktree,
+        target.test_file,
+        f"src/main/java/{target.target_class.replace('.', '/')}.java",
+        java.home,
+        java.version,
+        run_command,
+        child_environment(),
+    )
+
+
 def failure(
     status: str,
     message: str,
@@ -827,6 +840,25 @@ def validate(target: Target, data: dict[str, Any]) -> dict[str, Any]:
         if cancelled():
             return failure("cancelled", "單元測試工作已取消。", target)
         return failure("java-environment-failed", str(exc), target)
+    try:
+        lint = run_lint(target, java)
+    except LintError as exc:
+        if cancelled():
+            return failure("cancelled", "單元測試工作已取消。", target)
+        if isinstance(exc, LintEnvironmentError):
+            return failure(
+                "environment-failed",
+                f"因下載或網路問題無法取得檢查工具，不是候選測試的錯誤，也不計入修正次數。請停止並回報：{exc}",
+                target,
+            )
+        return failure("validation-tool-failed", str(exc), target)
+    if lint.violations:
+        return failure(
+            "lint-failed",
+            f"測試違反 {len(lint.violations)} 條固定規則，請依 lint_violations 修正；尚未執行測試。",
+            target,
+            lint_violations=lint.violations,
+        )
     maven, problem = run_maven_with_retries(target, java)
 
     validation: dict[str, Any] = {
@@ -875,6 +907,15 @@ def validate(target: Target, data: dict[str, Any]) -> dict[str, Any]:
             diagnostic_field="maven_errors",
             maven_errors=maven["maven_errors"],
             maven_output=maven["output"],
+        )
+
+    if lint.syntax_error is not None:
+        # 編譯得過卻無法檢查時不能放行。
+        return failure(
+            "validation-tool-failed",
+            f"固定規則檢查無法解析測試檔：{lint.syntax_error}",
+            target,
+            validation,
         )
 
     summary = test_summary(target.worktree, target.candidate_class)
@@ -1010,6 +1051,8 @@ def attempt_record(
         "feedback_mode": feedback_mode(),
         "status": result["status"],
     }
+    if "lint_violations" in result:
+        record["lint_rules"] = [item["rule"] for item in result["lint_violations"]]
     if "surefire_failures" in result:
         record["failed_tests"] = len(result["surefire_failures"]["failures"])
     if "candidate_tests" in validation:

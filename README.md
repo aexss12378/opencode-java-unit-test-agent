@@ -109,6 +109,24 @@ cat "$(git -C unit-test-worktrees/<名稱> rev-parse --absolute-git-dir)/opencod
 
 每個工作樹最多驗證 10 次，由驗證工具計數，達到上限後不再執行 Maven，子代理會停止並回報。開啟 OpenCode 或 Claude Code 前設定環境變數 `UNIT_TEST_MAX_ATTEMPTS` 可調整上限。每次驗證的輪數、狀態、耗時、覆蓋率與突變測試結果都記錄在該工作樹的 Git 目錄，移除工作樹時會一併刪除。
 
+執行測試之前，驗證工具會先用 [PMD](https://pmd.github.io/) 和固定規則檢查這一支測試檔，不檢查專案原有的程式。規則由程式判斷，不靠 AI 自己記得；違反時只回傳規則、行號和一句修法。`@SuppressWarnings` 和 `// NOPMD` 不能關掉檢查。
+
+| 規則 | 擋下的寫法 |
+| --- | --- |
+| `ThreadSleep` | 等待真實時間 |
+| `CurrentTime`、`RandomValue` | 讀取目前時間、使用沒有固定種子的隨機值 |
+| `ExternalResource` | 碰檔案、網路、資料庫或外部程式 |
+| `SpringContext` | 啟動 Spring 或 Testcontainers |
+| `TestOrder` | 指定測試執行順序 |
+| `SwallowedException` | 用 catch 吃掉例外，沒丟出例外也通過 |
+| `ConditionalAssertion` | 斷言放在 `if` 或 `ifPresent` 裡，可能沒執行 |
+| `BroadException` | 只預期 `Exception` 或 `RuntimeException` |
+| `NeverWithConcreteArguments` | `verify(..., never())` 只檢查某一組參數 |
+| `MockedTarget`、`MockedValue` | 把受測類別，或字串、數字、時間、集合換成替身 |
+| `InjectMocks` | 使用 `@InjectMocks` |
+
+受測類別本身就讀取目前時間、使用隨機值、等待、碰外部資源、丟出廣泛的例外，或以欄位注入相依物件時，對應的規則會自動放寬。規則和理由都寫在 `.opencode/tools/lint/ruleset.xml`。PMD 由專案自己的 Maven 下載（第一次約 15 MB），不會加進專案的 `pom.xml`。
+
 驗證工具也會擋下幾種偷懶做法：跳過測試（`@Disabled` 等）、刪掉先前驗證過的案例、沒有斷言、斷言永遠成立、只檢查非 null，以及攔截斷言錯誤。工具只看得出斷言有沒有作用，看不出預期值是否符合規格，這點仍需人工審查。
 
 回傳給 AI 的內容預設經過精簡：去除 Maven 固定說明文字與重複錯誤、合併同一原因的失敗，並限制長度，省略時會註明數量。設定 `UNIT_TEST_FEEDBACK=full` 可改回完整內容。下載或網路問題由工具自動重試 2 次，不計入修正次數。
@@ -122,6 +140,24 @@ cat "$(git -C unit-test-worktrees/<名稱> rev-parse --absolute-git-dir)/opencod
 驗證時的調整只寫在用完就刪的暫存 pom，不會修改專案的 `pom.xml`：專案沒有啟用 JaCoCo 時自動補上；專案有 Groovy 測試（GMavenPlus）時略過不編譯。專案的 `.gitignore` 沒有排除 `unit-test-worktrees/` 時，準備工具會改寫本機的 `.git/info/exclude`，不會動到 `.gitignore`。
 
 有外部規格時以規格為準；沒有時依目前可觀察行為建立測試，但不得宣稱已驗證商業規則。外部規格彼此矛盾或與實作衝突時停止該型別並回報。流程不會自行合併 PR，所有工作樹都會保留供工程師檢查。
+
+## 在 CI 強制把關
+
+本機驗證可能被跳過，所以 PR 上要再驗一次。CI 對 `opencode/unit-test/` 開頭的分支重跑和本機相同的驗證：固定規則、測試、覆蓋率與突變測試。PR 如果改了 `XTest.java` 以外的檔案，直接不通過。CI 不需要密鑰，也不呼叫模型；檢查工具取自目標分支，PR 改不到。
+
+先把 `.opencode/tools` 提交到目標分支，再依平台套用範本。工具不會自動修改專案的 CI 設定。
+
+| 平台 | 範本 | 擋住合併的設定 |
+| --- | --- | --- |
+| GitHub | `.opencode/ci/github.yml` 複製到 `.github/workflows/unit-test-check.yml` | Settings → Rulesets → 對預設分支加入必過檢查「AI 測試把關」 |
+| GitLab | `.opencode/ci/gitlab-ci.yml` 的工作加進 `.gitlab-ci.yml` | Settings → Merge requests → Merge checks → Pipelines must succeed |
+| Azure DevOps Services | 用 `.opencode/ci/azure-pipelines.yml` 建立 pipeline | 目標分支的 Branch policies → Build validation → 設為 Required |
+
+- 沒有開啟右欄的設定時，紅燈只會顯示，擋不住合併。
+- GitHub 與 GitLab 範本要把 Java 版本改成專案宣告的版本。
+- Azure Repos 的草稿 PR 不會自動觸發 pipeline，要等 PR 改為正式，或手動執行。
+- 需要帳密的私有套件庫，要由專案自行在 CI 設定 Maven 的 `settings.xml`。測試程式讀得到 CI 裡的檔案，請使用唯讀帳號。
+- 只看分支名稱決定要不要檢查。把 AI 寫的測試改放到其他名稱的分支，CI 不會檢查。
 
 ## 以 Claude Code 建立單元測試
 
