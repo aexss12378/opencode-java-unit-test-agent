@@ -100,6 +100,11 @@ class RemoteParsingTest(unittest.TestCase):
 # 模擬 Maven：依測試檔裡的標記決定放在一起時的結果，並寫出 Surefire 報告。
 FAKE_MAVEN = """#!{python}
 import pathlib, sys
+for argument in sys.argv:
+    # 查詢專案的 Java 版本：回傳沒有宣告版本的 effective POM。
+    if argument.startswith("-Doutput="):
+        pathlib.Path(argument.removeprefix("-Doutput=")).write_text("<project/>")
+        sys.exit()
 names = next(a for a in sys.argv if a.startswith("-Dtest=")).removeprefix("-Dtest=").split(",")
 with open({log!r}, "a") as stream:
     stream.write(",".join(names) + "\\n")

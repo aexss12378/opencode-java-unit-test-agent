@@ -20,6 +20,7 @@ STATUS_TEXT = {
     "mutation-timeout": "突變測試逾時",
     "weak-tests": "有測試沒有真正驗證行為",
     "test-cases-removed": "刪掉了先前的案例",
+    "java-environment-failed": "缺少可用的 JDK",
     "environment-failed": "下載或網路問題",
     "unexpected-file-changes": "改到測試檔以外的檔案",
     "validation-passed": "通過",

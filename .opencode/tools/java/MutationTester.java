@@ -18,25 +18,29 @@ import com.sun.source.util.JavacTask;
 import com.sun.source.util.TreePath;
 import com.sun.source.util.TreePathScanner;
 import com.sun.source.util.Trees;
+import java.io.File;
 import java.io.IOException;
 import java.io.StringWriter;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.TreeMap;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import javax.lang.model.element.Element;
 import javax.lang.model.element.TypeElement;
@@ -56,6 +60,8 @@ import javax.tools.ToolProvider;
  * <p>只使用 JDK 內建的編譯器 API。改壞的類別寫在暫存目錄，並以較前面的 classpath 蓋過
  * {@code target/classes}，因此不會修改正式原始碼或 Maven 產物。
  *
+ * <p>只能使用 Java 8 的語法與 API，因為它會以受測專案的 JDK 編譯與執行。
+ *
  * <p>參數依序為：原始檔、受測類別、候選測試類別、測試 classpath、暫存目錄、平行數量、
  * {@code MutationTestRunner.java} 的路徑。結果以單行 JSON 寫到標準輸出。
  */
@@ -64,34 +70,58 @@ public final class MutationTester {
     private static final long BASELINE_TIMEOUT_MILLIS = 120_000;
     private static final long MINIMUM_TIMEOUT_MILLIS = 10_000;
 
-    private static final Map<Tree.Kind, String> BOUNDARY = Map.of(
+    // 不輸出行號資訊，才能用位元組碼判斷兩個版本是否相同。
+    private static final List<String> OPTIONS =
+            Arrays.asList("-proc:none", "-nowarn", "-g:none", "-parameters");
+
+    private static final Map<Tree.Kind, String> BOUNDARY = mapOf(
             Tree.Kind.LESS_THAN, "<=",
             Tree.Kind.LESS_THAN_EQUAL, "<",
             Tree.Kind.GREATER_THAN, ">=",
             Tree.Kind.GREATER_THAN_EQUAL, ">"
     );
-    private static final Map<Tree.Kind, String> EQUALITY = Map.of(
+    private static final Map<Tree.Kind, String> EQUALITY = mapOf(
             Tree.Kind.EQUAL_TO, "!=",
             Tree.Kind.NOT_EQUAL_TO, "=="
     );
-    private static final Map<Tree.Kind, String> ARITHMETIC = Map.of(
+    private static final Map<Tree.Kind, String> ARITHMETIC = mapOf(
             Tree.Kind.PLUS, "-",
             Tree.Kind.MINUS, "+",
             Tree.Kind.MULTIPLY, "/",
             Tree.Kind.DIVIDE, "*",
             Tree.Kind.REMAINDER, "*"
     );
-    private static final Map<String, String> OPPOSITE_METHOD = Map.of(
+    private static final Map<String, String> OPPOSITE_METHOD = mapOf(
             "add", "subtract",
             "subtract", "add",
             "plus", "minus",
             "minus", "plus"
     );
 
-    private record Mutant(int line, String operator, String original, String mutated, String source) {
+    private static final class Mutant {
+        final int line;
+        final String operator;
+        final String original;
+        final String mutated;
+        final String source;
+
+        Mutant(int line, String operator, String original, String mutated, String source) {
+            this.line = line;
+            this.operator = operator;
+            this.original = original;
+            this.mutated = mutated;
+            this.source = source;
+        }
     }
 
-    private record Compiled(Mutant mutant, Path directory) {
+    private static final class Compiled {
+        final Mutant mutant;
+        final Path directory;
+
+        Compiled(Mutant mutant, Path directory) {
+            this.mutant = mutant;
+            this.directory = directory;
+        }
     }
 
     private enum Outcome { KILLED, SURVIVED, TIMED_OUT }
@@ -99,24 +129,37 @@ public final class MutationTester {
     private MutationTester() {
     }
 
+    @SuppressWarnings("unchecked")
+    private static <K> Map<K, String> mapOf(Object... pairs) {
+        Map<K, String> result = new HashMap<>();
+        for (int index = 0; index < pairs.length; index += 2) {
+            result.put((K) pairs[index], (String) pairs[index + 1]);
+        }
+        return result;
+    }
+
+    private static String read(Path file) throws IOException {
+        return new String(Files.readAllBytes(file), StandardCharsets.UTF_8);
+    }
+
     public static void main(String[] arguments) throws Exception {
-        Path sourceFile = Path.of(arguments[0]);
+        Path sourceFile = Paths.get(arguments[0]);
         String targetClass = arguments[1];
         String candidateClass = arguments[2];
         String classpath = arguments[3];
-        Path work = Path.of(arguments[4]);
+        Path work = Paths.get(arguments[4]);
         int workers = Integer.parseInt(arguments[5]);
-        Path runnerSource = Path.of(arguments[6]);
+        Path runnerSource = Paths.get(arguments[6]);
 
         Path runner = Files.createDirectories(work.resolve("runner"));
         String runnerError = compile(
-                "MutationTestRunner", Files.readString(runnerSource), classpath, runner);
+                "MutationTestRunner", read(runnerSource), classpath, runner);
         if (runnerError != null) {
             fail("無法編譯測試執行程式：" + runnerError);
             return;
         }
 
-        String source = Files.readString(sourceFile);
+        String source = read(sourceFile);
         Path baseline = Files.createDirectories(work.resolve("baseline"));
         String baselineError = compile(targetClass, source, classpath, baseline);
         if (baselineError != null) {
@@ -143,7 +186,7 @@ public final class MutationTester {
         for (Mutant mutant : planned) {
             Path directory = Files.createDirectories(work.resolve("mutant-" + mutants.size()));
             clear(directory);
-            if (compile(targetClass, mutant.source(), classpath, directory) != null) {
+            if (compile(targetClass, mutant.source, classpath, directory) != null) {
                 notCompilable++;
             } else if (!seen.add(fingerprint(directory))) {
                 redundant++;
@@ -156,17 +199,20 @@ public final class MutationTester {
         List<Future<Outcome>> futures = new ArrayList<>();
         for (Compiled mutant : mutants) {
             Callable<Outcome> job =
-                    () -> run(candidateClass, classpath, runner, mutant.directory(), timeout);
+                    () -> run(candidateClass, classpath, runner, mutant.directory, timeout);
             futures.add(pool.submit(job));
         }
         int killed = 0;
         int timedOut = 0;
         List<String> survivors = new ArrayList<>();
         for (int index = 0; index < mutants.size(); index++) {
-            switch (futures.get(index).get()) {
-                case KILLED -> killed++;
-                case TIMED_OUT -> timedOut++;
-                case SURVIVED -> survivors.add(json(mutants.get(index).mutant()));
+            Outcome outcome = futures.get(index).get();
+            if (outcome == Outcome.KILLED) {
+                killed++;
+            } else if (outcome == Outcome.TIMED_OUT) {
+                timedOut++;
+            } else {
+                survivors.add(json(mutants.get(index).mutant));
             }
         }
         pool.shutdown();
@@ -185,16 +231,17 @@ public final class MutationTester {
             String candidateClass, String classpath, Path runner, Path classes, long timeoutMillis
     ) throws IOException, InterruptedException {
         String separator = System.getProperty("path.separator");
+        File discard = new File("/dev/null");
         Process process = new ProcessBuilder(
-                Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                Paths.get(System.getProperty("java.home"), "bin", "java").toString(),
                 "-XX:TieredStopAtLevel=1",
                 "-cp",
                 String.join(separator, classes.toString(), classpath, runner.toString()),
                 "MutationTestRunner",
                 candidateClass
         )
-                .redirectOutput(ProcessBuilder.Redirect.DISCARD)
-                .redirectError(ProcessBuilder.Redirect.DISCARD)
+                .redirectOutput(discard)
+                .redirectError(discard)
                 .start();
         if (!process.waitFor(timeoutMillis, TimeUnit.MILLISECONDS)) {
             process.destroyForcibly().waitFor();
@@ -203,9 +250,11 @@ public final class MutationTester {
         return process.exitValue() == 0 ? Outcome.SURVIVED : Outcome.KILLED;
     }
 
-    private static List<String> options(String classpath) {
-        // 不輸出行號資訊，才能用位元組碼判斷兩個版本是否相同。
-        return List.of("-classpath", classpath, "-proc:none", "-nowarn", "-g:none", "-parameters");
+    private static List<File> classpathFiles(String classpath) {
+        return Arrays.stream(classpath.split(File.pathSeparator))
+                .filter(entry -> !entry.isEmpty())
+                .map(File::new)
+                .collect(Collectors.toList());
     }
 
     private static JavaFileObject memorySource(String className, String source) {
@@ -225,18 +274,20 @@ public final class MutationTester {
         StringWriter messages = new StringWriter();
         try (StandardJavaFileManager files =
                      compiler.getStandardFileManager(null, null, StandardCharsets.UTF_8)) {
-            files.setLocationFromPaths(StandardLocation.CLASS_OUTPUT, List.of(output));
+            // Java 8 在呼叫 setLocation 後會忽略 -classpath 選項，因此兩者都直接設定。
+            files.setLocation(StandardLocation.CLASS_PATH, classpathFiles(classpath));
+            files.setLocation(StandardLocation.CLASS_OUTPUT, Collections.singletonList(output.toFile()));
             boolean successful = compiler.getTask(
-                    messages, files, null, options(classpath), null,
-                    List.of(memorySource(className, source))
+                    messages, files, null, OPTIONS, null,
+                    Collections.singletonList(memorySource(className, source))
             ).call();
-            return successful ? null : messages.toString().strip();
+            return successful ? null : messages.toString().trim();
         }
     }
 
     private static List<Path> classFiles(Path directory) throws IOException {
         try (Stream<Path> paths = Files.walk(directory)) {
-            return paths.filter(Files::isRegularFile).sorted().toList();
+            return paths.filter(Files::isRegularFile).sorted().collect(Collectors.toList());
         }
     }
 
@@ -256,10 +307,10 @@ public final class MutationTester {
     }
 
     private static String json(Mutant mutant) {
-        return "{\"line\":" + mutant.line()
-                + ",\"operator\":" + quote(mutant.operator())
-                + ",\"original\":" + quote(mutant.original())
-                + ",\"mutated\":" + quote(mutant.mutated()) + "}";
+        return "{\"line\":" + mutant.line
+                + ",\"operator\":" + quote(mutant.operator)
+                + ",\"original\":" + quote(mutant.original)
+                + ",\"mutated\":" + quote(mutant.mutated) + "}";
     }
 
     private static String quote(String value) {
@@ -295,15 +346,18 @@ public final class MutationTester {
 
         List<Mutant> plan() throws IOException {
             JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
+            StandardJavaFileManager files =
+                    compiler.getStandardFileManager(null, null, StandardCharsets.UTF_8);
+            files.setLocation(StandardLocation.CLASS_PATH, classpathFiles(classpath));
             task = (JavacTask) compiler.getTask(
-                    new StringWriter(), null, null, options(classpath), null,
-                    List.of(memorySource(targetClass, source))
+                    new StringWriter(), files, null, OPTIONS, null,
+                    Collections.singletonList(memorySource(targetClass, source))
             );
             unit = task.parse().iterator().next();
             task.analyze();
             trees = Trees.instance(task);
             scan(unit, null);
-            mutants.sort(Comparator.comparingInt(Mutant::line));
+            mutants.sort(Comparator.comparingInt(mutant -> mutant.line));
             return mutants;
         }
 
@@ -324,7 +378,7 @@ public final class MutationTester {
             }
             if (kind == Tree.Kind.CONDITIONAL_OR || kind == Tree.Kind.CONDITIONAL_AND) {
                 String ignored = kind == Tree.Kind.CONDITIONAL_OR ? "false" : "true";
-                for (ExpressionTree operand : List.of(tree.getLeftOperand(), tree.getRightOperand())) {
+                for (ExpressionTree operand : Arrays.asList(tree.getLeftOperand(), tree.getRightOperand())) {
                     if (operand.getKind() != kind) {
                         replace(operand, ignored, "忽略條件");
                     }
@@ -350,9 +404,9 @@ public final class MutationTester {
         public Void visitMemberSelect(MemberSelectTree tree, Void unused) {
             Element element = trees.getElement(getCurrentPath());
             // UNNECESSARY 代表本來就不需要取位，改成其他方式通常不影響結果。
-            if (element != null && element.getEnclosingElement() instanceof TypeElement owner
+            if (element != null && element.getEnclosingElement() instanceof TypeElement
                     && !tree.getIdentifier().contentEquals("UNNECESSARY")
-                    && owner.getQualifiedName().contentEquals("java.math.RoundingMode")
+                    && ((TypeElement) element.getEnclosingElement()).getQualifiedName().contentEquals("java.math.RoundingMode")
                     && element.getKind().isField()) {
                 String name = tree.getIdentifier().toString();
                 String other = name.equals("DOWN") || name.equals("FLOOR") ? "HALF_UP" : "DOWN";
@@ -363,7 +417,8 @@ public final class MutationTester {
 
         @Override
         public Void visitExpressionStatement(ExpressionStatementTree tree, Void unused) {
-            if (tree.getExpression() instanceof MethodInvocationTree call && !isConstructorCall(call)
+            if (tree.getExpression() instanceof MethodInvocationTree
+                    && !isConstructorCall((MethodInvocationTree) tree.getExpression())
                     && !isNullCheck()
                     && getCurrentPath().getParentPath().getLeaf() instanceof BlockTree) {
                 replace(tree, ";", "移除呼叫");
@@ -402,8 +457,8 @@ public final class MutationTester {
 
         private void forceCondition(ExpressionTree condition) {
             ExpressionTree inner = condition;
-            while (inner instanceof ParenthesizedTree parenthesized) {
-                inner = parenthesized.getExpression();
+            while (inner instanceof ParenthesizedTree) {
+                inner = ((ParenthesizedTree) inner).getExpression();
             }
             if (inner.getKind() != Tree.Kind.CONDITIONAL_OR
                     && inner.getKind() != Tree.Kind.CONDITIONAL_AND) {
@@ -415,13 +470,17 @@ public final class MutationTester {
         /** 把條件內的第一個呼叫移到條件外，模擬「不該執行時也執行」。 */
         private void hoistLeadingCall(IfTree tree) {
             if (!(getCurrentPath().getParentPath().getLeaf() instanceof BlockTree)
-                    || !(tree.getThenStatement() instanceof BlockTree block)
-                    || block.getStatements().isEmpty()) {
+                    || !(tree.getThenStatement() instanceof BlockTree)) {
+                return;
+            }
+            BlockTree block = (BlockTree) tree.getThenStatement();
+            if (block.getStatements().isEmpty()) {
                 return;
             }
             StatementTree first = block.getStatements().get(0);
-            if (!(first instanceof ExpressionStatementTree statement)
-                    || !(statement.getExpression() instanceof MethodInvocationTree)) {
+            if (!(first instanceof ExpressionStatementTree)
+                    || !(((ExpressionStatementTree) first).getExpression()
+                            instanceof MethodInvocationTree)) {
                 return;
             }
             String call = text(first);
@@ -435,9 +494,10 @@ public final class MutationTester {
         }
 
         private void swapOppositeMethod(MethodInvocationTree tree) {
-            if (!(tree.getMethodSelect() instanceof MemberSelectTree select)) {
+            if (!(tree.getMethodSelect() instanceof MemberSelectTree)) {
                 return;
             }
+            MemberSelectTree select = (MemberSelectTree) tree.getMethodSelect();
             String opposite = OPPOSITE_METHOD.get(select.getIdentifier().toString());
             if (opposite == null) {
                 return;
@@ -470,7 +530,7 @@ public final class MutationTester {
 
         private void corrupt(ExpressionTree tree, String operator) {
             if (tree instanceof LambdaExpressionTree
-                    || tree instanceof LiteralTree literal && literal.getValue() == null) {
+                    || tree instanceof LiteralTree && ((LiteralTree) tree).getValue() == null) {
                 return;
             }
             String value = text(tree);
@@ -482,13 +542,13 @@ public final class MutationTester {
                 replacement = "!(" + value + ")";
             } else if (type.getKind().isPrimitive()) {
                 replacement = "(" + type + ") ((" + value + ") + 1)";
+            } else if (type.toString().equals("java.lang.String")) {
+                // 測試替身常以 anyString() 接受任何非 null 字串，因此不能只改成 null。
+                replacement = "((" + value + ") + \"#\")";
+            } else if (type.toString().equals("java.math.BigDecimal")) {
+                replacement = "(" + value + ").add(java.math.BigDecimal.ONE)";
             } else {
-                replacement = switch (type.toString()) {
-                    // 測試替身常以 anyString() 接受任何非 null 字串，因此不能只改成 null。
-                    case "java.lang.String" -> "((" + value + ") + \"#\")";
-                    case "java.math.BigDecimal" -> "(" + value + ").add(java.math.BigDecimal.ONE)";
-                    default -> "null";
-                };
+                replacement = "null";
             }
             replace(tree, replacement, operator);
         }
@@ -511,8 +571,9 @@ public final class MutationTester {
         }
 
         private String ownerName(Element method) {
-            return method.getEnclosingElement().asType() instanceof DeclaredType declared
-                    ? ((TypeElement) declared.asElement()).getQualifiedName().toString()
+            TypeMirror type = method.getEnclosingElement().asType();
+            return type instanceof DeclaredType
+                    ? ((TypeElement) ((DeclaredType) type).asElement()).getQualifiedName().toString()
                     : "";
         }
 
@@ -539,7 +600,7 @@ public final class MutationTester {
         }
 
         private String compact(String value) {
-            return value.replaceAll("\\s+", " ").strip();
+            return value.replaceAll("\\s+", " ").trim();
         }
 
         private String text(Tree tree) {

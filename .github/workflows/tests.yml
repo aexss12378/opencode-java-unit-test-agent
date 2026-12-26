@@ -43,3 +43,33 @@ jobs:
           --with tree-sitter==0.26.0
           --with tree-sitter-java==0.23.5
           python -m pytest -rs .opencode/tests
+
+  java-versions:
+    name: 受測專案 ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Java 8, java: 8, test: test_java_8 }
+          - { name: Java 11, java: 11, test: test_java_11 }
+          - { name: Java 17, java: 17, test: test_java_17 }
+          - { name: Java 21, java: 21, test: test_java_21 }
+          - { name: Java 25, java: 25, test: test_java_25 }
+          - { name: Java 8 加 JUnit 4, java: 8, test: test_junit4_java_8 }
+          - { name: Java 11 加 JUnit 4, java: 11, test: test_junit4_java_11 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # 最後安裝的 17 會成為 JAVA_HOME，確認工具會自己找到專案需要的版本。
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: |
+            ${{ matrix.java }}
+            17
+      - run: python3 .opencode/tests/test_java_environment.py -k ${{ matrix.test }}
+        env:
+          JAVA_VERSIONS_TEST: "1"

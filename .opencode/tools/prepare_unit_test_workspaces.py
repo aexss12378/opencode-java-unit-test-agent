@@ -15,6 +15,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
+from java_environment import JavaEnvironmentError, resolve_java
 from unit_test_worktree import WorktreeError, git_directory, run_file, write_record
 
 GIT_TIMEOUT_SECONDS = 120
@@ -47,6 +48,8 @@ def run_command(
     command: list[str],
     *,
     cwd: Path,
+    timeout: int = GIT_TIMEOUT_SECONDS,
+    env: dict[str, str] | None = None,
     allow_cancelled: bool = False,
 ) -> subprocess.CompletedProcess[str]:
     global _ACTIVE_PROCESS
@@ -61,6 +64,7 @@ def run_command(
             text=True,
             encoding="utf-8",
             errors="replace",
+            env=env,
             start_new_session=True,
         )
     except FileNotFoundError as exc:
@@ -68,7 +72,7 @@ def run_command(
     _ACTIVE_PROCESS = process
     try:
         try:
-            stdout, stderr = process.communicate(timeout=GIT_TIMEOUT_SECONDS)
+            stdout, stderr = process.communicate(timeout=timeout)
             return_code = process.returncode
         except subprocess.TimeoutExpired:
             terminate_process(process)
@@ -183,6 +187,9 @@ def prepare(repo: Path, targets: list[str]) -> dict[str, Any]:
         raise RequestError(f"建立工作樹前，主工作目錄必須乾淨：{preview}")
     ignore_worktrees(repo)
 
+    # 缺少 JDK 時在這裡就停止，不要等子代理寫完測試才發現無法驗證。
+    java = resolve_java(repo, run_command)
+
     head = git(repo, "rev-parse", "HEAD")
     root = repo / WORKTREE_DIRECTORY
     planned = [
@@ -232,7 +239,7 @@ def prepare(repo: Path, targets: list[str]) -> dict[str, Any]:
             "pull_requests": [],
         },
     )
-    return {"run_id": run_id, "worktrees": worktrees}
+    return {"run_id": run_id, "java": java.summary(), "worktrees": worktrees}
 
 
 def main() -> int:
@@ -244,7 +251,7 @@ def main() -> int:
     try:
         result = prepare(repo_root(args.repo), read_targets())
         successful = True
-    except (RequestError, WorktreeError, OSError, UnicodeError) as exc:
+    except (RequestError, JavaEnvironmentError, WorktreeError, OSError, UnicodeError) as exc:
         result = {
             "status": "cancelled" if _CANCEL_REQUESTED else "preparation-failed",
             "message": str(exc),

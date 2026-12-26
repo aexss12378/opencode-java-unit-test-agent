@@ -91,7 +91,7 @@ cat "$(git rev-parse --git-common-dir)/opencode-unit-test-ranking.md"
 
 PR 說明依序列出：要工程師決定的事、測了哪些規則（附規格位置和測試名稱）、規格沒寫而照現有程式推測的行為、突變測試結果、沒有測到的部分。前三項由子代理填寫，工具會核對檔案、行號與測試方法真的存在，而且每個執行過的測試都有交代，但無法判斷文字說得對不對；數字和結果都由工具產生。
 
-驗證除了要求測試全部通過、行覆蓋率至少 80%，還會做突變測試：逐一改壞受測類別的一小段程式（例如把 `<` 改成 `<=`、把四捨五入改成捨去），再執行候選測試。只要有任何一種改法沒被測試抓到，驗證就不通過，並把行號、改法與補強方向回報給子代理。改壞的版本只存在暫存目錄，不會動到正式原始碼。突變測試只用 JDK 與專案既有的 JUnit 5，不需要另外安裝套件；目前不支援 JUnit 4，也不支援靠 Lombok 等註解處理器產生程式碼的受測類別。
+驗證除了要求測試全部通過、行覆蓋率至少 80%，還會做突變測試：逐一改壞受測類別的一小段程式（例如把 `<` 改成 `<=`、把四捨五入改成捨去），再執行候選測試。只要有任何一種改法沒被測試抓到，驗證就不通過，並把行號、改法與補強方向回報給子代理。改壞的版本只存在暫存目錄，不會動到正式原始碼。突變測試只用 JDK 與專案既有的 JUnit 4 或 JUnit 5（以上），不需要另外安裝套件；目前不支援 TestNG 與 Spock，也不支援靠 Lombok 等註解處理器產生程式碼的受測類別。
 
 候選測試是 AI 寫的程式，驗證時會實際執行。驗證工具只傳入 Maven 與 JVM 需要的環境變數（`PATH`、`HOME`、`JAVA_HOME`、`MAVEN_OPTS`、proxy 等），其他變數不會傳入，包括 `GH_TOKEN` 這類發布憑證。私有套件庫若靠環境變數提供帳密，可用 `UNIT_TEST_ENV_PASSTHROUGH=變數一,變數二` 額外放行，但測試程式也會讀得到。
 
@@ -137,6 +137,24 @@ cat "$(git -C unit-test-worktrees/<名稱> rev-parse --absolute-git-dir)/opencod
 ```bash
 python3 .claude/sync_unit_test_prompts.py
 ```
+
+## 支援的 Java 版本
+
+單元測試流程支援受測專案使用 Java 8、11、17、21、25（目前的 LTS 版本）：
+
+- 由 Maven 展開 `pom.xml`（含 parent 與 profile）後，讀取專案宣告的 Java 版本，再使用本機相同版本的 JDK 編譯、測試與做突變測試。
+- 會依序尋找 `JAVA_HOME`、`PATH`、`JAVA_HOME_<版本>_*` 環境變數，以及 Linux、macOS、Homebrew、SDKMAN 與 IntelliJ 的常見安裝位置。
+- 找不到相同版本時，改用較新的 JDK，並在結果註明「專案宣告哪一版、實際用哪一版」。只有較舊的 JDK 時，在建立工作樹之前就停止，並說明缺哪一版。不會自動安裝 JDK。
+- 專案沒有宣告 Java 版本時，使用目前的 JDK。
+- 專案的 JaCoCo 太舊、無法分析所用的 JDK，或 Surefire 低於 2.22.2 時，只在驗證用的暫存 POM 換成最低可用版本，不會修改專案的 `pom.xml`；完整驗證結果的 `validation.java.plugin_upgrades` 會列出更換前後的版本。
+
+有些專案宣告的版本和建置用的 JDK 不同，例如產出給 Java 8 使用、但以 JDK 17 建置。這時在該專案指定 JDK 路徑：
+
+```bash
+git config opencode.javaHome /path/to/jdk-17
+```
+
+這個設定只存在本機的 `.git/config`，不會被提交。Lombok、Mockito 等套件是否支援所用的 JDK，仍由專案自己的版本決定。Javadoc 流程（`/javadoc`）沒有這項功能，仍使用 `JAVA_HOME`。
 
 ## 支援的 Git 平台
 

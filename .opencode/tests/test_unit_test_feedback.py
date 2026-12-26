@@ -152,6 +152,14 @@ class ConciseResultTest(unittest.TestCase):
         self.assertLess(len(result["mutation_survivors"][0]["original"]), 230)
         self.assertEqual(result["validation"], {"mutation": {"total": 20, "survived": 12}})
 
+    def test_different_jdk_is_always_mentioned(self) -> None:
+        def notes(java: dict[str, object]) -> object:
+            result = {"status": "s", "message": "m", "validation": {"java": java}}
+            return concise_result(result, WORKTREE).get("java_note")
+
+        self.assertEqual(notes({"jdk_version": 21, "note": "n"}), "n")
+        self.assertIsNone(notes({"jdk_version": 17}))
+
     def test_mode_defaults_to_concise_and_rejects_typos(self) -> None:
         for value, expected in (("", "concise"), ("full", "full")):
             with patch.dict(os.environ, {"UNIT_TEST_FEEDBACK": value}):

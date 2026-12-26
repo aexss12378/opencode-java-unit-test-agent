@@ -10,6 +10,7 @@ import sys
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from java_environment import JavaEnvironment, JavaEnvironmentError, resolve_java
 from pull_request_platforms import (
     PlatformError,
     PullRequestPublisher,
@@ -124,11 +125,11 @@ def project_classes(repo: Path, commit: str) -> list[str]:
 
 
 def run_group_tests(
-    worktree: Path, included: list[ClassReport]
+    worktree: Path, included: list[ClassReport], java: JavaEnvironment
 ) -> tuple[int, dict[str, str]]:
     """回傳通過的測試數，以及放在一起就失敗的類別與原因。"""
     clear_maven_outputs(worktree)
-    maven = run_maven(worktree, ",".join(f"{item.target_class}Test" for item in included))
+    maven = run_maven(worktree, ",".join(f"{item.target_class}Test" for item in included), java)
     if cancelled():
         raise RequestError("工作已取消")
     if maven["timed_out"]:
@@ -167,6 +168,7 @@ def run_group_tests(
 
 def combine(worktree: Path, base_commit: str, included: list[ClassReport]) -> int:
     """逐一收進提交並整組重跑；失敗的類別移出後再跑，直到剩下的全部通過。"""
+    java = resolve_java(worktree, run_command)
     while remaining := [item for item in included if not item.excluded_reason]:
         git(worktree, "reset", "--quiet", "--hard", base_commit)
         git(
@@ -177,7 +179,7 @@ def combine(worktree: Path, base_commit: str, included: list[ClassReport]) -> in
             *(item.submission["commit_sha"] for item in remaining),
             message="無法合併測試提交",
         )
-        tests, failures = run_group_tests(worktree, remaining)
+        tests, failures = run_group_tests(worktree, remaining, java)
         if not failures:
             return tests
         for item in remaining:
@@ -253,7 +255,7 @@ def publish_group(
         else:
             result["status"] = "no-class-left"
             result["message"] = "整組重跑後沒有可以發布的類別"
-    except (RequestError, PlatformError, WorktreeError, OSError) as exc:
+    except (RequestError, PlatformError, WorktreeError, JavaEnvironmentError, OSError) as exc:
         if cancelled():
             raise
         result.update(status="publication-failed", message=str(exc))
