@@ -34,13 +34,13 @@ class UnitTestAgentPromptTest(unittest.TestCase):
             self.assertIn(heading, self.body)
 
     def test_untested_combinations_must_be_reported(self) -> None:
-        rules, _, reply = self.body.partition("## 完成回覆")
-        self.assertIn("列入完成回覆的 `untested`", rules)
-        self.assertIn("- `untested`：", reply)
-        self.assertIn("未完成而停止時，也要列出 `untested`", reply)
+        rules, _, report = self.body.partition("## 交出結果的寫法")
+        self.assertIn("列入 `submit_unit_test` 的 `untested`", rules)
+        self.assertIn("兩種情況都必須呼叫", rules)
+        self.assertIn("| `untested` |", report)
 
     def test_rounding_examples_are_correct_and_pin_down_the_mode(self) -> None:
-        rows = re.findall(r"^\| `(\w+)`[^|]*\| (.+) \|$", self.body, re.MULTILINE)
+        rows = re.findall(r"^\| `([A-Z_]+)`[^|]*\| (.+) \|$", self.body, re.MULTILINE)
         self.assertEqual({mode for mode, _ in rows}, set(ROUNDING))
         for mode, cell in rows:
             examples = [

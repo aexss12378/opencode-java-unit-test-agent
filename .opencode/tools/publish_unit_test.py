@@ -1,161 +1,65 @@
-"""提交已驗證的候選測試、推送分支並建立 Draft PR。"""
+"""把同一次 /unit-test 通過驗證的提交依功能合併，整組重跑後各建立一個 Draft PR。"""
 
 from __future__ import annotations
 
 import argparse
 import json
 import os
-import signal
-import subprocess
+import re
 import sys
-from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from java_environment import JavaEnvironment, JavaEnvironmentError, resolve_java
 from pull_request_platforms import (
     PlatformError,
     PullRequestPublisher,
     select_publisher,
 )
+from submit_unit_test import (
+    class_validations,
+    command_error,
+    git,
+    passed_validation,
+)
+from unit_test_groups import OTHER, group_by_feature, split
+from unit_test_pr_body import ClassReport, pull_request_body, validation_status
 from unit_test_worktree import (
+    GIT_TIMEOUT_SECONDS,
+    WORKTREE_DIRECTORY,
     WorktreeError,
-    content_hash,
-    read_validations,
+    read_record,
     resolve_worktree,
+    run_file,
+    submission_file,
+    write_record,
+)
+from validate_unit_test import (
+    RequestError,
+    cancelled,
+    candidate_path,
+    clear_maven_outputs,
+    environment_problem,
+    install_signal_handlers,
+    run_command,
+    run_maven,
+    surefire_failures,
+    test_summary as summarize_tests,
 )
 
-GIT_TIMEOUT_SECONDS = 120
 BRANCH_PREFIX = "opencode/unit-test"
-
-_ACTIVE_PROCESS: subprocess.Popen[str] | None = None
-_CANCEL_REQUESTED = False
-
-
-class RequestError(RuntimeError):
-    """可安全回傳給代理的輸入或環境錯誤。"""
+MAXIMUM_CLASSES_VARIABLE = "UNIT_TEST_MAX_CLASSES_PER_PR"
+DEFAULT_MAXIMUM_CLASSES = 10
+MAXIMUM_REASON_LENGTH = 300
 
 
-class ValidationRequiredError(RequestError):
-    """目前的測試檔沒有對應的通過紀錄。"""
-
-
-@dataclass(frozen=True)
-class Publication:
-    worktree: Path
-    relative_worktree: str
-    target_class: str
-    test_file: str
-    remote: str
-    base_branch: str
-    branch: str
-
-
-def cancelled() -> bool:
-    return _CANCEL_REQUESTED
-
-
-def terminate_process(process: subprocess.Popen[str]) -> None:
-    if process.poll() is not None:
-        return
-    try:
-        os.killpg(process.pid, signal.SIGTERM)
-        process.wait(timeout=5)
-    except (ProcessLookupError, subprocess.TimeoutExpired):
-        if process.poll() is None:
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-
-
-def request_cancellation(_signum: int, _frame: object | None) -> None:
-    global _CANCEL_REQUESTED
-    _CANCEL_REQUESTED = True
-    if _ACTIVE_PROCESS is not None:
-        terminate_process(_ACTIVE_PROCESS)
-
-
-def install_signal_handlers() -> None:
-    signal.signal(signal.SIGTERM, request_cancellation)
-    signal.signal(signal.SIGINT, request_cancellation)
-
-
-def run_command(
-    command: list[str],
-    *,
-    cwd: Path,
-    timeout: int,
-    env: dict[str, str] | None = None,
-) -> subprocess.CompletedProcess[str]:
-    global _ACTIVE_PROCESS
-    if cancelled():
-        return subprocess.CompletedProcess(command, 130, "", "工作已取消")
-    try:
-        process = subprocess.Popen(
-            command,
-            cwd=cwd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            env=env,
-            start_new_session=True,
-        )
-    except FileNotFoundError as exc:
-        raise RequestError(f"找不到必要指令：{command[0]}") from exc
-    _ACTIVE_PROCESS = process
-    try:
-        try:
-            stdout, stderr = process.communicate(timeout=timeout)
-            return_code = process.returncode
-        except subprocess.TimeoutExpired:
-            terminate_process(process)
-            stdout, stderr = process.communicate()
-            return_code = 124
-        if cancelled():
-            return_code = 130
-            stderr = (stderr + "\n工作已取消").lstrip("\n")
-        return subprocess.CompletedProcess(command, return_code, stdout, stderr)
-    finally:
-        _ACTIVE_PROCESS = None
-
-
-def command_failure(
-    result: subprocess.CompletedProcess[str], message: str
-) -> RequestError:
-    detail = (result.stdout + result.stderr).strip()[-4_000:]
-    return RequestError(message + (f"：{detail}" if detail else ""))
-
-
-def checked_command(
-    command: list[str],
-    *,
-    cwd: Path,
-    timeout: int,
-    message: str,
-    env: dict[str, str] | None = None,
-) -> str:
-    result = run_command(command, cwd=cwd, timeout=timeout, env=env)
-    if result.returncode != 0:
-        raise command_failure(result, message)
-    return result.stdout.strip()
-
-
-def git(repo: Path, *arguments: str, message: str = "Git 指令失敗") -> str:
-    return checked_command(
-        ["git", "-C", str(repo), *arguments],
-        cwd=repo,
-        timeout=GIT_TIMEOUT_SECONDS,
-        message=message,
-    )
-
-
-def candidate_path(target_class: str) -> PurePosixPath:
-    package, _, simple_name = target_class.rpartition(".")
-    return PurePosixPath(
-        "src", "test", "java", *package.split("."), f"{simple_name}Test.java"
-    )
+def maximum_classes() -> int:
+    value = os.environ.get(MAXIMUM_CLASSES_VARIABLE, "").strip()
+    if not value:
+        return DEFAULT_MAXIMUM_CLASSES
+    if not value.isdecimal() or int(value) < 1:
+        raise RequestError(f"{MAXIMUM_CLASSES_VARIABLE} 必須是大於 0 的整數：{value}")
+    return int(value)
 
 
 def upstream(repo: Path) -> tuple[str, str]:
@@ -173,132 +77,268 @@ def upstream(repo: Path) -> tuple[str, str]:
     return remote, base_branch
 
 
-def load_publication(repo: Path, data: dict[str, Any]) -> Publication:
-    target_class = data["target_class"]
-    relative = PurePosixPath(data["worktree"])
-    remote, base_branch = upstream(repo)
-    return Publication(
-        worktree=resolve_worktree(repo, relative.as_posix()),
-        relative_worktree=relative.as_posix(),
-        target_class=target_class,
-        test_file=candidate_path(target_class).as_posix(),
-        remote=remote,
-        base_branch=base_branch,
-        branch=f"{BRANCH_PREFIX}/{relative.name}",
-    )
+def verify_submission(worktree: Path, report: ClassReport, base_commit: str) -> None:
+    """重新核對提交，合併流程不能繞過驗證。"""
+    submission = report.submission
+    passed_validation(worktree, report.target_class, submission["test_sha256"])
+    commit = submission["commit_sha"]
+    parents = git(worktree, "rev-list", "--parents", "-n", "1", commit).split()[1:]
+    changed = git(
+        worktree, "diff-tree", "--no-commit-id", "--name-only", "-r", "-z", commit
+    ).rstrip("\0")
+    if parents != [base_commit] or changed != candidate_path(report.target_class).as_posix():
+        raise RequestError("提交內容不是只有這個類別的測試檔")
 
 
-def require_validation(publication: Publication) -> None:
-    """只發布最新一次驗證通過、且之後沒有再改過的測試檔。"""
-    validations = [
-        record
-        for record in read_validations(publication.worktree)
-        if record["target_class"] == publication.target_class
+def load_report(repo: Path, target_class: str, relative: str, base_commit: str) -> ClassReport:
+    """讀取一個類別的結果；不能收進 PR 時填入原因。"""
+    report = ClassReport(target_class)
+    try:
+        worktree = resolve_worktree(repo, relative)
+        report.validations = class_validations(worktree, target_class)
+        report.submission = read_record(submission_file(worktree))
+        if report.submission is None:
+            report.excluded_reason = f"子代理沒有回報結果（{validation_status(report)}）"
+        elif report.submission["outcome"] == "blocked":
+            report.excluded_reason = (
+                f"{report.submission['blocked_reason']}（{validation_status(report)}）"
+            )
+        else:
+            verify_submission(worktree, report, base_commit)
+    except (RequestError, WorktreeError) as exc:
+        if cancelled():
+            raise
+        report.excluded_reason = str(exc)
+    return report
+
+
+def project_classes(repo: Path, commit: str) -> list[str]:
+    root = PurePosixPath("src/main/java")
+    paths = git(
+        repo, "ls-tree", "-r", "-z", "--name-only", commit, "--", root.as_posix()
+    ).split("\0")
+    return [
+        ".".join(PurePosixPath(path).relative_to(root).with_suffix("").parts)
+        for path in paths
+        if path.endswith(".java") and not path.endswith(("package-info.java", "module-info.java"))
     ]
-    if not validations:
-        raise ValidationRequiredError("候選測試尚未經過 validate_unit_test 驗證")
-    latest = validations[-1]
-    if latest["status"] != "validation-passed":
-        raise ValidationRequiredError(f"最新一次驗證沒有通過：{latest['status']}")
-    if content_hash(publication.worktree / publication.test_file) != latest["test_sha256"]:
-        raise ValidationRequiredError("測試檔在驗證通過後又被修改，必須重新驗證")
 
 
-def commit_candidate(publication: Publication) -> str:
-    git(
-        publication.worktree,
-        "switch",
-        "--quiet",
-        "-c",
-        publication.branch,
-        message=f"無法建立發布分支 {publication.branch}",
-    )
-    git(
-        publication.worktree,
-        "add",
-        "--",
-        publication.test_file,
-        message="無法暫存候選測試",
-    )
-    git(
-        publication.worktree,
-        "-c",
-        "commit.gpgSign=false",
-        "commit",
-        "--quiet",
-        "--only",
-        "-m",
-        f"新增 {publication.target_class} 單元測試",
-        "--",
-        publication.test_file,
-        message="無法建立候選測試提交",
-    )
-    return git(publication.worktree, "rev-parse", "HEAD").lower()
+def run_group_tests(
+    worktree: Path, included: list[ClassReport], java: JavaEnvironment
+) -> tuple[int, dict[str, str]]:
+    """回傳通過的測試數，以及放在一起就失敗的類別與原因。"""
+    clear_maven_outputs(worktree)
+    maven = run_maven(worktree, ",".join(f"{item.target_class}Test" for item in included), java)
+    if cancelled():
+        raise RequestError("工作已取消")
+    if maven["timed_out"]:
+        raise RequestError("整組測試逾時")
+
+    failures: dict[str, str] = {}
+    tests = 0
+    for item in included:
+        candidate = f"{item.target_class}Test"
+        failed = surefire_failures(worktree, candidate, item.target_class)["failures"]
+        if failed:
+            message = " ".join((failed[0]["message"] or failed[0]["kind"]).split())
+            failures[item.target_class] = f"`{failed[0]['test']}` 失敗：{message}"
+        elif maven["exit_code"] == 0:
+            summary = summarize_tests(worktree, candidate)
+            tests += summary["executed"]
+            if summary["executed"] == 0 or summary["skipped"]:
+                failures[item.target_class] = "測試沒有全部執行"
+    if maven["exit_code"] != 0 and not failures:
+        errors = maven["maven_errors"]
+        for item in included:
+            path = candidate_path(item.target_class).as_posix()
+            line = next((line for line in errors.splitlines() if path in line), None)
+            if line is not None:
+                failures[item.target_class] = "無法編譯：" + line.partition(path)[2].lstrip(":")
+        if not failures:
+            problem = environment_problem(maven["output"])
+            if problem is not None:
+                raise RequestError(f"下載或網路問題，無法重跑整組測試：{problem}")
+            raise RequestError(f"整組測試失敗，無法判斷是哪個類別造成：{errors[-1_000:]}")
+    return tests, {
+        name: f"和同組其他測試放在一起時，{reason}"[:MAXIMUM_REASON_LENGTH]
+        for name, reason in failures.items()
+    }
 
 
-def push_branch(publication: Publication) -> None:
+def combine(worktree: Path, base_commit: str, included: list[ClassReport]) -> int:
+    """逐一收進提交並整組重跑；失敗的類別移出後再跑，直到剩下的全部通過。"""
+    java = resolve_java(worktree, run_command)
+    while remaining := [item for item in included if not item.excluded_reason]:
+        git(worktree, "reset", "--quiet", "--hard", base_commit)
+        git(
+            worktree,
+            "-c",
+            "commit.gpgSign=false",
+            "cherry-pick",
+            *(item.submission["commit_sha"] for item in remaining),
+            message="無法合併測試提交",
+        )
+        tests, failures = run_group_tests(worktree, remaining, java)
+        if not failures:
+            return tests
+        for item in remaining:
+            item.excluded_reason = failures.get(item.target_class)
+    return 0
+
+
+def unused_name(repo: Path, name: str) -> str:
+    """重跑或同功能拆成多個 PR 時，在名稱後面加上編號。"""
+    number = 1
+    while True:
+        candidate = name if number == 1 else f"{name}-{number}"
+        branches = git(repo, "branch", "--list", f"{BRANCH_PREFIX}/{candidate}")
+        if not branches and not (repo / WORKTREE_DIRECTORY / candidate).exists():
+            return candidate
+        number += 1
+
+
+def push_branch(worktree: Path, remote: str, branch: str) -> None:
     result = run_command(
-        [
-            "git",
-            "-C",
-            str(publication.worktree),
-            "push",
-            "--set-upstream",
-            publication.remote,
-            publication.branch,
-        ],
-        cwd=publication.worktree,
+        ["git", "-C", str(worktree), "push", "--set-upstream", remote, branch],
+        cwd=worktree,
         timeout=GIT_TIMEOUT_SECONDS,
         env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
     )
     if result.returncode != 0:
-        raise command_failure(result, f"無法推送分支 {publication.branch}")
+        raise command_error(result, f"無法推送分支 {branch}")
 
 
-def create_draft_pr(
-    publication: Publication, publisher: PullRequestPublisher
-) -> str:
-    body = (
-        f"受測類別：`{publication.target_class}`\n\n"
-        f"測試檔案：`{publication.test_file}`\n\n"
-        "候選測試已由 validate_unit_test 完成本機驗證。\n"
+def publish_group(
+    repo: Path,
+    run_id: str,
+    run: dict[str, Any],
+    label: str,
+    feature: str,
+    members: list[ClassReport],
+    publisher: PullRequestPublisher,
+    remote: str,
+    base_branch: str,
+) -> dict[str, Any]:
+    slug = re.sub(r"[^a-z0-9]+", "-", feature).strip("-") or "group"
+    name = unused_name(repo, f"{slug}-{run_id}")
+    branch = f"{BRANCH_PREFIX}/{name}"
+    worktree = repo / WORKTREE_DIRECTORY / name
+    git(
+        repo, "worktree", "add", "--quiet", "-b", branch, str(worktree), run["base_commit"],
+        message=f"無法建立 {label} 的合併工作樹",
     )
-    return publisher.create_draft(
-        worktree=publication.worktree,
-        base=publication.base_branch,
-        head=publication.branch,
-        title=f"test: 新增 {publication.target_class} 單元測試",
-        body=body,
-    )
+    result: dict[str, Any] = {"feature": label}
+    pushed = False
+    try:
+        tests = combine(
+            worktree, run["base_commit"], [item for item in members if not item.excluded_reason]
+        )
+        included = [item for item in members if not item.excluded_reason]
+        if included:
+            push_branch(worktree, remote, branch)
+            pushed = True
+            result["pr_url"] = publisher.create_draft(
+                worktree=worktree,
+                base=base_branch,
+                head=branch,
+                title=f"test: 新增 {label} 單元測試（{len(included)} 個類別）",
+                body=pull_request_body(
+                    included,
+                    [item for item in members if item.excluded_reason],
+                    run["skipped"],
+                    tests,
+                    publisher.description_limit,
+                ),
+            )
+            result["status"] = "draft-pr-created"
+        else:
+            result["status"] = "no-class-left"
+            result["message"] = "整組重跑後沒有可以發布的類別"
+    except (RequestError, PlatformError, WorktreeError, JavaEnvironmentError, OSError) as exc:
+        if cancelled():
+            raise
+        result.update(status="publication-failed", message=str(exc))
+    finally:
+        # 還沒推送就停止時不留下空的分支；推送後失敗則保留，供人工核對。
+        if not pushed:
+            discard_group(repo, worktree, branch)
+    if pushed:
+        result["branch"] = branch
+        result["worktree"] = worktree.relative_to(repo).as_posix()
+    result["classes"] = [item.target_class for item in members if not item.excluded_reason]
+    return result
 
 
-def publish(publication: Publication) -> dict[str, Any]:
-    require_validation(publication)
-    publisher = select_publisher(
-        publication.worktree, publication.remote, run=run_command
-    )
-    publisher.check_ready(publication.worktree)
-    commit_sha = commit_candidate(publication)
-    push_branch(publication)
-    pr_url = create_draft_pr(publication, publisher)
-    return {
-        "status": "draft-pr-created",
-        "platform": publisher.name,
-        "target_class": publication.target_class,
-        "test_file": publication.test_file,
-        "worktree": publication.relative_worktree,
-        "branch": publication.branch,
-        "commit_sha": commit_sha,
-        "pr_url": pr_url,
+def discard_group(repo: Path, worktree: Path, branch: str) -> None:
+    for arguments in (
+        ("worktree", "remove", "--force", str(worktree)),
+        ("branch", "-D", "--quiet", branch),
+    ):
+        run_command(["git", "-C", str(repo), *arguments], cwd=repo, timeout=GIT_TIMEOUT_SECONDS)
+
+
+def publish(repo: Path, run_id: str) -> dict[str, Any]:
+    manifest = run_file(repo, run_id)
+    run = read_record(manifest)
+    if run is None:
+        raise RequestError(f"找不到 run_id：{run_id}")
+    size = maximum_classes()
+    remote, base_branch = upstream(repo)
+    publisher = select_publisher(repo, remote, run=run_command)
+    publisher.check_ready(repo)
+
+    # 重新呼叫時，已經在 PR 裡的類別不再處理。
+    published = {name for item in run["pull_requests"] for name in item["classes"]}
+    reports = {
+        item["target_class"]: load_report(
+            repo, item["target_class"], item["worktree"], run["base_commit"]
+        )
+        for item in run["worktrees"]
+        if item["target_class"] not in published
     }
+    results: list[dict[str, Any]] = []
+    unreported = dict(reports)
+    groups = group_by_feature(reports, project_classes(repo, run["base_commit"]))
+    for feature, names in groups.items():
+        ready = [name for name in names if not reports[name].excluded_reason]
+        parts = split(ready, size)
+        excluded = [reports[name] for name in names if reports[name].excluded_reason]
+        for number, part in enumerate(parts, start=1):
+            label = "其他" if feature == OTHER else feature
+            if len(parts) > 1:
+                label += f"（{number}/{len(parts)}）"
+            # 沒通過的類別只列在該功能的第一個 PR。
+            members = [reports[name] for name in part] + (excluded if number == 1 else [])
+            result = publish_group(
+                repo, run_id, run, label, feature, members, publisher, remote, base_branch
+            )
+            results.append(result)
+            if result["status"] == "draft-pr-created":
+                run["pull_requests"].append(result)
+                write_record(manifest, run)
+                for item in members:
+                    unreported.pop(item.target_class)
 
-
-def failure_status(error: Exception) -> str:
-    if cancelled():
-        return "cancelled"
-    if isinstance(error, ValidationRequiredError):
-        return "validation-required"
-    return "publication-failed"
+    failed = any(item["status"] != "draft-pr-created" for item in results)
+    return {
+        "status": "publication-incomplete"
+        if failed
+        else ("draft-prs-created" if results else "nothing-to-publish"),
+        "platform": publisher.name,
+        "pull_requests": results,
+        "not_included": [
+            {"target_class": item.target_class, "reason": item.excluded_reason}
+            for item in reports.values()
+            if item.excluded_reason
+        ],
+        # 沒有任何 PR 可以列出這些問題，必須由協調代理轉告。
+        "decisions_without_pr": [
+            {"target_class": item.target_class, **decision}
+            for item in unreported.values()
+            for decision in item.decisions
+        ],
+    }
 
 
 def main() -> int:
@@ -306,25 +346,17 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", default=".")
     args = parser.parse_args()
-    publication: Publication | None = None
     try:
-        repo = Path(args.repo).resolve()
-        publication = load_publication(repo, json.load(sys.stdin))
-        result = publish(publication)
-        successful = True
+        result = publish(Path(args.repo).resolve(), json.load(sys.stdin)["run_id"])
     except (RequestError, WorktreeError, PlatformError, OSError, UnicodeError) as exc:
-        result: dict[str, Any] = {
-            "status": failure_status(exc),
+        result = {
+            "status": "cancelled" if cancelled() else "publication-failed",
             "message": str(exc),
         }
-        if publication is not None:
-            result["worktree"] = publication.relative_worktree
-        successful = False
     except Exception as exc:  # noqa: BLE001 - CLI 邊界必須回傳有效 JSON
         result = {"status": "internal-error", "message": str(exc)}
-        successful = False
     print(json.dumps(result, ensure_ascii=False, indent=2))
-    return 0 if successful else 3
+    return 0 if result["status"] in ("draft-prs-created", "nothing-to-publish") else 3
 
 
 if __name__ == "__main__":
