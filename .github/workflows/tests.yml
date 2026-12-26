@@ -1,0 +1,45 @@
+name: 測試
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# 只需要讀程式碼；不使用密鑰，也不呼叫模型。
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Java 與 Python 工具測試
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+      - name: Java 測試
+        run: ./mvnw -B -ntp test
+      # 放在 Java 測試之後：突變測試的測試要用 Maven 下載好的 JUnit，沒有就會被略過。
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        if: ${{ !cancelled() }}
+        with:
+          enable-cache: false
+      - name: Python 工具測試
+        if: ${{ !cancelled() }}
+        run: >-
+          uv run --no-project --python 3.13
+          --with pytest==9.0.2
+          --with mcp==2.4.1
+          --with tree-sitter==0.26.0
+          --with tree-sitter-java==0.23.5
+          python -m pytest -rs .opencode/tests
