@@ -211,6 +211,7 @@ PIT 預設會略過靜態初始化，連寫成靜態常數的 lambda 規則也�
 - 可以不寫的只有兩種：直接傳回欄位或直接存進欄位的 getter、setter，以及標了 `@Override` 的方法。由工具看程式內容判斷，`getTotal()` 這種有計算的方法不能略過。
 - 私人或套件可見、原本沒有 Javadoc 的宣告不會新增，由寫入工具擋下。檔案開頭的授權聲明等不屬於任何宣告的註解不檢查。
 - 檢查規則在 `.opencode/tools/javadoc/checkstyle.xml`，全部使用 Checkstyle 內建的檢查。Checkstyle 由專案自己的 Maven 下載（第一次約 20 MB），不會加進專案的 `pom.xml`。
+- 工程師用 `/unit-test-spec` 確認過的規則，會以 Javadoc 標準寫法附在對應方法，例如 `@see "openspec/specs/loan/spec.md：逾期 2 筆，借書"`。由工具依規格記錄的程式位置產生，不靠 AI；規格改名或刪除後，下次執行 `/javadoc` 會跟著更新。規格只記方法名稱，所以同名的多載都會附上。只有測試、還沒確認成規格的規則不會附，因為測試沒有記錄對應哪個方法。
 - 只支援 `/** */`，不支援 Java 23 起的 `///` Markdown 寫法。
 
 派工由執行 `/javadoc` 的主對話負責，只有一層子代理；協調用的工具只有主對話能呼叫。子代理只能讀取這次的 worktree，也只能透過工具改 Javadoc，由 `.claude/hooks/javadoc_guard.py` 強制限制。

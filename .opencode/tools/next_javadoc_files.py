@@ -18,6 +18,7 @@ from typing import Any
 
 from java_parts import ready
 from javadoc_parts import assemble, load_large_file, load_part, save_part
+from javadoc_rules import ConfirmedRule, confirmed_rules
 from javadoc_worktree import JavadocError, load_state, resolve_worktree, save_state
 from submit_javadoc import save_outcome
 from validate_javadocs import load_outcomes
@@ -26,6 +27,12 @@ from validate_javadocs import load_outcomes
 BATCH_SIZE = 10
 # 和 /unit-test 相同：第一次沒有回報時重派一次，再沒有就列為未完成。
 MAX_DISPATCHES = 2
+
+
+def with_rules(prompt: str, rules: list[ConfirmedRule], methods: set[str]) -> str:
+    """只附上要處理的方法的規則；沒有就維持原樣。"""
+    lines = [f"- {rule.method}：{rule.location}" for rule in rules if rule.method in methods]
+    return "\n".join([prompt, "工程師確認過的規則：", *lines]) if lines else prompt
 
 
 def next_files(repo: Path, payload: dict[str, Any]) -> dict[str, Any]:
@@ -50,7 +57,8 @@ def next_files(repo: Path, payload: dict[str, Any]) -> dict[str, Any]:
         large = load_large_file(worktree, state, path)
         if large is None:
             if dispatches.get(path, 0) < MAX_DISPATCHES:
-                pending.append((path, prompt))
+                rules = confirmed_rules(worktree, path)
+                pending.append((path, with_rules(prompt, rules, {rule.method for rule in rules})))
                 continue
             save_outcome(
                 repo,
@@ -77,7 +85,12 @@ def next_files(repo: Path, payload: dict[str, Any]) -> dict[str, Any]:
         # 上一批已經全部結束，沒有進行中的份。被呼叫的先寫，呼叫它的才看得到說明。
         free = ready(large.parts, done)
         waiting += len(large.parts) - len(done) - len(free)
-        pending += [(f"{path}#{index + 1}", f"{prompt}\npart: {index + 1}") for index in free]
+        rules = confirmed_rules(worktree, path)
+        for index in free:
+            methods = {large.declarations[item].name for item in large.targets(index + 1)}
+            pending.append(
+                (f"{path}#{index + 1}", with_rules(f"{prompt}\npart: {index + 1}", rules, methods))
+            )
     batch = pending[:BATCH_SIZE]
     if not batch:
         outcomes = load_outcomes(repo, state)

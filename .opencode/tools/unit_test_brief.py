@@ -18,7 +18,7 @@ BATCH_SIZE = 5
 SPEC_ROOT = "openspec/specs/"
 SCENARIO = "#### Scenario: "
 # /unit-test-spec 寫入的情境，最後一行記錄這條規則屬於哪支程式。
-CONFIRMED_CODE = re.compile(r"<!-- ([^#\s]+\.java)#[\w$]+ -->")
+CONFIRMED_CODE = re.compile(r"<!-- ([^#\s]+\.java)#([\w$]+) -->")
 
 
 def read_brief(worktree: Path) -> Brief | None:
