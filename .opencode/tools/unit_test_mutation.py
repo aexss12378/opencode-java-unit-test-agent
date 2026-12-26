@@ -28,10 +28,11 @@ WORKERS = min(4, os.cpu_count() or 1)
 PIT_VERSION = "1.30.1"
 JAVA_8_PIT_VERSION = "1.17.4"
 ENGINE = "org.pitest.mutationtest.engine.gregor"
-# PIT 以 ServiceLoader 載入補充的規則：服務名稱與實作類別。
-ADDED_MUTATORS = {
+# PIT 以 ServiceLoader 載入補充的規則與篩選：服務名稱與實作類別。
+ADDED_SERVICES = {
     f"{ENGINE}.MethodMutatorFactory": "RoundingModeMutator",
     f"{ENGINE}.config.MutatorGroup": "ArgumentMutator$Group",
+    "org.pitest.mutationtest.build.MutationInterceptorFactory": "ArraySizeFilter",
 }
 # 移除建構式呼叫只會讓 `throw new X()` 多出重複的改法。
 MUTATORS = "ALL,-CONSTRUCTOR_CALLS"
@@ -339,7 +340,7 @@ def run_mutation_tests(
         )
         services = added / "META-INF/services"
         services.mkdir(parents=True)
-        for service, name in ADDED_MUTATORS.items():
+        for service, name in ADDED_SERVICES.items():
             (services / service).write_text(name, encoding="utf-8")
         # PIT 自己只用自己的套件，否則會用到專案的舊版 ASM 而無法執行；
         # 跑測試時專案的套件放前面，測試才會用到專案自己的版本。
