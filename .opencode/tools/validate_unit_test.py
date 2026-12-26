@@ -161,10 +161,14 @@ def run_command(
     cwd: Path,
     timeout: int,
     env: dict[str, str] | None,
+    allow_cancelled: bool = False,
 ) -> subprocess.CompletedProcess[str]:
-    """`env` 沒有預設值：None 會傳入全部環境變數（包含憑證），執行候選測試時不能用。"""
+    """`env` 沒有預設值：None 會傳入全部環境變數（包含憑證），執行候選測試時不能用。
+
+    取消後仍要執行的清理工作，才使用 `allow_cancelled`。
+    """
     global _ACTIVE_PROCESS
-    if cancelled():
+    if cancelled() and not allow_cancelled:
         return subprocess.CompletedProcess(command, 130, "", "工作已取消")
     try:
         process = subprocess.Popen(
@@ -189,7 +193,7 @@ def run_command(
             terminate_process(process)
             stdout, stderr = process.communicate()
             return_code = 124
-        if cancelled():
+        if cancelled() and not allow_cancelled:
             return_code = 130
             stderr = (stderr + "\n工作已取消").lstrip("\n")
         return subprocess.CompletedProcess(command, return_code, stdout, stderr)
