@@ -147,13 +147,22 @@ jobs:
           JAVA_VERSIONS_TEST: "1"
           FORBID_SKIPS: "1"
 
+  # 規則變更把關；AI 寫的測試 PR 改為重新驗證測試。
+  pull-request-rules:
+    name: PR 把關
+    if: ${{ github.event_name == 'pull_request' }}
+    uses: ./.github/workflows/unit-test-check.yml
+
   # GitHub 的必過檢查只要設定這一項；新增工作時由 test_repository.py 確認有列進 needs。
   passed:
     name: 全部檢查通過
     if: ${{ always() }}
-    needs: [static, test, java-versions, project-shapes]
+    needs: [static, test, java-versions, project-shapes, pull-request-rules]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      # 推送到 main 時沒有 PR 可以把關，只有這時允許略過。
       - run: exit 1
-        if: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped') }}
+        if: >-
+          ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+          || (github.event_name == 'pull_request' && contains(needs.*.result, 'skipped')) }}
