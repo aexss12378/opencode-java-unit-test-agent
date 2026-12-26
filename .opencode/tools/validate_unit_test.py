@@ -468,8 +468,8 @@ def coverage_summary(project: Path, target_class: str) -> dict[str, Any]:
     }
 
 
-def test_runtime(project: Path, report_name: str) -> tuple[Path, str]:
-    """從 Surefire 報告取得剛才執行測試的 JDK 與 classpath，避免再啟動一次 Maven。"""
+def test_runtime(project: Path, report_name: str) -> tuple[Path, str, Path]:
+    """從 Surefire 報告取得剛才執行測試的 JDK、classpath 與對應的測試執行程式，避免再啟動一次 Maven。"""
     try:
         root = ET.parse(project / "target/surefire-reports" / report_name).getroot()
     except (ET.ParseError, OSError) as exc:
@@ -485,18 +485,19 @@ def test_runtime(project: Path, report_name: str) -> tuple[Path, str]:
         raise RequestError("Surefire 報告沒有 java.home 或測試 classpath")
 
     entries = [entry for entry in classpath.split(os.pathsep) if entry]
-    if not any(Path(entry).name.startswith("junit-platform-launcher-") for entry in entries):
+
+    def find_jar(prefix: str) -> Path | None:
+        return next((Path(entry) for entry in entries if Path(entry).name.startswith(prefix)), None)
+
+    runner = MUTATION_TOOLS / "MutationTestRunner.java"
+    engine = find_jar("junit-platform-engine-")
+    if engine is None:
+        # 與 Surefire 相同：沒有 JUnit Platform 時，才以 JUnit 4 執行。
+        if find_jar("junit-4.") is None:
+            raise RequestError("突變測試只支援 JUnit 4 與 JUnit Platform（JUnit 5 以上）")
+        runner = MUTATION_TOOLS / "junit4/MutationTestRunner.java"
+    elif find_jar("junit-platform-launcher-") is None:
         # Surefire 會自行下載與 engine 同版本的 launcher，但不列入測試 classpath。
-        engine = next(
-            (
-                Path(entry)
-                for entry in entries
-                if Path(entry).name.startswith("junit-platform-engine-")
-            ),
-            None,
-        )
-        if engine is None:
-            raise RequestError("突變測試只支援以 JUnit Platform（JUnit 5）執行的測試")
         version = engine.parent.name
         launcher = (
             engine.parents[2]
@@ -511,7 +512,7 @@ def test_runtime(project: Path, report_name: str) -> tuple[Path, str]:
     if home.name == "jre":
         # Java 8 的 java.home 指向 JDK 內的 jre 目錄。
         home = home.parent
-    return home, os.pathsep.join(entries)
+    return home, os.pathsep.join(entries), runner
 
 
 def compile_mutation_tester(java_home: Path, output: Path) -> str:
@@ -542,7 +543,7 @@ def compile_mutation_tester(java_home: Path, output: Path) -> str:
 
 
 def run_mutation_tests(target: Target, report_name: str) -> dict[str, Any]:
-    java_home, classpath = test_runtime(target.worktree, report_name)
+    java_home, classpath, runner = test_runtime(target.worktree, report_name)
     source = PurePosixPath("src/main/java", *target.target_class.split("."))
     with (
         tempfile.TemporaryDirectory(prefix="opencode-mutation-tool-") as tool,
@@ -561,7 +562,7 @@ def run_mutation_tests(target: Target, report_name: str) -> dict[str, Any]:
                 classpath,
                 work,
                 str(MUTATION_WORKERS),
-                str(MUTATION_TOOLS / "MutationTestRunner.java"),
+                str(runner),
             ],
             cwd=target.worktree,
             timeout=MUTATION_TIMEOUT_SECONDS,

@@ -134,7 +134,15 @@ JACOCO = {8: "0.8.2", 11: "0.8.2", 17: "0.8.8", 21: "0.8.11", 25: "0.8.11"}
 JUNIT = {8: "5.12.2", 11: "5.12.2", 17: "5.12.2", 21: "5.12.2", 25: "6.0.1"}
 
 
-def create_project(root: Path, version: int) -> None:
+JUNIT_5_DEPENDENCY = "<groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId>"
+JUNIT_4_DEPENDENCY = "<groupId>junit</groupId><artifactId>junit</artifactId>"
+
+
+def create_project(root: Path, version: int, junit4: bool = False) -> None:
+    dependency = JUNIT_4_DEPENDENCY if junit4 else JUNIT_5_DEPENDENCY
+    junit = "4.12" if junit4 else JUNIT[version]
+    # JUnit 4 的老專案通常也使用較舊的 Surefire。
+    surefire = "2.22.2" if junit4 else "3.5.3"
     shutil.copy2(REPOSITORY / "mvnw", root / "mvnw")
     shutil.copytree(REPOSITORY / ".mvn", root / ".mvn")
     write(root / ".gitignore", "target/\nunit-test-worktrees/\n")
@@ -150,12 +158,11 @@ def create_project(root: Path, version: int) -> None:
   <groupId>example</groupId><artifactId>java-{version}</artifactId><version>1</version>
   <properties>{declared}<project.build.sourceEncoding>UTF-8</project.build.sourceEncoding></properties>
   <dependencies><dependency>
-    <groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId>
-    <version>{JUNIT[version]}</version><scope>test</scope>
+    {dependency}<version>{junit}</version><scope>test</scope>
   </dependency></dependencies>
   <build><plugins>
     <plugin><artifactId>maven-compiler-plugin</artifactId><version>3.13.0</version></plugin>
-    <plugin><artifactId>maven-surefire-plugin</artifactId><version>3.5.3</version></plugin>
+    <plugin><artifactId>maven-surefire-plugin</artifactId><version>{surefire}</version></plugin>
     <plugin>
       <groupId>org.jacoco</groupId><artifactId>jacoco-maven-plugin</artifactId>
       <version>{JACOCO[version]}</version>
@@ -178,7 +185,7 @@ def create_project(root: Path, version: int) -> None:
         subprocess.run([*git, *arguments], cwd=root, check=True)
 
 
-FEE_TEST = """package example;
+JUNIT_5_TEST = """package example;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -187,6 +194,17 @@ import org.junit.jupiter.api.Test;
 class FeeTest {
     @Test // UT-001
     void addsFee() { ASSERTIONS }
+}
+"""
+JUNIT_4_TEST = """package example;
+
+import static org.junit.Assert.assertEquals;
+
+import org.junit.Test;
+
+public class FeeTest {
+    @Test // UT-001
+    public void addsFee() { ASSERTIONS }
 }
 """
 STRONG = "assertEquals(15, new Fee().total(10)); assertEquals(5, new Fee().total(0)); assertEquals(0, new Fee().total(-5));"
@@ -198,12 +216,13 @@ WEAK = "new Fee().total(10);"
     "需要網路與各版 JDK；設定 JAVA_VERSIONS_TEST=1 執行",
 )
 class LtsProjectsTest(unittest.TestCase):
-    """各版本互相獨立，可用 -k java_<版本> 分開平行執行。"""
+    """各版本互相獨立，可用 -k <測試名稱> 分開平行執行。"""
 
-    def check(self, version: int) -> None:
+    def check(self, version: int, junit4: bool = False) -> None:
+        test_source = JUNIT_4_TEST if junit4 else JUNIT_5_TEST
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary).resolve()
-            create_project(root, version)
+            create_project(root, version, junit4)
             prepared = prepare(root, ["example.Fee"])
             self.assertEqual(prepared["java"]["jdk_version"], version)
             data = {
@@ -213,7 +232,7 @@ class LtsProjectsTest(unittest.TestCase):
             target = load_target(root, data)
             test_file = target.worktree / target.test_file
 
-            write(test_file, FEE_TEST.replace("ASSERTIONS", STRONG))
+            write(test_file, test_source.replace("ASSERTIONS", STRONG))
             result = validate(target, data)
             self.assertEqual(result["status"], "validation-passed", result)
             self.assertGreater(result["validation"]["mutation"]["total"], 0)
@@ -221,7 +240,7 @@ class LtsProjectsTest(unittest.TestCase):
                 "jacoco" in result["validation"]["java"], version in (11, 25)
             )
 
-            write(test_file, FEE_TEST.replace("ASSERTIONS", WEAK))
+            write(test_file, test_source.replace("ASSERTIONS", WEAK))
             self.assertEqual(validate(target, data)["status"], "mutation-survived")
 
     def test_java_8(self) -> None:
@@ -229,6 +248,12 @@ class LtsProjectsTest(unittest.TestCase):
 
     def test_java_11(self) -> None:
         self.check(11)
+
+    def test_junit4_java_8(self) -> None:
+        self.check(8, junit4=True)
+
+    def test_junit4_java_11(self) -> None:
+        self.check(11, junit4=True)
 
     def test_java_17(self) -> None:
         self.check(17)

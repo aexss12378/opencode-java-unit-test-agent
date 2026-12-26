@@ -70,6 +70,10 @@ public final class MutationTester {
     private static final long BASELINE_TIMEOUT_MILLIS = 120_000;
     private static final long MINIMUM_TIMEOUT_MILLIS = 10_000;
 
+    // 不輸出行號資訊，才能用位元組碼判斷兩個版本是否相同。
+    private static final List<String> OPTIONS =
+            Arrays.asList("-proc:none", "-nowarn", "-g:none", "-parameters");
+
     private static final Map<Tree.Kind, String> BOUNDARY = mapOf(
             Tree.Kind.LESS_THAN, "<=",
             Tree.Kind.LESS_THAN_EQUAL, "<",
@@ -246,9 +250,11 @@ public final class MutationTester {
         return process.exitValue() == 0 ? Outcome.SURVIVED : Outcome.KILLED;
     }
 
-    private static List<String> options(String classpath) {
-        // 不輸出行號資訊，才能用位元組碼判斷兩個版本是否相同。
-        return Arrays.asList("-classpath", classpath, "-proc:none", "-nowarn", "-g:none", "-parameters");
+    private static List<File> classpathFiles(String classpath) {
+        return Arrays.stream(classpath.split(File.pathSeparator))
+                .filter(entry -> !entry.isEmpty())
+                .map(File::new)
+                .collect(Collectors.toList());
     }
 
     private static JavaFileObject memorySource(String className, String source) {
@@ -268,9 +274,11 @@ public final class MutationTester {
         StringWriter messages = new StringWriter();
         try (StandardJavaFileManager files =
                      compiler.getStandardFileManager(null, null, StandardCharsets.UTF_8)) {
+            // Java 8 在呼叫 setLocation 後會忽略 -classpath 選項，因此兩者都直接設定。
+            files.setLocation(StandardLocation.CLASS_PATH, classpathFiles(classpath));
             files.setLocation(StandardLocation.CLASS_OUTPUT, Collections.singletonList(output.toFile()));
             boolean successful = compiler.getTask(
-                    messages, files, null, options(classpath), null,
+                    messages, files, null, OPTIONS, null,
                     Collections.singletonList(memorySource(className, source))
             ).call();
             return successful ? null : messages.toString().trim();
@@ -338,8 +346,11 @@ public final class MutationTester {
 
         List<Mutant> plan() throws IOException {
             JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
+            StandardJavaFileManager files =
+                    compiler.getStandardFileManager(null, null, StandardCharsets.UTF_8);
+            files.setLocation(StandardLocation.CLASS_PATH, classpathFiles(classpath));
             task = (JavacTask) compiler.getTask(
-                    new StringWriter(), null, null, options(classpath), null,
+                    new StringWriter(), files, null, OPTIONS, null,
                     Collections.singletonList(memorySource(targetClass, source))
             );
             unit = task.parse().iterator().next();
