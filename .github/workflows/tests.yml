@@ -29,6 +29,8 @@ jobs:
           cache: maven
       - name: Java 測試
         run: ./mvnw -B -ntp test
+      - name: 下載突變測試要用的 Lombok
+        run: ./mvnw -B -ntp dependency:3.8.1:get -Dartifact=org.projectlombok:lombok:1.18.46
       # 放在 Java 測試之後：突變測試的測試要用 Maven 下載好的 JUnit，沒有就會被略過。
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         if: ${{ !cancelled() }}
@@ -70,6 +72,7 @@ jobs:
           java-version: |
             ${{ matrix.java }}
             17
+          cache: maven
       - run: python3 .opencode/tests/test_java_environment.py -k ${{ matrix.test }}
         env:
           JAVA_VERSIONS_TEST: "1"

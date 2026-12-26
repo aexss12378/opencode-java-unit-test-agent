@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
@@ -14,6 +15,15 @@ from pathlib import Path
 
 MAVEN_TIMEOUT_SECONDS = 600
 PROBE_TIMEOUT_SECONDS = 30
+# 下載或網路問題的重試間隔（秒）。
+ENVIRONMENT_RETRY_DELAYS = (5, 20)
+ENVIRONMENT_PROBLEM = re.compile(
+    r"Failed to fetch|Failed to validate Maven distribution|^(?:curl|wget): "
+    r"|Could not transfer artifact|Connection (?:refused|reset|timed out)|(?:Read|connect) timed out"
+    r"|UnknownHostException|Unknown host|Temporary failure in name resolution"
+    r"|status(?: code)?: ?(?:429|5\d\d)|No space left on device",
+    re.MULTILINE | re.IGNORECASE,
+)
 # 3.2.0 仍可在舊版 Maven Wrapper 與 Java 8 執行；較新的版本需要 Maven 3.6.3 以上。
 EFFECTIVE_POM_GOAL = "org.apache.maven.plugins:maven-help-plugin:3.2.0:effective-pom"
 OLDEST_JAVA = 8
@@ -204,24 +214,40 @@ def read_effective_pom(path: Path) -> tuple[int | None, dict[tuple[str, str], st
     return required, versions_by_plugin
 
 
+def environment_problem(output: str) -> str | None:
+    """回傳第一行顯示環境問題的訊息；已經開始編譯測試時視為測試本身的問題。"""
+    if ".java:[" in output:
+        return None
+    return next(
+        (line.strip() for line in output.splitlines() if ENVIRONMENT_PROBLEM.search(line)),
+        None,
+    )
+
+
 def inspect_project(
     project: Path, java_home: Path, run: RunCommand
 ) -> tuple[int | None, dict[tuple[str, str], str]]:
     """由 Maven 展開 parent、profile 與屬性，避免自行猜測 pom.xml 的繼承結果。"""
     with tempfile.TemporaryDirectory(prefix="opencode-java-") as work:
         output = Path(work) / "effective-pom.xml"
-        result = run(
-            [
-                str(project / "mvnw"),
-                "-B",
-                "-N",
-                EFFECTIVE_POM_GOAL,
-                f"-Doutput={output}",
-            ],
-            cwd=project,
-            timeout=MAVEN_TIMEOUT_SECONDS,
-            env={**os.environ, "JAVA_HOME": str(java_home), "CI": "true", "TERM": "dumb"},
-        )
+        for delay in (*ENVIRONMENT_RETRY_DELAYS, None):
+            result = run(
+                [
+                    str(project / "mvnw"),
+                    "-B",
+                    "-N",
+                    EFFECTIVE_POM_GOAL,
+                    f"-Doutput={output}",
+                ],
+                cwd=project,
+                timeout=MAVEN_TIMEOUT_SECONDS,
+                env={**os.environ, "JAVA_HOME": str(java_home), "CI": "true", "TERM": "dumb"},
+            )
+            problem = environment_problem(result.stdout + "\n" + result.stderr)
+            # 124 是逾時、130 是取消，都不重試。
+            if result.returncode in (0, 124, 130) or problem is None or delay is None:
+                break
+            time.sleep(delay)
         if result.returncode != 0:
             detail = (result.stdout + result.stderr).strip()[-2_000:]
             raise JavaEnvironmentError(f"無法由 Maven 取得專案的 Java 版本：{detail}")
