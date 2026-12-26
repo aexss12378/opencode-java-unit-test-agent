@@ -16,10 +16,10 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from apply_javadocs import ApplyError, check_encoding, normalize_javadoc
+from apply_javadocs import check_encoding, normalize_javadoc
 from javadoc_parts import open_part, part_problems, save_part
 from javadoc_style import StyleError
-from validate_javadocs import ValidationError
+from javadoc_worktree import JavadocError
 
 
 def submit(repo: Path, payload: dict[str, Any]) -> dict[str, Any]:
@@ -28,7 +28,7 @@ def submit(repo: Path, payload: dict[str, Any]) -> dict[str, Any]:
     )
     failure = payload.get("failure") or ""
     if not isinstance(failure, str):
-        raise ValidationError("failure 必須是字串")
+        raise JavadocError("failure 必須是字串")
     if failure.strip():
         result["status"], result["message"] = "failed", failure.strip()
         save_part(repo, state, large.path, number, result)
@@ -43,16 +43,16 @@ def submit(repo: Path, payload: dict[str, Any]) -> dict[str, Any]:
     ):
         items = payload.get(field) or []
         if not isinstance(items, list):
-            raise ValidationError(f"{field} 必須是陣列")
+            raise JavadocError(f"{field} 必須是陣列")
         for item in items:
             key = "javadoc" if field == "changes" else "reason"
             if not isinstance(item, dict) or not isinstance(item.get(key), str):
-                raise ValidationError(f"{field} 的每一項都要有 line、name 與 {key}")
+                raise JavadocError(f"{field} 的每一項都要有 line、name 與 {key}")
             line, name = item.get("line"), item.get("name")
             if not isinstance(line, int) or not isinstance(name, str):
-                raise ValidationError(f"{field} 的每一項都要有 line、name 與 {key}")
+                raise JavadocError(f"{field} 的每一項都要有 line、name 與 {key}")
             if (line, name) not in ordinals:
-                raise ValidationError(f"{name}@{line} 不是這一份要處理的宣告")
+                raise JavadocError(f"{name}@{line} 不是這一份要處理的宣告")
             ordinal = ordinals[line, name]
             if field == "changes":
                 check_encoding(item[key], large.codec)
@@ -76,11 +76,9 @@ def main() -> int:
     try:
         payload = json.load(sys.stdin)
         if not isinstance(payload, dict):
-            raise ValidationError("輸入必須是 JSON 物件")
+            raise JavadocError("輸入必須是 JSON 物件")
         result = submit(arguments.repo.resolve(), payload)
-    except (
-        ApplyError, ValidationError, StyleError, json.JSONDecodeError, OSError
-    ) as error:
+    except (JavadocError, StyleError, json.JSONDecodeError, OSError) as error:
         result = {"status": "rejected", "message": str(error)}
     print(json.dumps(result, ensure_ascii=False))
     return 0

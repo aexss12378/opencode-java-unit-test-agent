@@ -18,15 +18,14 @@ from unittest.mock import patch
 TOOLS = Path(__file__).resolve().parents[1] / "tools"
 sys.path.insert(0, str(TOOLS))
 
-from apply_javadocs import ApplyError, apply, scan as apply_scan, without_javadocs
+from apply_javadocs import apply
+from javadoc_declarations import scan, strip_javadocs
 from javadoc_fixtures import style_tool
-from prepare_javadoc_workspace import PrepareError, java_files, prepare
+from javadoc_worktree import JavadocError
+from prepare_javadoc_workspace import java_files, prepare
 from publish_javadocs import pr_body, publish
 from pull_request_platforms import GitHubPublisher
-from validate_javadocs import (
-    scan as validation_scan,
-    validate,
-)
+from validate_javadocs import validate
 
 
 def command(*arguments: str, cwd: Path) -> str:
@@ -121,12 +120,12 @@ class JavadocToolsTest(unittest.TestCase):
             b"  private void hidden() {}\n"
             b"}\n"
         )
-        declarations = validation_scan(source, "src/main/java/example/Box.java")
+        declarations = scan(source, "src/main/java/example/Box.java")
         self.assertTrue(next(item for item in declarations if item.name == "Box").visible)
         self.assertTrue(next(item for item in declarations if item.name == "get").visible)
         self.assertFalse(next(item for item in declarations if item.name == "hidden").visible)
 
-    def test_scanners_report_the_declaration_name_line_after_annotations(self) -> None:
+    def test_scan_reports_the_declaration_name_line_after_annotations(self) -> None:
         source = (
             b"@Deprecated\n"
             b"public class Sample {\n"
@@ -134,14 +133,11 @@ class JavadocToolsTest(unittest.TestCase):
             b"  public void run() {}\n"
             b"}\n"
         )
-        for scanner in (apply_scan, validation_scan):
-            with self.subTest(scanner=scanner.__module__):
-                by_name = {
-                    item.name: item
-                    for item in scanner(source, "src/main/java/example/Sample.java")
-                }
-                self.assertEqual(by_name["Sample"].line, 2)
-                self.assertEqual(by_name["run"].line, 4)
+        by_name = {
+            item.name: item for item in scan(source, "src/main/java/example/Sample.java")
+        }
+        self.assertEqual(by_name["Sample"].line, 2)
+        self.assertEqual(by_name["run"].line, 4)
 
     def test_git_lists_root_and_module_standard_java_paths(self) -> None:
         temporary, repo = self.make_repo()
@@ -163,10 +159,10 @@ class JavadocToolsTest(unittest.TestCase):
         source_path = repo / worktree_name / path
         before = source_path.read_bytes()
         declaration = next(
-            item for item in apply_scan(before, path) if item.name == "Sample"
+            item for item in scan(before, path) if item.name == "Sample"
         )
         for invalid in ("/** wrapped */", "Summary.\n * stray marker"):
-            with self.subTest(invalid=invalid), self.assertRaises(ApplyError):
+            with self.subTest(invalid=invalid), self.assertRaises(JavadocError):
                 apply(
                     repo,
                     {
@@ -190,7 +186,7 @@ class JavadocToolsTest(unittest.TestCase):
         with patch("java_environment.installed_jdks", lambda: iter(jdks)):
             prepared = prepare(repo, {"target_path": "src/main/java/example/Sample.java"})
             source = repo / prepared["worktree"] / prepared["files"][0]["path"]
-            declarations = apply_scan(source.read_bytes(), prepared["files"][0]["path"])
+            declarations = scan(source.read_bytes(), prepared["files"][0]["path"])
             texts = {
                 "Sample": "A sample.\n\n@param <T> value type",
                 "greet": "Returns the name.\n\n@param name the name\n@return the name\n"
@@ -225,7 +221,7 @@ class JavadocToolsTest(unittest.TestCase):
         jdks = [(21, Path("/jdk-21")), (17, Path("/jdk-17"))]
         with (
             patch("java_environment.installed_jdks", lambda: iter(jdks)),
-            self.assertRaisesRegex(PrepareError, "需要 JDK 11，但本機只找到 JDK 17、21"),
+            self.assertRaisesRegex(JavadocError, "需要 JDK 11，但本機只找到 JDK 17、21"),
         ):
             prepare(repo, {})
         self.assertEqual(list((repo / "javadoc-worktrees").iterdir()), [])
@@ -240,10 +236,10 @@ class JavadocToolsTest(unittest.TestCase):
         worktree = repo / worktree_name
         before = (worktree / path).read_bytes()
         by_name = {
-            item.name: item for item in apply_scan(before, path)
+            item.name: item for item in scan(before, path)
         }
 
-        with self.assertRaises(ApplyError):
+        with self.assertRaises(JavadocError):
             apply(
                 repo,
                 {
@@ -284,8 +280,8 @@ class JavadocToolsTest(unittest.TestCase):
         self.assertTrue(result["changed"])
         after = (worktree / path).read_bytes()
         self.assertEqual(
-            without_javadocs(before, path),
-            without_javadocs(after, path),
+            strip_javadocs(before, path),
+            strip_javadocs(after, path),
         )
         validation = validate(
             repo,
@@ -322,7 +318,7 @@ class JavadocToolsTest(unittest.TestCase):
         path = prepared["files"][0]["path"]
         declaration = next(
             item
-            for item in apply_scan((repo / worktree_name / path).read_bytes(), path)
+            for item in scan((repo / worktree_name / path).read_bytes(), path)
             if item.name == "Sample"
         )
         apply(
@@ -359,7 +355,7 @@ class JavadocToolsTest(unittest.TestCase):
         path = prepared["files"][0]["path"]
         declarations = [
             item
-            for item in validation_scan((repo / worktree_name / path).read_bytes(), path)
+            for item in scan((repo / worktree_name / path).read_bytes(), path)
             if item.visible
         ]
         blocked = [

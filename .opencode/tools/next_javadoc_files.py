@@ -18,14 +18,9 @@ from typing import Any
 
 from java_parts import ready
 from javadoc_parts import assemble, load_large_file, load_part, save_part
+from javadoc_worktree import JavadocError, load_state, resolve_worktree, save_state
 from submit_javadoc import save_outcome
-from validate_javadocs import (
-    ValidationError,
-    load_outcomes,
-    load_state,
-    resolve_worktree,
-    save_state,
-)
+from validate_javadocs import load_outcomes
 
 # Claude Code 預設最多同時執行 10 個工具，一批超過這個數量也只會排隊。
 BATCH_SIZE = 10
@@ -36,10 +31,10 @@ MAX_DISPATCHES = 2
 def next_files(repo: Path, payload: dict[str, Any]) -> dict[str, Any]:
     worktree_name = payload.get("worktree")
     if not isinstance(worktree_name, str):
-        raise ValidationError("worktree 必須是字串")
+        raise JavadocError("worktree 必須是字串")
     state = load_state(repo, worktree_name)
     if state["status"] != "prepared":
-        raise ValidationError("這次執行已經驗證過，不能再派工")
+        raise JavadocError("這次執行已經驗證過，不能再派工")
 
     dispatches = state.setdefault("dispatches", {})
     reported = {outcome["path"] for outcome in load_outcomes(repo, state)}
@@ -109,9 +104,9 @@ def main() -> int:
     try:
         payload = json.load(sys.stdin)
         if not isinstance(payload, dict):
-            raise ValidationError("輸入必須是 JSON 物件")
+            raise JavadocError("輸入必須是 JSON 物件")
         result = next_files(arguments.repo.resolve(), payload)
-    except (ValidationError, json.JSONDecodeError, OSError) as error:
+    except (JavadocError, json.JSONDecodeError, OSError) as error:
         result = {"status": "rejected", "message": str(error)}
     print(json.dumps(result, ensure_ascii=False))
     return 0

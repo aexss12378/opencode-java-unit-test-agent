@@ -16,12 +16,14 @@ sys.path[:0] = [str(ROOT / ".opencode/tools"), str(ROOT / ".opencode/tests")]
 
 import test_javadoc_tools
 from java_parts import MAX_CHARACTERS, size
+from javadoc_declarations import strip_javadocs
 from javadoc_fixtures import style_tool
+from javadoc_worktree import JavadocError
 from next_javadoc_files import MAX_DISPATCHES, next_files
 from prepare_javadoc_workspace import prepare
 from read_javadoc_part import read
 from submit_javadoc_part import submit
-from validate_javadocs import ValidationError, strip_javadocs, validate
+from validate_javadocs import validate
 
 BIG = "src/main/java/example/Big.java"
 
@@ -120,10 +122,10 @@ def test_problems_use_original_lines_and_drafts_are_kept(worktree: tuple[Path, s
     assert re.findall(r"\w+@\d+", first["message"]) == [f"{items[-1][0]}@{items[-1][1]}"]
     again = read(repo, part)["brief"]
     assert f"{items[0][0]}@{items[0][1]}" in again.split("已交")[1]
-    with pytest.raises(ValidationError, match="不是這一份"):
+    with pytest.raises(JavadocError, match="不是這一份"):
         submit(repo, {**part, "changes": changes([("step999", 1)])})
     assert submit(repo, {**part, "changes": changes(items[-1:])}) == {"status": "recorded"}
-    with pytest.raises(ValidationError, match="已有結果"):
+    with pytest.raises(JavadocError, match="已有結果"):
         read(repo, part)
 
 
@@ -167,5 +169,5 @@ def test_small_files_keep_the_whole_file_flow(worktree: tuple[Path, str]) -> Non
     small = "src/main/java/example/Sample.java"
     name = prepare(repo, {"target_path": small})["worktree"]
     assert next_files(repo, {"worktree": name})["prompts"] == [f"worktree: {name}\npath: {small}"]
-    with pytest.raises(ValidationError, match="沒有分份"):
+    with pytest.raises(JavadocError, match="沒有分份"):
         read(repo, {"worktree": name, "path": small, "part": 1})

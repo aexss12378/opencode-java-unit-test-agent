@@ -12,7 +12,7 @@ sys.path.insert(0, str(ROOT / ".opencode/tools"))
 
 from java_environment import JavaEnvironment, installed_jdks
 from javadoc_style import prepare_style_tool
-from validate_javadocs import run_command
+from javadoc_worktree import run_command
 
 if TYPE_CHECKING:
     from javadoc_records import StyleTool

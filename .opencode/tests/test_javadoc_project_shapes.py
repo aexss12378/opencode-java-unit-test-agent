@@ -14,10 +14,11 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / ".opencode/tools"), str(ROOT / ".opencode/tests")]
 
-from apply_javadocs import ApplyError, apply
+from apply_javadocs import apply
+from javadoc_worktree import JavadocError
 from maven_layout import source_codec
 from next_javadoc_files import next_files
-from prepare_javadoc_workspace import PrepareError, prepare
+from prepare_javadoc_workspace import prepare
 from read_javadoc_part import read
 from submit_javadoc_part import submit
 from test_project_shapes import FEE, GIT, pom, write
@@ -123,7 +124,7 @@ def test_only_unsupported_projects_stop_with_the_reason(repo: Path) -> None:
     write(repo / "pom.xml", pom("broken"))
     write(repo / "src/main/java/example/Broken.java", "class Broken { Missing missing; }\n")
     commit(repo)
-    with pytest.raises(PrepareError, match=r"Broken\.java"):
+    with pytest.raises(JavadocError, match=r"Broken\.java"):
         prepare(repo, {})
 
 
@@ -173,7 +174,7 @@ def test_big5_source_keeps_its_encoding(repo: Path) -> None:
     assert "part: 1" in next_files(repo, {"worktree": prepared["worktree"]})["prompts"][0]
     assert "許功蓋" in str(read(repo, {**target, "part": 1}))
     changes = declarations(source)
-    with pytest.raises(ApplyError, match="沒有「😀」這個字"):
+    with pytest.raises(JavadocError, match="沒有「😀」這個字"):
         submit(
             repo,
             {**target, "part": 1, "changes": [{**changes[0], "javadoc": "手續費 😀。"}, *changes[1:]]},

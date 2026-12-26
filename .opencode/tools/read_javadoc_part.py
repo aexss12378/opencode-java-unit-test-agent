@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from javadoc_parts import brief, open_part
-from validate_javadocs import ValidationError
+from javadoc_worktree import JavadocError
 
 
 def read(repo: Path, payload: dict[str, Any]) -> dict[str, Any]:
@@ -34,9 +34,9 @@ def main() -> int:
     try:
         payload = json.load(sys.stdin)
         if not isinstance(payload, dict):
-            raise ValidationError("輸入必須是 JSON 物件")
+            raise JavadocError("輸入必須是 JSON 物件")
         result = read(arguments.repo.resolve(), payload)
-    except (ValidationError, json.JSONDecodeError, OSError) as error:
+    except (JavadocError, json.JSONDecodeError, OSError) as error:
         result = {"status": "rejected", "message": str(error)}
     print(json.dumps(result, ensure_ascii=False))
     return 0

@@ -10,9 +10,11 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 
+from javadoc_declarations import scan
 from javadoc_fixtures import style_tool
 from javadoc_style import StyleError, check_style
-from validate_javadocs import run_command, scan, style_problems
+from javadoc_worktree import run_command
+from validate_javadocs import style_problems
 
 # 每行最後的「// 問題」是預期的訊息片段；沒有標的行不得有問題。
 SAMPLE = """\
