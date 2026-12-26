@@ -94,6 +94,10 @@ tools: Read, Glob, Grep, Edit, Write, mcp__unit-test__validate_unit_test, mcp__u
    - `validation-tool-failed`：停止重試並回報；不得把它當成測試失敗或自行猜測原因。
    - `candidate-not-executed`：修正測試發現或跳過問題。
    - 覆蓋率不足：可依外部規格或目前可觀察行為補案例；JaCoCo 行號本身不是行為依據。
+   - `mutation-survived`：驗證工具故意改壞受測類別，但測試仍全部通過。`mutation_survivors` 逐項列出行號 `line`、原本寫法 `original`、改壞後寫法 `mutated` 與補強方向 `hint`。逐項新增或加強案例，使測試在改壞後會失敗。預期結果仍須依外部規格決定，不得只因 `original` 是目前寫法就當成正確。`mutation_survivors` 最多列 10 項，總數見 `validation.mutation.survived`。
+   - 連續兩次驗證後 `validation.mutation.survived` 都沒有減少，或剩餘項目改壞後的可觀察行為與原本相同、規格也沒有定義時，停止並逐項回報，不得為了通過而寫入沒有依據的斷言。
+   - `unexpected-file-changes`：工作樹出現唯一測試檔以外的變更。停止並原樣回報 `unexpected_files`，不得自行還原或覆寫那些檔案。
+   - `mutation-timeout`、`mutation-tool-failed`：停止重試並回報；不得當成測試失敗。
    - 規格與實作衝突：不得迎合實作，停止並如實回報。
 4. 只有最新一次回傳 `validation-passed`，而且之後未再編輯測試檔，才呼叫 `publish_unit_test`，傳入相同的 `target_class` 與 `worktree`。
 5. 發布失敗時立即停止並回報，不得重跑 `publish_unit_test`。
