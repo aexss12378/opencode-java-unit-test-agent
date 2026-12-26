@@ -29,6 +29,7 @@ from typing import Any
 
 import tree_sitter_java
 from tree_sitter import Language, Node, Parser
+from read_unit_test_specs import forget_reading
 from unit_test_plan import (
     BLOCKED,
     EXCLUDED,
@@ -583,6 +584,7 @@ def rank(repo: Path, request: dict[str, Any]) -> dict[str, Any]:
         changed = changed_sources(repo, changed_since)
         pool = [t for t in pool if t.source.as_posix() in changed]
 
+    forget_reading(repo)
     plan = read_plan(repo)
     requested = {t.name for t in named}
     in_scope = requested | {t.name for t in pool}

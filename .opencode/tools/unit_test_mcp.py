@@ -161,6 +161,15 @@ class WorkspaceTarget(Input):
     brief: Brief
 
 
+class UnusedSpec(Input):
+    path: str = Field(min_length=1, max_length=300, description="規格檔相對路徑")
+    reason: str = Field(
+        min_length=10,
+        max_length=200,
+        description="看過內容後，說明它寫的是什麼，以及為什麼和這批型別無關",
+    )
+
+
 server = MCPServer("unit-test")
 
 
@@ -204,13 +213,28 @@ async def plan_unit_tests(
 
 
 @server.tool(structured_output=False)
+async def read_unit_test_specs(
+    part: Annotated[int, Field(ge=1, description="第幾部分，從 1 開始")],
+) -> str:
+    """讀全部規格文件的其中一部分，附行號。unread_parts 要讀到清空，才能派工。"""
+    return await run_backend("read_unit_test_specs.py", {"part": part})
+
+
+@server.tool(structured_output=False)
 async def prepare_unit_test_workspaces(
     targets: Annotated[list[WorkspaceTarget], Field(min_length=1, max_length=10)],
+    unused_specs: Annotated[
+        list[UnusedSpec],
+        Field(description="這批沒有任何規則引用的規格，逐份說明；全部都有引用就傳空陣列"),
+    ],
 ) -> str:
     """為計畫中的一批目標各建立一個 detached Git worktree，並存入任務單；不建立分支、不驗證或發布測試。"""
     return await run_backend(
         "prepare_unit_test_workspaces.py",
-        {"targets": [target.model_dump() for target in targets]},
+        {
+            "targets": [target.model_dump() for target in targets],
+            "unused_specs": [item.model_dump() for item in unused_specs],
+        },
     )
 
 
