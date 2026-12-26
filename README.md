@@ -19,7 +19,7 @@ AI 說「寫好了」不算數，要通過程式檢查才會開 PR。`/unit-test
 
 這個儲存庫已經裝好，可以直接試。要用在自己的專案：
 
-1. 確認專案根目錄有 `pom.xml` 和可執行的 `mvnw`。沒有 `mvnw` 時執行 `mvn wrapper:wrapper`。
+1. 確認是 Maven 專案，`pom.xml` 可以在子資料夾。專案沒有 `mvnw` 時，電腦要先裝好 `mvn`。
 2. 把 `.claude/`、`.opencode/` 和 `.mcp.json` 複製到專案根目錄。專案原本就有 `.claude/settings.json` 或 `.mcp.json` 時，要合併內容，不要覆蓋。
 3. 在 `.gitignore` 加上 `unit-test-worktrees/` 和 `javadoc-worktrees/`。
 4. 提交並推送到遠端。

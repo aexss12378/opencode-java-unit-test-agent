@@ -19,9 +19,8 @@ TOOLS = Path(__file__).resolve().parents[1] / "tools"
 sys.path.insert(0, str(TOOLS))
 
 from apply_javadocs import ApplyError, apply, scan as apply_scan, without_javadocs
-from java_environment import JavaEnvironmentError
 from javadoc_fixtures import style_tool
-from prepare_javadoc_workspace import java_files, prepare
+from prepare_javadoc_workspace import PrepareError, java_files, prepare
 from publish_javadocs import pr_body, publish
 from pull_request_platforms import GitHubPublisher
 from validate_javadocs import (
@@ -190,12 +189,30 @@ class JavadocToolsTest(unittest.TestCase):
         jdks = [(21, Path("/jdk-21")), (11, Path("/jdk-11"))]
         with patch("java_environment.installed_jdks", lambda: iter(jdks)):
             prepared = prepare(repo, {"target_path": "src/main/java/example/Sample.java"})
+            source = repo / prepared["worktree"] / prepared["files"][0]["path"]
+            declarations = apply_scan(source.read_bytes(), prepared["files"][0]["path"])
+            texts = {
+                "Sample": "A sample.\n\n@param <T> value type",
+                "greet": "Returns the name.\n\n@param name the name\n@return the name\n"
+                "@throws IllegalArgumentException never",
+            }
+            apply(
+                repo,
+                {
+                    "worktree": prepared["worktree"],
+                    "path": prepared["files"][0]["path"],
+                    "changes": [
+                        {"line": item.line, "name": item.name, "javadoc": texts[item.name]}
+                        for item in declarations
+                    ],
+                },
+            )
             result = validate(
                 repo,
                 {
                     "worktree": prepared["worktree"],
                     "file_results": [
-                        {"path": item["path"], "status": "failed"} for item in prepared["files"]
+                        {"path": item["path"], "status": "completed"} for item in prepared["files"]
                     ],
                 },
             )
@@ -208,7 +225,7 @@ class JavadocToolsTest(unittest.TestCase):
         jdks = [(21, Path("/jdk-21")), (17, Path("/jdk-17"))]
         with (
             patch("java_environment.installed_jdks", lambda: iter(jdks)),
-            self.assertRaisesRegex(JavaEnvironmentError, "需要 JDK 11，但本機只找到 JDK 17、21"),
+            self.assertRaisesRegex(PrepareError, "需要 JDK 11，但本機只找到 JDK 17、21"),
         ):
             prepare(repo, {})
         self.assertEqual(list((repo / "javadoc-worktrees").iterdir()), [])

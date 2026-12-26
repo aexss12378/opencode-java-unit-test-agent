@@ -24,6 +24,7 @@ from typing import Any
 
 import tree_sitter_java
 from javadoc_records import State
+from maven_layout import source_codec
 from tree_sitter import Language, Node, Parser
 
 DECLARATIONS = {
@@ -273,6 +274,17 @@ def normalize_javadoc(value: str) -> str:
     return body
 
 
+def check_encoding(value: str, codec: str) -> None:
+    try:
+        value.encode(codec)
+    except UnicodeEncodeError as error:
+        character = value[error.start]
+        raise ApplyError(
+            f"專案的原始碼編碼（{codec}）沒有「{character}」這個字，"
+            f"請改用其他寫法或 HTML 實體 &#x{ord(character):X};"
+        ) from error
+
+
 def indentation_at(source: bytes, offset: int) -> bytes:
     indentation = source[source.rfind(b"\n", 0, offset) + 1 : offset]
     if indentation.strip(b" \t"):
@@ -327,10 +339,15 @@ def apply(repo: Path, payload: dict[str, Any]) -> dict[str, Any]:
     source_path = worktree / path
     if source_path.is_symlink() or not source_path.is_file():
         raise ApplyError("目標 Java 檔案不存在或是符號連結")
-    source = source_path.read_bytes()
-    if without_javadocs(source, path) != without_javadocs(
-        git_blob(worktree, state["base_sha"], path), path
-    ):
+    content = source_path.read_bytes()
+    base = git_blob(worktree, state["base_sha"], path)
+    codec = source_codec(content, source_path)
+    try:
+        source = content.decode(codec).encode()
+        original = base.decode(source_codec(base, source_path)).encode()
+    except UnicodeError as error:
+        raise ApplyError(f"無法以 {codec} 讀取 {path}") from error
+    if without_javadocs(source, path) != without_javadocs(original, path):
         raise ApplyError("檔案含 Javadoc 以外的變更")
 
     declarations = scan(source, path)
@@ -348,6 +365,7 @@ def apply(repo: Path, payload: dict[str, Any]) -> dict[str, Any]:
         matches = [item for item in declarations if item.line == line and item.name == name]
         if len(matches) != 1:
             raise ApplyError(f"無法唯一找到第 {line} 行的宣告 {name}")
+        check_encoding(body, codec)
         replacements.append((matches[0], body))
 
     updated = replace_javadocs(source, replacements)
@@ -357,7 +375,7 @@ def apply(repo: Path, payload: dict[str, Any]) -> dict[str, Any]:
     try:
         with os.fdopen(descriptor, "wb") as stream:
             os.fchmod(stream.fileno(), source_path.stat().st_mode & 0o777)
-            stream.write(updated)
+            stream.write(updated.decode().encode(codec))
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, source_path)
