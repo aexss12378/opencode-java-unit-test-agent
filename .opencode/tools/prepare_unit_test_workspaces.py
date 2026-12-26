@@ -14,6 +14,8 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from java_environment import JavaEnvironmentError, resolve_java
+
 GIT_TIMEOUT_SECONDS = 120
 WORKTREE_DIRECTORY = "unit-test-worktrees"
 
@@ -43,6 +45,8 @@ def run_command(
     command: list[str],
     *,
     cwd: Path,
+    timeout: int = GIT_TIMEOUT_SECONDS,
+    env: dict[str, str] | None = None,
     allow_cancelled: bool = False,
 ) -> subprocess.CompletedProcess[str]:
     global _ACTIVE_PROCESS
@@ -57,6 +61,7 @@ def run_command(
             text=True,
             encoding="utf-8",
             errors="replace",
+            env=env,
             start_new_session=True,
         )
     except FileNotFoundError as exc:
@@ -64,7 +69,7 @@ def run_command(
     _ACTIVE_PROCESS = process
     try:
         try:
-            stdout, stderr = process.communicate(timeout=GIT_TIMEOUT_SECONDS)
+            stdout, stderr = process.communicate(timeout=timeout)
             return_code = process.returncode
         except subprocess.TimeoutExpired:
             terminate_process(process)
@@ -148,6 +153,9 @@ def prepare(repo: Path, targets: list[str]) -> dict[str, Any]:
     if ignored.returncode != 0:
         raise RequestError(f".gitignore 必須排除 {WORKTREE_DIRECTORY}/")
 
+    # 缺少 JDK 時在這裡就停止，不要等子代理寫完測試才發現無法驗證。
+    java = resolve_java(repo, run_command)
+
     root = repo / WORKTREE_DIRECTORY
     planned = [
         (target_class, *worktree_path(repo, target_class))
@@ -183,6 +191,7 @@ def prepare(repo: Path, targets: list[str]) -> dict[str, Any]:
         raise
 
     return {
+        "java": java.summary(),
         "worktrees": [
             {"target_class": target_class, "worktree": relative}
             for target_class, _, relative in planned
@@ -199,7 +208,7 @@ def main() -> int:
     try:
         result = prepare(repo_root(args.repo), read_targets())
         successful = True
-    except (RequestError, OSError, UnicodeError) as exc:
+    except (RequestError, JavaEnvironmentError, OSError, UnicodeError) as exc:
         result = {
             "status": "cancelled" if _CANCEL_REQUESTED else "preparation-failed",
             "message": str(exc),

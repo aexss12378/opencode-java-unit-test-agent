@@ -69,6 +69,24 @@
 
 有外部規格時以規格為準；沒有時依目前可觀察行為建立測試，但不得宣稱已驗證商業規則。外部規格彼此矛盾或與實作衝突時停止該 Service 並回報。流程不會自行合併 PR，所有工作樹都會保留供工程師檢查。
 
+## 支援的 Java 版本
+
+單元測試流程支援受測專案使用 Java 8、11、17、21、25（目前的 LTS 版本）：
+
+- 由 Maven 展開 `pom.xml`（含 parent 與 profile）後，讀取專案宣告的 Java 版本，再使用本機相同版本的 JDK 編譯、測試與做突變測試。
+- 會依序尋找 `JAVA_HOME`、`PATH`、`JAVA_HOME_<版本>_*` 環境變數，以及 Linux、macOS、Homebrew、SDKMAN 與 IntelliJ 的常見安裝位置。
+- 找不到相同版本時，在建立工作樹之前就停止，並說明缺哪一版。不會自動改用其他版本，也不會自動安裝。
+- 專案沒有宣告 Java 版本時，使用目前的 JDK。
+- 專案的 JaCoCo 太舊、無法分析所用的 JDK 時，只在驗證用的暫存 POM 換成最低可用版本，不會修改專案的 `pom.xml`；驗證結果的 `validation.java.jacoco` 會列出兩個版本。
+
+有些專案宣告的版本和建置用的 JDK 不同，例如產出給 Java 8 使用、但以 JDK 17 建置。這時在該專案指定 JDK 路徑：
+
+```bash
+git config opencode.javaHome /path/to/jdk-17
+```
+
+這個設定只存在本機的 `.git/config`，不會被提交。Lombok、Mockito 等套件是否支援所用的 JDK，仍由專案自己的版本決定。Javadoc 流程（`/javadoc`）沒有這項功能，仍使用 `JAVA_HOME`。
+
 ## 支援的 Git 平台
 
 單元測試的發布工具（`publish_unit_test`）依 remote 主機名稱自動選擇平台，並使用該平台的官方 CLI。執行前需自行安裝並登入：

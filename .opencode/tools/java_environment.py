@@ -1,0 +1,261 @@
+"""判斷受測專案需要的 Java 版本，並在本機找出對應的 JDK。"""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import xml.etree.ElementTree as ET
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
+from pathlib import Path
+
+MAVEN_TIMEOUT_SECONDS = 600
+PROBE_TIMEOUT_SECONDS = 30
+# 3.2.0 仍可在舊版 Maven Wrapper 與 Java 8 執行；較新的版本需要 Maven 3.6.3 以上。
+EFFECTIVE_POM_GOAL = "org.apache.maven.plugins:maven-help-plugin:3.2.0:effective-pom"
+OLDEST_JAVA = 8
+JAVA_HOME_SETTING = "opencode.javaHome"
+# JaCoCo 官方宣布正式支援各 Java 版本的最早版本：https://www.jacoco.org/jacoco/trunk/doc/changes.html
+JACOCO_MINIMUM = {
+    9: "0.8.0",
+    10: "0.8.1",
+    11: "0.8.3",
+    17: "0.8.8",
+    21: "0.8.11",
+    25: "0.8.14",
+    26: "0.8.15",
+}
+JDK_LOCATIONS = (
+    "/usr/lib/jvm/*",
+    "/usr/java/*",
+    "/opt/java/*",
+    "/Library/Java/JavaVirtualMachines/*/Contents/Home",
+    "/opt/homebrew/opt/openjdk*/libexec/openjdk.jdk/Contents/Home",
+    "/usr/local/opt/openjdk*/libexec/openjdk.jdk/Contents/Home",
+    "~/Library/Java/JavaVirtualMachines/*/Contents/Home",
+    "~/.sdkman/candidates/java/*",
+    "~/.jdks/*",
+)
+
+RunCommand = Callable[..., "subprocess.CompletedProcess[str]"]
+
+
+class JavaEnvironmentError(RuntimeError):
+    """可安全回傳給代理的 Java 環境錯誤。"""
+
+
+@dataclass(frozen=True)
+class JavaEnvironment:
+    home: Path
+    version: int
+    # 專案沒有宣告 Java 版本時為 None。
+    required: int | None
+    jacoco_version: str | None
+
+    @property
+    def jacoco_upgrade(self) -> str | None:
+        """專案的 JaCoCo 太舊、無法分析這版 JDK 時，回傳最低可用版本。"""
+        minimum = jacoco_minimum(self.version)
+        if self.jacoco_version is None or minimum is None:
+            return None
+        return minimum if _numbers(self.jacoco_version) < _numbers(minimum) else None
+
+    def variables(self) -> dict[str, str]:
+        return {**os.environ, "JAVA_HOME": str(self.home), "CI": "true", "TERM": "dumb"}
+
+    def summary(self) -> dict[str, object]:
+        result: dict[str, object] = {
+            "required_version": self.required,
+            "jdk_version": self.version,
+            "java_home": str(self.home),
+        }
+        if self.jacoco_upgrade:
+            result["jacoco"] = {
+                "project_version": self.jacoco_version,
+                "validation_version": self.jacoco_upgrade,
+            }
+        return result
+
+
+def _numbers(version: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in re.findall(r"\d+", version)[:3])
+
+
+def jacoco_minimum(java_version: int) -> str | None:
+    if java_version <= OLDEST_JAVA:
+        return None
+    known = [version for version in JACOCO_MINIMUM if version >= java_version]
+    return JACOCO_MINIMUM[min(known, default=max(JACOCO_MINIMUM))]
+
+
+def parse_java_version(value: str | None) -> int | None:
+    match = re.fullmatch(r"(?:1\.)?(\d+)", (value or "").strip())
+    return int(match.group(1)) if match else None
+
+
+def jdk_version(home: Path) -> int | None:
+    """以 javac 確認這是可編譯的 JDK，而不是只有執行環境的 JRE。"""
+    javac = home / "bin/javac"
+    if not javac.is_file():
+        return None
+    try:
+        result = subprocess.run(
+            [str(javac), "-version"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=PROBE_TIMEOUT_SECONDS,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    # Java 8 把版本寫到 stderr，之後的版本寫到 stdout。
+    match = re.search(r"^javac (?:1\.)?(\d+)", result.stdout + "\n" + result.stderr, re.MULTILINE)
+    return int(match.group(1)) if match else None
+
+
+def installed_jdks() -> Iterator[tuple[int, Path]]:
+    """依序列出本機的 JDK；目前使用中的 JDK 排在最前面。"""
+    candidates: list[Path] = []
+    if os.environ.get("JAVA_HOME"):
+        candidates.append(Path(os.environ["JAVA_HOME"]))
+    javac = shutil.which("javac")
+    if javac:
+        candidates.append(Path(javac).resolve().parents[1])
+    # GitHub Actions 等環境以 JAVA_HOME_17_X64 之類的變數列出各版 JDK。
+    candidates += [
+        Path(value)
+        for name, value in sorted(os.environ.items())
+        if re.fullmatch(r"JAVA_HOME_\d+.*", name) and value
+    ]
+    for pattern in JDK_LOCATIONS:
+        location = Path(pattern).expanduser()
+        candidates += sorted(Path(location.anchor).glob(str(location.relative_to(location.anchor))))
+
+    seen: set[Path] = set()
+    for candidate in candidates:
+        resolved = candidate.resolve()
+        # macOS 的 /usr/bin/javac 是轉接程式，解析後不是 JDK 目錄，會在版本檢查時排除。
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        version = jdk_version(resolved)
+        if version is not None:
+            yield version, resolved
+
+
+def _child(node: ET.Element | None, name: str) -> ET.Element | None:
+    if node is None:
+        return None
+    return next((child for child in node if child.tag.rsplit("}", 1)[-1] == name), None)
+
+
+def _text(node: ET.Element | None, name: str) -> str | None:
+    child = _child(node, name)
+    return child.text if child is not None else None
+
+
+def read_effective_pom(path: Path) -> tuple[int | None, str | None]:
+    """回傳專案需要的 Java 版本與使用的 JaCoCo 外掛版本；沒有宣告時為 None。"""
+    root = ET.parse(path).getroot()
+    properties = _child(root, "properties")
+    declared_plugins = _child(_child(root, "build"), "plugins")
+    plugins = {
+        _text(plugin, "artifactId"): plugin
+        for plugin in (declared_plugins if declared_plugins is not None else ())
+    }
+    configuration = _child(plugins.get("maven-compiler-plugin"), "configuration")
+
+    def declared(*names: str) -> int | None:
+        # release 優先於 target；外掛設定優先於同名屬性。
+        for name in names:
+            for value in (_text(configuration, name), _text(properties, f"maven.compiler.{name}")):
+                version = parse_java_version(value)
+                if version is not None:
+                    return version
+        return None
+
+    versions = [
+        version
+        for version in (
+            declared("release", "target", "source"),
+            declared("testRelease", "testTarget"),
+        )
+        if version is not None
+    ]
+    required = max(OLDEST_JAVA, *versions) if versions else None
+    return required, _text(plugins.get("jacoco-maven-plugin"), "version")
+
+
+def inspect_project(
+    project: Path, java_home: Path, run: RunCommand
+) -> tuple[int | None, str | None]:
+    """由 Maven 展開 parent、profile 與屬性，避免自行猜測 pom.xml 的繼承結果。"""
+    with tempfile.TemporaryDirectory(prefix="opencode-java-") as work:
+        output = Path(work) / "effective-pom.xml"
+        result = run(
+            [
+                str(project / "mvnw"),
+                "-B",
+                "-N",
+                EFFECTIVE_POM_GOAL,
+                f"-Doutput={output}",
+            ],
+            cwd=project,
+            timeout=MAVEN_TIMEOUT_SECONDS,
+            env={**os.environ, "JAVA_HOME": str(java_home), "CI": "true", "TERM": "dumb"},
+        )
+        if result.returncode != 0:
+            detail = (result.stdout + result.stderr).strip()[-2_000:]
+            raise JavaEnvironmentError(f"無法由 Maven 取得專案的 Java 版本：{detail}")
+        try:
+            return read_effective_pom(output)
+        except (ET.ParseError, OSError) as exc:
+            raise JavaEnvironmentError("無法解析 Maven 產生的 effective POM") from exc
+
+
+def configured_java_home(project: Path, run: RunCommand) -> tuple[int, Path] | None:
+    result = run(
+        ["git", "config", "--get", JAVA_HOME_SETTING],
+        cwd=project,
+        timeout=PROBE_TIMEOUT_SECONDS,
+    )
+    value = result.stdout.strip()
+    if result.returncode != 0 or not value:
+        return None
+    home = Path(value).expanduser()
+    version = jdk_version(home)
+    if version is None:
+        raise JavaEnvironmentError(f"git config {JAVA_HOME_SETTING} 指向的不是 JDK：{value}")
+    return version, home
+
+
+def resolve_java(project: Path, run: RunCommand) -> JavaEnvironment:
+    """選出與專案宣告版本相同的 JDK；找不到時說明缺哪一版，不改用其他版本。"""
+    configured = configured_java_home(project, run)
+    jdks = installed_jdks()
+    current = configured or next(jdks, None)
+    if current is None:
+        raise JavaEnvironmentError("本機找不到任何 JDK，請先安裝 JDK 並設定 JAVA_HOME")
+    required, jacoco_version = inspect_project(project, current[1], run)
+    if configured or required is None:
+        return JavaEnvironment(current[1], current[0], required, jacoco_version)
+
+    found = [current]
+    if current[0] != required:
+        for jdk in jdks:
+            found.append(jdk)
+            if jdk[0] == required:
+                break
+    version, home = found[-1]
+    if version != required:
+        available = "、".join(str(value) for value in sorted({value for value, _ in found}))
+        raise JavaEnvironmentError(
+            f"專案需要 JDK {required}，但本機只找到 JDK {available}。"
+            f"請安裝 JDK {required}；若專案本來就用其他版本的 JDK 建置，"
+            f"執行 git config {JAVA_HOME_SETTING} <JDK 路徑> 指定。"
+        )
+    return JavaEnvironment(home, version, required, jacoco_version)

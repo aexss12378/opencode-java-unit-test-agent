@@ -16,6 +16,8 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from java_environment import JavaEnvironment, JavaEnvironmentError, resolve_java
+
 MAVEN_TIMEOUT_SECONDS = 600
 GIT_TIMEOUT_SECONDS = 120
 MINIMUM_LINE_COVERAGE_PERCENT = 80
@@ -175,7 +177,9 @@ def unexpected_changes(target: Target) -> list[str]:
     return [path for path in paths if path != target.test_file]
 
 
-def validation_pom(project: Path, candidate_class: str) -> Path:
+def validation_pom(
+    project: Path, candidate_class: str, jacoco_version: str | None = None
+) -> Path:
     source = project / "pom.xml"
     try:
         tree = ET.parse(source)
@@ -198,22 +202,24 @@ def validation_pom(project: Path, candidate_class: str) -> Path:
     if plugins is None:
         plugins = ET.SubElement(build, tag("plugins"))
 
-    compiler = None
-    for plugin in plugins.findall(tag("plugin")):
-        artifact = plugin.find(tag("artifactId"))
-        group = plugin.find(tag("groupId"))
-        if (
-            artifact is not None
-            and artifact.text == "maven-compiler-plugin"
-            and (group is None or group.text in (None, "org.apache.maven.plugins"))
-        ):
-            compiler = plugin
-            break
-    if compiler is None:
-        compiler = ET.SubElement(plugins, tag("plugin"))
-        ET.SubElement(compiler, tag("groupId")).text = "org.apache.maven.plugins"
-        ET.SubElement(compiler, tag("artifactId")).text = "maven-compiler-plugin"
+    def find_or_add_plugin(group_id: str, artifact_id: str) -> ET.Element:
+        for plugin in plugins.findall(tag("plugin")):
+            group = plugin.findtext(tag("groupId")) or "org.apache.maven.plugins"
+            if plugin.findtext(tag("artifactId")) == artifact_id and group == group_id:
+                return plugin
+        plugin = ET.SubElement(plugins, tag("plugin"))
+        ET.SubElement(plugin, tag("groupId")).text = group_id
+        ET.SubElement(plugin, tag("artifactId")).text = artifact_id
+        return plugin
 
+    if jacoco_version is not None:
+        jacoco = find_or_add_plugin("org.jacoco", "jacoco-maven-plugin")
+        version = jacoco.find(tag("version"))
+        if version is None:
+            version = ET.SubElement(jacoco, tag("version"))
+        version.text = jacoco_version
+
+    compiler = find_or_add_plugin("org.apache.maven.plugins", "maven-compiler-plugin")
     configuration = compiler.find(tag("configuration"))
     if configuration is None:
         configuration = ET.SubElement(compiler, tag("configuration"))
@@ -243,8 +249,8 @@ def clear_maven_outputs(project: Path) -> None:
         shutil.rmtree(target)
 
 
-def run_maven(project: Path, candidate_class: str) -> dict[str, Any]:
-    pom = validation_pom(project, candidate_class)
+def run_maven(project: Path, candidate_class: str, java: JavaEnvironment) -> dict[str, Any]:
+    pom = validation_pom(project, candidate_class, java.jacoco_upgrade)
     try:
         result = run_command(
             [
@@ -258,7 +264,7 @@ def run_maven(project: Path, candidate_class: str) -> dict[str, Any]:
             ],
             cwd=project,
             timeout=MAVEN_TIMEOUT_SECONDS,
-            env={**os.environ, "CI": "true", "TERM": "dumb"},
+            env=java.variables(),
         )
     finally:
         pom.unlink(missing_ok=True)
@@ -501,19 +507,54 @@ def test_runtime(project: Path, report_name: str) -> tuple[Path, str]:
         if not launcher.is_file():
             raise RequestError(f"本機 Maven 儲存庫找不到 junit-platform-launcher {version}")
         entries.append(str(launcher))
-    return Path(java_home) / "bin/java", os.pathsep.join(entries)
+    home = Path(java_home)
+    if home.name == "jre":
+        # Java 8 的 java.home 指向 JDK 內的 jre 目錄。
+        home = home.parent
+    return home, os.pathsep.join(entries)
+
+
+def compile_mutation_tester(java_home: Path, output: Path) -> str:
+    """以受測專案的 JDK 編譯突變測試工具，並回傳執行所需的 classpath。"""
+    entries = [str(output)]
+    # Java 8 的編譯器 API 放在 tools.jar，之後的版本已內建。
+    tools_jar = java_home / "lib/tools.jar"
+    if tools_jar.is_file():
+        entries.append(str(tools_jar))
+    classpath = os.pathsep.join(entries)
+    result = run_command(
+        [
+            str(java_home / "bin/javac"),
+            "-encoding",
+            "UTF-8",
+            "-cp",
+            classpath,
+            "-d",
+            str(output),
+            str(MUTATION_TOOLS / "MutationTester.java"),
+        ],
+        cwd=output,
+        timeout=MUTATION_TIMEOUT_SECONDS,
+    )
+    if result.returncode != 0 and not cancelled():
+        raise RequestError(f"無法編譯突變測試工具：{result.stderr.strip()[-2_000:]}")
+    return classpath
 
 
 def run_mutation_tests(target: Target, report_name: str) -> dict[str, Any]:
-    java, classpath = test_runtime(target.worktree, report_name)
+    java_home, classpath = test_runtime(target.worktree, report_name)
     source = PurePosixPath("src/main/java", *target.target_class.split("."))
-    with tempfile.TemporaryDirectory(prefix="opencode-mutation-") as work:
+    with (
+        tempfile.TemporaryDirectory(prefix="opencode-mutation-tool-") as tool,
+        tempfile.TemporaryDirectory(prefix="opencode-mutation-") as work,
+    ):
+        tool_classpath = compile_mutation_tester(java_home, Path(tool))
         result = run_command(
             [
-                str(java),
+                str(java_home / "bin/java"),
                 "-cp",
-                classpath,
-                str(MUTATION_TOOLS / "MutationTester.java"),
+                tool_classpath,
+                "MutationTester",
                 f"{source}.java",
                 target.target_class,
                 target.candidate_class,
@@ -578,11 +619,18 @@ def validate(target: Target, data: dict[str, Any]) -> dict[str, Any]:
             target,
             unexpected_files=unexpected,
         )
+    try:
+        java = resolve_java(target.worktree, run_command)
+    except JavaEnvironmentError as exc:
+        if cancelled():
+            return failure("cancelled", "單元測試工作已取消。", target)
+        return failure("java-environment-failed", str(exc), target)
     clear_maven_outputs(target.worktree)
-    maven = run_maven(target.worktree, target.candidate_class)
+    maven = run_maven(target.worktree, target.candidate_class, java)
 
     validation: dict[str, Any] = {
-        key: maven[key] for key in ("command", "exit_code", "timed_out")
+        "java": java.summary(),
+        **{key: maven[key] for key in ("command", "exit_code", "timed_out")},
     }
     if maven["exit_code"] == 130 and cancelled():
         return failure("cancelled", "單元測試工作已取消。", target, validation)

@@ -1,0 +1,244 @@
+"""確認 Java 版本判斷、JDK 選用，並以各 LTS 版本的最小 Maven 專案實跑驗證流程。"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+REPOSITORY = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPOSITORY / ".opencode/tools"))
+
+import java_environment
+from java_environment import (
+    JavaEnvironment,
+    JavaEnvironmentError,
+    jacoco_minimum,
+    read_effective_pom,
+    resolve_java,
+)
+from prepare_unit_test_workspaces import prepare
+from validate_unit_test import load_target, run_command, validate
+
+
+def write(path: Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8")
+
+
+class EffectivePomTest(unittest.TestCase):
+    def read(self, properties: str = "", configuration: str = "", plugins: str = ""):
+        with tempfile.TemporaryDirectory() as temporary:
+            pom = Path(temporary) / "pom.xml"
+            write(
+                pom,
+                '<project xmlns="http://maven.apache.org/POM/4.0.0">'
+                f"<properties>{properties}</properties><build><plugins><plugin>"
+                "<artifactId>maven-compiler-plugin</artifactId>"
+                f"<configuration>{configuration}</configuration></plugin>{plugins}"
+                "</plugins></build></project>",
+            )
+            return read_effective_pom(pom)
+
+    def test_declared_versions(self) -> None:
+        release = "<maven.compiler.release>17</maven.compiler.release>"
+        target = "<maven.compiler.target>1.8</maven.compiler.target>"
+        for expected, properties, configuration in (
+            (None, "", ""),
+            (17, release, ""),
+            (8, target, ""),
+            (17, release + target, ""),
+            (11, release, "<release>11</release>"),
+            (21, release, "<testRelease>21</testRelease>"),
+            (8, "", "<source>1.7</source><target>1.7</target>"),
+        ):
+            with self.subTest(properties=properties, configuration=configuration):
+                self.assertEqual(self.read(properties, configuration), (expected, None))
+
+    def test_jacoco_version(self) -> None:
+        plugin = "<plugin><artifactId>jacoco-maven-plugin</artifactId><version>0.8.3</version></plugin>"
+        self.assertEqual(self.read(plugins=plugin), (None, "0.8.3"))
+
+    def test_project_without_plugins(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            pom = Path(temporary) / "pom.xml"
+            write(pom, "<project/>")
+            self.assertEqual(read_effective_pom(pom), (None, None))
+
+
+class JacocoVersionTest(unittest.TestCase):
+    def test_minimum_never_understates_versions_between_lts(self) -> None:
+        self.assertIsNone(jacoco_minimum(8))
+        self.assertEqual(jacoco_minimum(17), "0.8.8")
+        self.assertEqual(jacoco_minimum(22), "0.8.14")
+        self.assertEqual(jacoco_minimum(99), "0.8.15")
+
+    def test_upgrades_only_when_too_old(self) -> None:
+        def upgrade(java: int, jacoco: str | None) -> str | None:
+            return JavaEnvironment(Path("/jdk"), java, java, jacoco).jacoco_upgrade
+
+        self.assertEqual(upgrade(25, "0.8.9"), "0.8.14")
+        self.assertIsNone(upgrade(25, "0.8.15"))
+        self.assertIsNone(upgrade(8, "0.7.9"))
+        self.assertIsNone(upgrade(25, None))
+
+
+class ResolveJavaTest(unittest.TestCase):
+    def resolve(self, required: int | None, versions: list[int], configured: int | None = None):
+        def jdk(version: int) -> tuple[int, Path]:
+            return version, Path(f"/jdk-{version}")
+
+        with (
+            patch.object(java_environment, "installed_jdks", lambda: iter(map(jdk, versions))),
+            patch.object(
+                java_environment,
+                "configured_java_home",
+                return_value=jdk(configured) if configured else None,
+            ),
+            patch.object(java_environment, "inspect_project", return_value=(required, None)),
+        ):
+            return resolve_java(Path("/project"), run_command)
+
+    def test_uses_the_same_version(self) -> None:
+        self.assertEqual(self.resolve(17, [21, 8, 17]).home, Path("/jdk-17"))
+        self.assertEqual(self.resolve(21, [21, 8, 17]).home, Path("/jdk-21"))
+
+    def test_undeclared_version_keeps_the_current_jdk(self) -> None:
+        self.assertEqual(self.resolve(None, [21, 8]).version, 21)
+
+    def test_configured_jdk_wins(self) -> None:
+        self.assertEqual(self.resolve(8, [21, 8], configured=17).version, 17)
+
+    def test_missing_version_is_named(self) -> None:
+        with self.assertRaisesRegex(JavaEnvironmentError, "需要 JDK 11，但本機只找到 JDK 17、21"):
+            self.resolve(11, [21, 17])
+        with self.assertRaisesRegex(JavaEnvironmentError, "找不到任何 JDK"):
+            self.resolve(11, [])
+
+
+# 每個版本使用該版才有的語法，選錯較舊的 JDK 就無法編譯。
+EXPRESSIONS = {
+    8: "java.util.function.IntSupplier fee = () -> base + 5; return fee.getAsInt();",
+    11: "var fee = base + 5; return fee;",
+    17: "record Fee(int value) {} return new Fee(base + 5).value();",
+    21: "Object fee = base + 5; return switch (fee) { case Integer value when value >= 0 -> value; default -> -1; };",
+    25: "class Fee { final int value; Fee(int raw) { int sum = raw + 5; super(); value = sum; } } return new Fee(base).value;",
+}
+# 11、25 刻意使用無法分析該版 JDK 的 JaCoCo。
+JACOCO = {8: "0.8.2", 11: "0.8.2", 17: "0.8.8", 21: "0.8.11", 25: "0.8.11"}
+JUNIT = {8: "5.12.2", 11: "5.12.2", 17: "5.12.2", 21: "5.12.2", 25: "6.0.1"}
+
+
+def create_project(root: Path, version: int) -> None:
+    shutil.copy2(REPOSITORY / "mvnw", root / "mvnw")
+    shutil.copytree(REPOSITORY / ".mvn", root / ".mvn")
+    write(root / ".gitignore", "target/\nunit-test-worktrees/\n")
+    declared = (
+        "<maven.compiler.source>1.8</maven.compiler.source><maven.compiler.target>1.8</maven.compiler.target>"
+        if version == 8
+        else f"<maven.compiler.release>{version}</maven.compiler.release>"
+    )
+    write(
+        root / "pom.xml",
+        f"""<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>example</groupId><artifactId>java-{version}</artifactId><version>1</version>
+  <properties>{declared}<project.build.sourceEncoding>UTF-8</project.build.sourceEncoding></properties>
+  <dependencies><dependency>
+    <groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId>
+    <version>{JUNIT[version]}</version><scope>test</scope>
+  </dependency></dependencies>
+  <build><plugins>
+    <plugin><artifactId>maven-compiler-plugin</artifactId><version>3.13.0</version></plugin>
+    <plugin><artifactId>maven-surefire-plugin</artifactId><version>3.5.3</version></plugin>
+    <plugin>
+      <groupId>org.jacoco</groupId><artifactId>jacoco-maven-plugin</artifactId>
+      <version>{JACOCO[version]}</version>
+      <executions>
+        <execution><goals><goal>prepare-agent</goal></goals></execution>
+        <execution><id>report</id><phase>test</phase><goals><goal>report</goal></goals></execution>
+      </executions>
+    </plugin>
+  </plugins></build>
+</project>
+""",
+    )
+    write(
+        root / "src/main/java/example/Fee.java",
+        "package example;\n\npublic class Fee {\n    public int total(int base) {\n"
+        f"        {EXPRESSIONS[version]}\n    }}\n}}\n",
+    )
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgSign=false"]
+    for arguments in (["init", "--quiet"], ["add", "--all"], ["commit", "--quiet", "-m", "base"]):
+        subprocess.run([*git, *arguments], cwd=root, check=True)
+
+
+FEE_TEST = """package example;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+import org.junit.jupiter.api.Test;
+
+class FeeTest {
+    @Test // UT-001
+    void addsFee() { ASSERTIONS }
+}
+"""
+STRONG = "assertEquals(15, new Fee().total(10)); assertEquals(5, new Fee().total(0)); assertEquals(0, new Fee().total(-5));"
+WEAK = "new Fee().total(10);"
+
+
+@unittest.skipUnless(
+    os.environ.get("JAVA_VERSIONS_TEST"),
+    "需要網路與各版 JDK；設定 JAVA_VERSIONS_TEST=1 執行",
+)
+class LtsProjectsTest(unittest.TestCase):
+    """各版本互相獨立，可用 -k java_<版本> 分開平行執行。"""
+
+    def check(self, version: int) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            create_project(root, version)
+            prepared = prepare(root, ["example.Fee"])
+            self.assertEqual(prepared["java"]["jdk_version"], version)
+            data = {
+                **prepared["worktrees"][0],
+                "test_cases": [{"id": "UT-001", "scenario": "s", "expected": "e", "evidence": "x"}],
+            }
+            target = load_target(root, data)
+            test_file = target.worktree / target.test_file
+
+            write(test_file, FEE_TEST.replace("ASSERTIONS", STRONG))
+            result = validate(target, data)
+            self.assertEqual(result["status"], "validation-passed", result)
+            self.assertGreater(result["validation"]["mutation"]["total"], 0)
+            self.assertEqual(
+                "jacoco" in result["validation"]["java"], version in (11, 25)
+            )
+
+            write(test_file, FEE_TEST.replace("ASSERTIONS", WEAK))
+            self.assertEqual(validate(target, data)["status"], "mutation-survived")
+
+    def test_java_8(self) -> None:
+        self.check(8)
+
+    def test_java_11(self) -> None:
+        self.check(11)
+
+    def test_java_17(self) -> None:
+        self.check(17)
+
+    def test_java_21(self) -> None:
+        self.check(21)
+
+    def test_java_25(self) -> None:
+        self.check(25)
+
+
+if __name__ == "__main__":
+    unittest.main()
