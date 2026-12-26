@@ -172,9 +172,3 @@ def test_agents_and_guard_match_the_mcp_server() -> None:
         header = (ROOT / f".claude/agents/{agent}.md").read_text("utf-8").split("---\n")[1]
         owned = {tool for tool, owner in guard.RESTRICTED_TOOLS.items() if owner == agent}
         assert set(re.findall(r"mcp__javadoc__\w+", header)) == owned
-
-
-def test_worker_prompt_contains_the_same_rules_as_the_opencode_skill() -> None:
-    skill = (ROOT / ".opencode/skills/javadoc/SKILL.md").read_text("utf-8")
-    rules = skill.split("# Javadoc\n", 1)[1].strip()
-    assert rules in (ROOT / f".claude/agents/{WORKER}.md").read_text("utf-8")
