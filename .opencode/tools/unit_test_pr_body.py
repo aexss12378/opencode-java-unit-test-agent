@@ -37,7 +37,6 @@ STATUS_TEXT: dict[ValidationStatus, str] = {
     "brief-changed": "任務單被改過",
     "mutation-survived": "突變測試有改法沒抓到",
     "mutation-timeout": "突變測試逾時",
-    "weak-tests": "有測試沒有真正驗證行為",
     "test-cases-removed": "刪掉了先前的案例",
     "java-environment-failed": "缺少可用的 JDK",
     "environment-failed": "下載或網路問題",

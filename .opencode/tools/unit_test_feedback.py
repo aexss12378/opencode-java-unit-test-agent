@@ -160,7 +160,6 @@ def concise_result(result: ValidationResult, worktree: Path) -> dict[str, Any]:
     diagnostics: dict[str, Sequence[object]] = {
         "lint_violations": result.get("lint_violations", []),
         "mutation_survivors": result.get("mutation_survivors", []),
-        "weak_tests": result.get("weak_tests", []),
         "missing_test_cases": result.get("missing_test_cases", []),
         "missing_rules": result.get("missing_rules", []),
         "unknown_rule_ids": result.get("unknown_rule_ids", []),

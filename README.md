@@ -167,6 +167,8 @@ cat "$(git -C unit-test-worktrees/<名稱> rev-parse --absolute-git-dir)/opencod
 | `ExternalResource` | 碰檔案、網路、資料庫或外部程式 |
 | `SpringContext` | 啟動 Spring 或 Testcontainers |
 | `TestOrder` | 指定測試執行順序 |
+| `MissingAssertion` | 沒有斷言、斷言永遠成立，或只檢查非 null；斷言寫在同一支檔案的輔助方法也算數 |
+| `SwallowedAssertion` | 用 catch 吃掉斷言錯誤 |
 | `SwallowedException` | 用 catch 吃掉例外，沒丟出例外也通過 |
 | `ConditionalAssertion` | 斷言放在 `if` 或 `ifPresent` 裡，可能沒執行 |
 | `BroadException` | 只預期 `Exception` 或 `RuntimeException` |
@@ -176,7 +178,7 @@ cat "$(git -C unit-test-worktrees/<名稱> rev-parse --absolute-git-dir)/opencod
 
 受測類別本身就讀取目前時間、使用隨機值、等待、碰外部資源、丟出廣泛的例外，或以欄位注入相依物件時，對應的規則會自動放寬。規則和理由都寫在 `.opencode/tools/lint/ruleset.xml`。PMD 由專案自己的 Maven 下載（第一次約 15 MB），不會加進專案的 `pom.xml`。
 
-驗證工具也會擋下幾種偷懶做法：跳過測試（`@Disabled` 等）、刪掉先前驗證過的案例、沒有斷言、斷言永遠成立、只檢查非 null，以及攔截斷言錯誤。工具只看得出斷言有沒有作用，看不出預期值是否符合規格，這點仍需人工審查。
+驗證工具也會擋下跳過測試（`@Disabled` 等）和刪掉先前驗證過的案例。工具只看得出斷言有沒有作用，看不出預期值是否符合規格，這點仍需人工審查。
 
 回傳給 AI 的內容預設經過精簡：去除 Maven 固定說明文字與重複錯誤、合併同一原因的失敗，並限制長度，省略時會註明數量。設定 `UNIT_TEST_FEEDBACK=full` 可改回完整內容。下載或網路問題由工具自動重試 2 次，不計入修正次數。
 

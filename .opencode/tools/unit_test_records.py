@@ -33,7 +33,6 @@ ValidationStatus: TypeAlias = Literal[
     "validation-failed",
     "validation-timeout",
     "validation-tool-failed",
-    "weak-tests",
 ]
 
 
@@ -158,7 +157,6 @@ class Validation(TypedDict):
     timed_out: bool
     candidate_tests: NotRequired[CandidateTests]
     rule_tests: NotRequired[dict[str, list[str]]]
-    assertions: NotRequired[int]
     coverage: NotRequired[Coverage]
     combinations: NotRequired[Combinations]
     mutation: NotRequired[MutationSummary]
@@ -168,12 +166,6 @@ class LintViolation(TypedDict):
     rule: str
     lines: list[int]
     fix: str
-
-
-class WeakTest(TypedDict):
-    test: str
-    line: int
-    problem: str
 
 
 class MissingRule(TypedDict):
@@ -203,7 +195,6 @@ class FailureDetails(TypedDict, total=False):
     maven_output: str
     surefire_failures: SurefireFailures
     missing_test_cases: list[str]
-    weak_tests: list[WeakTest]
     missing_rules: list[MissingRule]
     unknown_rule_ids: list[str]
     missing_combinations: list[MissingCombination]
@@ -243,7 +234,6 @@ class ValidationRecord(TypedDict):
     rule_tests: NotRequired[dict[str, list[str]]]
     combinations: NotRequired[Combinations]
     mutation: NotRequired[MutationSummary]
-    assertions: NotRequired[int]
     mutation_survivors: NotRequired[list[Survivor]]
 
 
