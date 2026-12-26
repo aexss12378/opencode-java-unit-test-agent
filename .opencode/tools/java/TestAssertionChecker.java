@@ -1,3 +1,5 @@
+import com.sun.source.tree.AnnotationTree;
+import com.sun.source.tree.AssignmentTree;
 import com.sun.source.tree.CatchTree;
 import com.sun.source.tree.ClassTree;
 import com.sun.source.tree.CompilationUnitTree;
@@ -117,6 +119,9 @@ public final class TestAssertionChecker {
     private static Findings inspect(MethodTree method) {
         Findings findings = new Findings();
         findings.name = method.getName().toString();
+        if (expectsException(method)) {
+            findings.real++;
+        }
         new TreeScanner<Void, Void>() {
             @Override
             public Void visitMethodInvocation(MethodInvocationTree tree, Void unused) {
@@ -143,6 +148,23 @@ public final class TestAssertionChecker {
             }
         }.scan(method.getBody(), null);
         return findings;
+    }
+
+    /** JUnit 4 以 {@code @Test(expected = X.class)} 驗證例外，方法內不會有斷言。 */
+    private static boolean expectsException(MethodTree method) {
+        for (AnnotationTree annotation : method.getModifiers().getAnnotations()) {
+            String type = annotation.getAnnotationType().toString();
+            if (!type.equals("Test") && !type.equals("org.junit.Test")) {
+                continue;
+            }
+            for (ExpressionTree argument : annotation.getArguments()) {
+                if (argument instanceof AssignmentTree
+                        && ((AssignmentTree) argument).getVariable().toString().equals("expected")) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private static boolean handlesError(CatchTree tree) {

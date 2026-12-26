@@ -45,7 +45,12 @@ class PrepareUnitTestWorkspacesTest(unittest.TestCase):
         self.repo = Path(temporary.name).resolve() / "repo"
         self.repo.mkdir()
         (self.repo / "pom.xml").write_text("<project/>\n", encoding="utf-8")
-        (self.repo / "mvnw").write_text("#!/bin/sh\n", encoding="utf-8")
+        # 只模擬 effective-pom：沒有宣告 Java 版本的專案。
+        (self.repo / "mvnw").write_text(
+            "#!/bin/sh\nfor argument; do case $argument in\n"
+            "-Doutput=*) echo '<project/>' > \"${argument#-Doutput=}\";;\nesac; done\n",
+            encoding="utf-8",
+        )
         (self.repo / "mvnw").chmod(0o755)
         (self.repo / ".gitignore").write_text(
             f"{WORKTREE_DIRECTORY}/\n", encoding="utf-8"
@@ -125,7 +130,7 @@ class PrepareUnitTestWorkspacesTest(unittest.TestCase):
         self.assertEqual(len({item["worktree"] for item in result["worktrees"]}), 2)
 
     def test_no_targets_creates_nothing(self) -> None:
-        self.assertEqual(prepare(self.repo, []), {"worktrees": []})
+        self.assertEqual(prepare(self.repo, [])["worktrees"], [])
         self.assert_no_worktree_left()
 
     def test_failure_midway_removes_finished_and_half_created_worktrees(self) -> None:

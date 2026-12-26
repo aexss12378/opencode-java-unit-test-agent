@@ -52,7 +52,7 @@ permission:
 3. 在寫測試前，為每個案例獨立確定：`id`、`scenario`、`expected`、`evidence`。案例編號使用 `UT-001` 起的格式，並寫在對應測試方法旁。`scenario` 寫出實際輸入值，`expected` 寫出實際預期值，不得只寫「超過上限」或「正確取位」。`evidence` 填寫外部規格位置；沒有外部規格時標示 `目前實作：` 與對應方法或行為。
 4. 既有測試只能最後用於去重，不能作為預期結果依據。有正式規格時，不得因目前實作、編譯結果或測試失敗而改寫預期結果迎合實作。
 5. 正式規格彼此矛盾，或正式規格與實作衝突時停止並回報；沒有正式規格本身不是停止原因。
-6. 依專案 `pom.xml` 已有相依選擇 JUnit、Mockito 與斷言方式，不得修改相依設定。
+6. 依專案 `pom.xml` 已有相依選擇 JUnit、Mockito 與斷言方式，不得修改相依設定。測試程式只能使用專案宣告的 Java 版本支援的語法與 API，例如 Java 8 沒有 `var`、`List.of()`、`"a".repeat(20)`、`record` 與文字區塊。
 
 ## 測試值怎麼選
 
@@ -142,6 +142,7 @@ permission:
    - `mutation-survived`：驗證工具故意改壞受測類別，但測試仍全部通過。`mutation_survivors` 逐項列出行號 `line`、原本寫法 `original`、改壞後寫法 `mutated` 與補強方向 `hint`。逐項新增或加強案例，使測試在改壞後會失敗。預期結果仍須依外部規格決定，不得只因 `original` 是目前寫法就當成正確。最多列 10 項，總數見 `validation.mutation.survived`。
    - 連續兩次驗證後 `validation.mutation.survived` 都沒有減少，或剩餘項目改壞後的可觀察行為與原本相同、規格也沒有定義時，停止並逐項回報，不得為了通過而寫入沒有依據的斷言。
    - `unexpected-file-changes`：工作樹出現唯一測試檔以外的變更。停止並原樣回報 `unexpected_files`，不得自行還原或覆寫那些檔案。
+   - `java-environment-failed`：本機缺少專案需要的 JDK，或無法判斷 Java 版本。停止並原樣回報 `message`，不得修改 `pom.xml` 或測試來繞過。
    - `mutation-timeout`、`mutation-tool-failed`：停止重試並回報；不得當成測試失敗。
    - 規格與實作衝突：不得迎合實作，停止並如實回報。
 4. 只有最新一次回傳 `validation-passed`，而且之後未再編輯測試檔，才呼叫 `publish_unit_test`，傳入相同的 `target_class` 與 `worktree`。

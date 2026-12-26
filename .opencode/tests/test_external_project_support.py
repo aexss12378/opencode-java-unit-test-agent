@@ -13,9 +13,11 @@ from unittest.mock import patch
 TOOLS = Path(__file__).resolve().parents[1] / "tools"
 sys.path.insert(0, str(TOOLS))
 
+from java_environment import JavaEnvironment
 from prepare_unit_test_workspaces import prepare
 from validate_unit_test import DEFAULT_JACOCO_VERSION, run_maven, validation_pom
 
+JAVA = JavaEnvironment(Path("/jdk"), 17, 17, {})
 NAMESPACE = {"m": "http://maven.apache.org/POM/4.0.0"}
 
 
@@ -107,7 +109,7 @@ class ValidationPomTest(unittest.TestCase):
             (root / "pom.xml").write_text("<project/>", encoding="utf-8")
             with patch("validate_unit_test.run_command") as run:
                 run.return_value = subprocess.CompletedProcess([], 0, "", "")
-                run_maven(root, "example.FooTest")
+                run_maven(root, "example.FooTest", JAVA)
         command = run.call_args.args[0]
         self.assertNotIn("-ntp", command)
         self.assertEqual(command[-2:], ["test", "org.jacoco:jacoco-maven-plugin:report"])
@@ -119,6 +121,10 @@ class PrepareWorktreeTest(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.repo = Path(temporary.name).resolve()
         self.git("init", "-q")
+        # 這組測試只看工作樹，暫存專案沒有 pom.xml。
+        patcher = patch("prepare_unit_test_workspaces.resolve_java", return_value=JAVA)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def git(self, *arguments: str) -> str:
         return subprocess.run(
