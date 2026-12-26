@@ -38,9 +38,10 @@ def project(tmp_path: Path) -> Path:
 
 
 def decision(root: Path, agent: str | None, tool: str, **arguments) -> str | None:
+    """agent 為 None 代表主對話；Claude Code 只在子代理附上 agent_id。"""
     data = {"tool_name": tool, "tool_input": arguments, "cwd": str(root)}
     if agent:
-        data["agent_type"] = agent
+        data |= {"agent_type": agent, "agent_id": "a1"}
     result = guard.decide(data, root)
     return result and result[0]
 
@@ -70,8 +71,8 @@ def test_worker_cannot_edit_through_symlink(project: Path) -> None:
     assert decision(project, "unit-test", "Write", file_path=path) == "deny"
 
 
-@pytest.mark.parametrize("agent", ["unit-test", "unit-test-orchestrator"])
-def test_reads_stay_inside_project(project: Path, agent: str) -> None:
+def test_worker_reads_stay_inside_project(project: Path) -> None:
+    agent = "unit-test"
     assert decision(project, agent, "Read", file_path="docs/rules.md") == "allow"
     assert decision(project, agent, "Read", file_path=".env.example") == "allow"
     assert decision(project, agent, "Glob", pattern="src/**/*.java") == "allow"
@@ -89,38 +90,38 @@ def test_worker_reads_production_source_only_through_context_tool(project: Path)
         "src/main/java/com/example/OrderId.java",
     ):
         assert decision(project, "unit-test", "Read", file_path=path) == "deny"
-        assert decision(project, "unit-test-orchestrator", "Read", file_path=path) == "allow"
+        assert decision(project, None, "Read", file_path=path) is None
     for path in (TEST_FILE, f"{WORKTREE}/pom.xml", "src/main/resources/application.yml"):
         assert decision(project, "unit-test", "Read", file_path=path) == "allow"
 
 
-def test_each_agent_only_gets_its_own_tools(project: Path) -> None:
-    prepare = "mcp__unit-test__prepare_unit_test_workspaces"
-    orchestrator = "unit-test-orchestrator"
-    rank = "mcp__unit-test__rank_unit_test_targets"
-    plan = "mcp__unit-test__plan_unit_tests"
-    specs = "mcp__unit-test__read_unit_test_specs"
-    for tool in (rank, plan, specs, prepare):
-        assert decision(project, orchestrator, tool) == "allow"
+def test_worker_only_gets_its_own_tools(project: Path) -> None:
+    for tool in ("Bash", "Agent", "NotebookEdit"):
         assert decision(project, "unit-test", tool) == "deny"
-    assert decision(project, orchestrator, "Agent", subagent_type="unit-test") == "allow"
-    assert decision(project, orchestrator, "Agent", subagent_type="Explore") == "deny"
-    assert decision(project, orchestrator, "Agent") == "deny"
-    assert decision(project, orchestrator, "Write", file_path=TEST_FILE) == "deny"
-    assert decision(project, "unit-test", "Agent", subagent_type="unit-test") == "deny"
-    for agent in ("unit-test", orchestrator):
-        assert decision(project, agent, "Bash", command="ls") == "deny"
-    for tool, owner in {
-        "read_unit_test_brief": "unit-test",
-        "read_unit_test_context": "unit-test",
-        "validate_unit_test": "unit-test",
-        "submit_unit_test": "unit-test",
-        "review_unit_test_survivors": orchestrator,
-        "publish_unit_test": orchestrator,
-    }.items():
-        for agent in ("unit-test", orchestrator, "Explore", None):
-            expected = "allow" if agent == owner else "deny"
-            assert decision(project, agent, f"mcp__unit-test__{tool}") == expected
+    for tool in guard.WORKER_TOOLS:
+        for agent in ("unit-test", "Explore", None):
+            assert decision(project, agent, tool) == ("allow" if agent == "unit-test" else "deny")
+
+
+def test_only_the_main_conversation_coordinates(project: Path) -> None:
+    for tool in guard.COORDINATION_TOOLS:
+        # 主對話不直接放行：/unit-test 以外的時候仍要詢問工程師。
+        assert decision(project, None, tool) is None
+        for agent in ("unit-test", "Explore"):
+            assert decision(project, agent, tool) == "deny"
+    # 用 claude --agent 啟動的主對話有 agent_type，但沒有 agent_id。
+    data = {"tool_name": tool, "tool_input": {}, "cwd": str(project)}
+    assert guard.decide({**data, "agent_type": "reviewer"}, project) is None
+    assert guard.decide({**data, "agent_type": "unit-test"}, project)[0] == "deny"
+
+
+def test_nobody_edits_the_records_in_git(project: Path) -> None:
+    record = ".git/worktrees/orderid-1/opencode-unit-test-survivor-review.json"
+    for agent in (None, "Explore", "unit-test"):
+        for tool in ("Edit", "Write"):
+            assert decision(project, agent, tool, file_path=record) == "deny"
+    assert decision(project, None, "Write", file_path="src/main/java/OrderId.java") is None
+    assert decision(project, None, "Write", file_path=".gitignore") is None
 
 
 def test_other_agents_keep_normal_permissions(project: Path) -> None:
@@ -148,15 +149,24 @@ def test_agents_only_list_tools_the_mcp_server_provides() -> None:
     pytest.importorskip("mcp")
     module = load("unit_test_mcp", ".opencode/tools/unit_test_mcp.py")
     provided = {f"mcp__unit-test__{tool.name}" for tool in asyncio.run(module.server.list_tools())}
+    files = (".claude/agents/unit-test.md", ".claude/commands/unit-test.md")
     listed = {
         name
-        for agent in ("unit-test", "unit-test-orchestrator")
+        for file in files
         for name in re.findall(
-            r"mcp__unit-test__\w+",
-            (ROOT / f".claude/agents/{agent}.md").read_text("utf-8").split("---\n")[1],
+            r"mcp__unit-test__\w+", (ROOT / file).read_text("utf-8").split("---\n")[1]
         )
     }
-    assert listed == provided
+    assert listed == provided == guard.WORKER_TOOLS | guard.COORDINATION_TOOLS
+
+
+def test_coordination_needs_only_one_layer_of_subagents() -> None:
+    """有些環境只准一層子代理；協調者自己也是子代理時就派不出工作。"""
+    command = (ROOT / ".claude/commands/unit-test.md").read_text("utf-8").split("---\n")[1]
+    assert "context:" not in command
+    assert "Agent(unit-test)" in command
+    worker = (ROOT / ".claude/agents/unit-test.md").read_text("utf-8").split("---\n")[1]
+    assert "Agent" not in worker
 
 
 @pytest.fixture
