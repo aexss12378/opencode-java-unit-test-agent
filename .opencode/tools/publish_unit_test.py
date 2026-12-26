@@ -16,6 +16,7 @@ from java_environment import (
     environment_problem,
     resolve_java,
 )
+from maven_layout import SOURCE_ROOT, find_module, is_source, candidate_file
 from pull_request_platforms import (
     PlatformError,
     PullRequestPublisher,
@@ -104,7 +105,7 @@ def verify_submission(
     changed = git(
         worktree, "diff-tree", "--no-commit-id", "--name-only", "-r", "-z", commit
     ).rstrip("\0")
-    if parents != [base_commit] or changed != candidate_path(report.target_class).as_posix():
+    if parents != [base_commit] or changed != candidate_path(worktree, report.target_class).as_posix():
         raise RequestError("提交內容不是只有這個類別的測試檔")
 
 
@@ -135,23 +136,28 @@ def load_report(repo: Path, target_class: str, relative: str, base_commit: str) 
 
 
 def project_classes(repo: Path, commit: str) -> list[str]:
-    root = PurePosixPath("src/main/java")
-    paths = git(
-        repo, "ls-tree", "-r", "-z", "--name-only", commit, "--", root.as_posix()
-    ).split("\0")
+    paths = git(repo, "ls-tree", "-r", "-z", "--name-only", commit).split("\0")
     return [
-        ".".join(PurePosixPath(path).relative_to(root).with_suffix("").parts)
+        ".".join(PurePosixPath(path.rpartition(f"{SOURCE_ROOT}/")[2]).with_suffix("").parts)
         for path in paths
-        if path.endswith(".java") and not path.endswith(("package-info.java", "module-info.java"))
+        if is_source(path)
+        and path.endswith(".java")
+        and not path.endswith(("package-info.java", "module-info.java"))
     ]
 
 
 def run_group_tests(
-    worktree: Path, included: list[ClassReport], java: JavaEnvironment
+    worktree: Path,
+    included: list[ClassReport],
+    java: JavaEnvironment,
+    module: PurePosixPath,
 ) -> tuple[int, dict[str, str]]:
-    """回傳通過的測試數，以及放在一起就失敗的類別與原因。"""
-    clear_maven_outputs(worktree)
-    maven = run_maven(worktree, ",".join(f"{item.target_class}Test" for item in included), java)
+    """重跑同一個模組的測試；回傳通過的測試數，以及放在一起就失敗的類別與原因。"""
+    project = worktree / module
+    clear_maven_outputs(project)
+    maven = run_maven(
+        worktree, ",".join(f"{item.target_class}Test" for item in included), java, module
+    )
     if cancelled():
         raise RequestError("工作已取消")
     if maven["timed_out"]:
@@ -161,19 +167,19 @@ def run_group_tests(
     tests = 0
     for item in included:
         candidate = f"{item.target_class}Test"
-        failed = surefire_failures(worktree, candidate, item.target_class)["failures"]
+        failed = surefire_failures(project, candidate, item.target_class)["failures"]
         if failed:
             message = " ".join((failed[0]["message"] or failed[0]["kind"]).split())
             failures[item.target_class] = f"`{failed[0]['test']}` 失敗：{message}"
         elif maven["exit_code"] == 0:
-            summary = surefire_summary(worktree, candidate)
+            summary = surefire_summary(project, candidate)
             tests += summary["executed"]
             if summary["executed"] == 0 or summary["skipped"]:
                 failures[item.target_class] = "測試沒有全部執行"
     if maven["exit_code"] != 0 and not failures:
         errors = maven["maven_errors"]
         for item in included:
-            path = candidate_path(item.target_class).as_posix()
+            path = candidate_file(module, item.target_class).as_posix()
             line = next((line for line in errors.splitlines() if path in line), None)
             if line is not None:
                 failures[item.target_class] = "無法編譯：" + line.partition(path)[2].lstrip(":")
@@ -212,12 +218,22 @@ def pick_commit(worktree: Path, report: ClassReport) -> None:
 
 def combine(worktree: Path, base_commit: str, included: list[ClassReport]) -> int:
     """逐一收進提交並整組重跑；失敗的類別移出後再跑，直到剩下的全部通過。"""
-    java = resolve_java(worktree, run_command)
+    environments: dict[PurePosixPath, JavaEnvironment] = {}
     while remaining := [item for item in included if not item.excluded_reason]:
         git(worktree, "reset", "--quiet", "--hard", base_commit)
         for item in remaining:
             pick_commit(worktree, item)
-        tests, failures = run_group_tests(worktree, remaining, java)
+        modules: dict[PurePosixPath, list[ClassReport]] = {}
+        for item in remaining:
+            modules.setdefault(find_module(worktree, item.target_class), []).append(item)
+        tests = 0
+        failures: dict[str, str] = {}
+        for module, members in modules.items():
+            if module not in environments:
+                environments[module] = resolve_java(worktree, run_command, module)
+            executed, failed = run_group_tests(worktree, members, environments[module], module)
+            tests += executed
+            failures |= failed
         if not failures:
             return tests
         for item in remaining:

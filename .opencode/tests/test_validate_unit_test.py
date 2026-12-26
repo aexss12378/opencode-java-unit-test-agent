@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -17,16 +18,22 @@ sys.path.insert(0, str(TOOLS))
 
 from java_environment import JavaEnvironment
 from unit_test_lint import LintResult
+from unit_test_mutation import (
+    HINTS,
+    JAVA_8_PIT_VERSION,
+    OPERATORS,
+    PIT_VERSION,
+    MutationError,
+    MutationNetworkError,
+)
 from validate_unit_test import (
     MAXIMUM_ATTEMPTS_VARIABLE,
-    MUTATION_HINTS,
-    JAVA_TOOLS,
     RequestError,
     Target,
     child_environment,
     run_maven,
     MutationRun,
-    run_mutation_tests,
+    run_mutation,
     surefire_failures,
     maven_test_environment,
     recorded_combinations,
@@ -279,7 +286,7 @@ class MutationStatusTest(unittest.TestCase):
                 patch("validate_unit_test.executed_case_methods", return_value=case_methods),
                 patch("validate_unit_test.recorded_combinations", return_value=methods or []),
                 patch("validate_unit_test.coverage_summary", return_value={"passed": True}),
-                patch("validate_unit_test.run_mutation_tests", **behavior),
+                patch("validate_unit_test.run_mutation", **behavior),
             ):
                 return validate(target, {**CASES, **data})
 
@@ -321,6 +328,9 @@ class MutationStatusTest(unittest.TestCase):
             self.assertEqual(self.validate_with(stopped)["status"], status)
         self.assertEqual(
             self.validate_with(RequestError("x"))["status"], "mutation-tool-failed"
+        )
+        self.assertEqual(
+            self.validate_with(MutationNetworkError("429"))["status"], "environment-failed"
         )
 
 
@@ -684,10 +694,12 @@ class FooTest {
 
 @unittest.skipUnless(shutil.which("javac") and junit_jars(), "需要 JDK 與本機 Maven 儲存庫的 JUnit 5")
 class MutationToolTest(unittest.TestCase):
-    def mutate(self, test_source: str) -> MutationRun:
-        return self.run_tool(run_mutation_tests, test_source)
+    def mutate(self, test_source: str, jacoco: str = "<report/>") -> MutationRun:
+        return self.run_tool(run_mutation, test_source, jacoco)
 
-    def run_tool(self, tool: Callable[[Target, str], Any], test_source: str) -> Any:
+    def run_tool(
+        self, tool: Callable[[Target, str], Any], test_source: str, jacoco: str = "<report/>"
+    ) -> Any:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             target = foo_target(root)
@@ -697,7 +709,7 @@ class MutationToolTest(unittest.TestCase):
             classes = root / "target/classes"
             jars = [str(jar) for jar in junit_jars()]
             subprocess.run(
-                ["javac", "-cp", os.pathsep.join(jars), "-d", str(classes), str(source), str(root / target.test_file)],
+                ["javac", "-g", "-cp", os.pathsep.join(jars), "-d", str(classes), str(source), str(root / target.test_file)],
                 check=True,
                 capture_output=True,
             )
@@ -708,6 +720,7 @@ class MutationToolTest(unittest.TestCase):
                 f'<testsuite><properties><property name="java.home" value="{java_home}"/>'
                 f'<property name="surefire.test.class.path" value="{classpath}"/></properties></testsuite>',
             )
+            write(root / "target/site/jacoco/jacoco.xml", jacoco)
             result = tool(target, "TEST-example.FooTest.xml")
             self.assertEqual(source.read_text(encoding="utf-8"), FOO)
             return result
@@ -723,7 +736,6 @@ class MutationToolTest(unittest.TestCase):
             {
                 ("界線值", 14),
                 ("忽略條件", 17),
-                ("無條件執行", 18),
                 ("傳入參數", 18),
                 ("移除呼叫", 20),
                 ("傳入參數", 20),
@@ -781,7 +793,7 @@ class FooTest {
         with patch.dict(globals(), {"FOO": source}):
             survivors = self.mutate(test).survivors
         self.assertIn(
-            (5, "略過呼叫", "checked(value)", "value"),
+            (5, "略過呼叫", "return checked(value);", "replaced call to example/Foo::checked with argument"),
             [(x["line"], x["operator"], x["original"], x["mutated"]) for x in survivors],
         )
 
@@ -820,7 +832,7 @@ class FooTest {
         with patch.dict(globals(), {"FOO": source}):
             methods = self.run_tool(recorded_combinations, test)
         self.assertEqual(
-            methods,
+            [{key: method[key] for key in method if key not in ("objects", "states")} for method in methods[:1]],
             [
                 {
                     "method": "next",
@@ -833,10 +845,259 @@ class FooTest {
             ],
         )
 
-    def test_every_operator_has_a_hint(self) -> None:
-        source = (JAVA_TOOLS / "MutationTester.java").read_text(encoding="utf-8")
-        for operator in MUTATION_HINTS:
-            self.assertIn(f'"{operator}"', source)
+    def test_object_states_seen_by_methods_and_constant_rules_are_recorded(self) -> None:
+        source = """package example;
+
+import java.util.function.Predicate;
+
+public final class Foo {
+    public enum Kind { PLAIN, RARE }
+
+    public static final class Info {
+        private final Kind kind;
+
+        Info(Kind kind) { this.kind = kind; }
+    }
+
+    public static final class Book {
+        private final Info info;
+
+        Book(Kind kind) { this.info = new Info(kind); }
+
+        public boolean isRare() { return info.kind == Kind.RARE; }
+
+        public boolean hasOwner() { throw new IllegalStateException(); }
+    }
+
+    public static final Predicate<Book> RULE = book -> {
+        return !book.isRare();
+    };
+
+    private final boolean open;
+
+    public Foo(boolean open) { this.open = open; }
+
+    public boolean lend(Book book) { return open && RULE.test(book); }
+}
+"""
+        test = """package example;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+import org.junit.jupiter.api.Test;
+
+class FooTest {
+    @Test
+    void lend() {
+        assertEquals(true, new Foo(true).lend(new Foo.Book(Foo.Kind.PLAIN)));
+        assertEquals(false, new Foo(false).lend(new Foo.Book(Foo.Kind.RARE)));
+    }
+}
+"""
+        with patch.dict(globals(), {"FOO": source}):
+            methods = self.run_tool(recorded_combinations, test)
+        seen = {
+            (method["method"], state["object"], state["property"], state["value"])
+            for method in methods
+            for state in method["states"]
+        }
+        self.assertEqual(
+            seen,
+            {
+                # 前一個條件不成立時，規則就不會執行，因此沒有收到 RARE。
+                ("RULE", "book", "info.kind", "PLAIN"),
+                ("RULE", "book", "isRare()", "false"),
+                ("isRare", "this", "info.kind", "PLAIN"),
+                ("isRare", "this", "isRare()", "false"),
+                ("lend", "book", "info.kind", "PLAIN"),
+                ("lend", "book", "info.kind", "RARE"),
+                ("lend", "book", "isRare()", "false"),
+                ("lend", "book", "isRare()", "true"),
+                ("lend", "this", "open", "true"),
+                ("lend", "this", "open", "false"),
+            },
+        )
+
+    def test_reading_states_never_makes_validation_fail(self) -> None:
+        source = """package example;
+
+public final class Foo {
+    public static int reads;
+
+    public boolean isReady() { reads++; return true; }
+
+    public int size(String text) { return text.length(); }
+}
+"""
+        test = """package example;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+import org.junit.jupiter.api.Test;
+
+class FooTest {
+    @Test
+    void size() {
+        assertEquals(1, new Foo().size("a"));
+        assertEquals(0, Foo.reads);
+    }
+}
+"""
+        with patch.dict(globals(), {"FOO": source}):
+            methods = self.run_tool(recorded_combinations, test)
+        self.assertEqual({str(method["states"]) for method in methods}, {"None"})
+
+    def test_null_checks_are_ignored_but_the_rest_of_the_line_is_not(self) -> None:
+        source = """package example;
+
+import java.util.Objects;
+
+public final class Foo {
+    public int pick(String a, String b) {
+        Objects.requireNonNull(b);
+        return Objects.requireNonNull(a).length() + (Objects.equals(a, b) ? 1 : 0);
+    }
+}
+"""
+        test = """package example;
+
+import org.junit.jupiter.api.Test;
+
+class FooTest {
+    @Test
+    void runs() { new Foo().pick("a", "b"); }
+}
+"""
+        with patch.dict(globals(), {"FOO": source}):
+            survivors = self.mutate(test).survivors
+        self.assertEqual({item["line"] for item in survivors}, {8})
+        self.assertNotIn("requireNonNull", str([item["mutated"] for item in survivors]))
+        self.assertIn("removed call to java/util/Objects::equals", str(survivors))
+
+    def test_rules_in_static_constants_are_checked_by_every_test(self) -> None:
+        source = """package example;
+
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.util.function.IntPredicate;
+
+public interface Foo {
+    IntPredicate LATE = days -> days > 10;
+    BigDecimal RATE = new BigDecimal("1.005").setScale(2, RoundingMode.HALF_UP);
+    int MAXIMUM = maximum();
+
+    static int maximum() { return Integer.parseInt("3") + 1; }
+}
+"""
+        test = """package example;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+import org.junit.jupiter.api.Test;
+
+class FooTest {
+    @Test
+    void late() {
+        assertEquals(true, Foo.LATE.test(11));
+        assertEquals(DAYS > 10, Foo.LATE.test(DAYS));
+    }
+
+    @Test
+    void constants() {
+        assertEquals("1.01", Foo.RATE.toString());
+        ASSERTION
+    }
+}
+"""
+        strong = "assertEquals(4, Foo.MAXIMUM);"
+        with patch.dict(globals(), {"FOO": source}):
+            result = self.mutate(test.replace("DAYS", "10").replace("ASSERTION", strong))
+            self.assertEqual(result.survivors, [])
+            self.assertGreater(result.summary["total"], 15)
+            weak = self.mutate(test.replace("DAYS", "9").replace("ASSERTION", "")).survivors
+        self.assertIn((8, "界線值"), {(item["line"], item["operator"]) for item in weak})
+        self.assertIn((12, "算術運算"), {(item["line"], item["operator"]) for item in weak})
+        self.assertNotIn(9, {item["line"] for item in weak})
+
+    def test_skipped_code_never_passes(self) -> None:
+        test = (
+            FOO_TEST.replace("SAVED", '"save"').replace("FEE", "5.00").replace("RAW", "5").replace("EXTRA", "")
+        )
+        jacoco = """<report><package name="example"><class name="example/Foo">
+          <method name="NAME" desc="()V"><counter type="BRANCH" missed="0" covered="2"/></method>
+        </class></package></report>"""
+        self.mutate(test, jacoco.replace("NAME", "fee"))
+        with self.assertRaisesRegex(MutationError, "example.Foo.hidden"):
+            self.mutate(test, jacoco.replace("NAME", "hidden"))
+        with patch.dict(globals(), {"FOO": "package example;\n\npublic interface Foo { }\n"}):
+            with self.assertRaisesRegex(MutationError, "找不到可以改壞的程式"):
+                self.mutate("""package example;
+
+class FooTest {
+    @org.junit.jupiter.api.Test
+    void nothing() { }
+}
+""")
+
+    def test_every_argument_position_is_changed_separately(self) -> None:
+        source = """package example;
+
+public final class Foo {
+    public interface Port {
+        void send(long id, String name, double rate, boolean urgent, int[] codes, char kind);
+    }
+
+    public void run(Port port, long id, String name, double rate) {
+        port.send(id, name, rate, false, new int[0], 'A');
+    }
+}
+"""
+        test = """package example;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+import org.junit.jupiter.api.Test;
+
+class FooTest {
+    @Test
+    void sends() {
+        StringBuilder seen = new StringBuilder();
+        new Foo().run((id, name, rate, urgent, codes, kind) -> seen.append(CHECKED), 7L, "n", 0.5);
+        assertEquals("EXPECTED", seen.toString());
+    }
+}
+"""
+        everything = 'id + name + rate + urgent + codes.length + kind'
+        for checked, expected, missed in (
+            (everything, "7n0.5false0A", []),
+            ('name', "n", [1, 3, 4, 5, 6]),
+        ):
+            with self.subTest(checked=checked), patch.dict(globals(), {"FOO": source}):
+                survivors = self.mutate(
+                    test.replace("CHECKED", checked).replace("EXPECTED", expected)
+                ).survivors
+                arguments = [x["mutated"] for x in survivors if x["operator"] == "傳入參數"]
+                self.assertEqual(
+                    arguments,
+                    ["；".join(f"changed argument {n} of call to example/Foo$Port::send" for n in missed)]
+                    if missed else [],
+                )
+
+    def test_every_pit_rule_has_a_name_and_a_hint(self) -> None:
+        self.assertEqual(set(OPERATORS.values()), set(HINTS))
+        for version in (PIT_VERSION, JAVA_8_PIT_VERSION):
+            jar = Path.home() / f".m2/repository/org/pitest/pitest/{version}/pitest-{version}.jar"
+            if version == JAVA_8_PIT_VERSION and not jar.is_file():
+                # 只有跑過 Java 8 專案才會下載；兩版的規則由 CI 的 Java 8 工作實際執行。
+                continue
+            with zipfile.ZipFile(jar) as archive:
+                services = archive.read(
+                    "META-INF/services/org.pitest.mutationtest.engine.gregor.MethodMutatorFactory"
+                ).decode()
+            names = {
+                line.rsplit(".", 1)[-1] for line in services.splitlines() if not line.startswith("#")
+            }
+            self.assertEqual(names - {"ConstructorCallMutator"} - set(OPERATORS), set())
 
     def test_unsupported_test_framework_is_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

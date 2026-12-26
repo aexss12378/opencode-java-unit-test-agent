@@ -10,7 +10,7 @@ import pytest
 import read_unit_test_specs as specs
 from prepare_unit_test_workspaces import RequestError, prepare_batch
 from read_unit_test_specs import class_name_in, read_part
-from unit_test_fixtures import brief, plan_classes, source_path
+from unit_test_fixtures import brief, plan_classes, skip_probe, source_path
 from unit_test_worktree import WorktreeError, read_run, run_file
 
 PATRON = "app.Patron"
@@ -28,6 +28,7 @@ def git(repo: Path, *arguments: str) -> None:
 def commit(repo: Path) -> None:
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "-m", "test")
+    skip_probe(repo)
 
 
 @pytest.fixture

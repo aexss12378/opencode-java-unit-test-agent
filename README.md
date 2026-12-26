@@ -21,7 +21,7 @@ AI 說「寫好了」不算數，要通過程式檢查才會開 PR。`/unit-test
 
 這個儲存庫已經裝好，可以直接試。要用在自己的專案：
 
-1. 確認專案根目錄有 `pom.xml` 和可執行的 `mvnw`。沒有 `mvnw` 時執行 `mvn wrapper:wrapper`。
+1. 確認是 Maven 專案，`pom.xml` 可以在子資料夾。專案沒有 `mvnw` 時，電腦要先裝好 `mvn`。
 2. 把 `.claude/`、`.opencode/` 和 `.mcp.json` 複製到專案根目錄。專案原本就有 `.claude/settings.json` 或 `.mcp.json` 時，要合併內容，不要覆蓋。
 3. 在 `.gitignore` 加上 `unit-test-worktrees/` 和 `javadoc-worktrees/`。
 4. 提交並推送到遠端。
@@ -81,7 +81,8 @@ AI 起草原因，你確認或自己寫，再把產生的檔案一起提交。�
 - **合併前一定要有人看。** 程式能檢查測試有沒有執行、抓不抓得到錯，無法判斷預期結果或 Javadoc 內容對不對。
 - **沒有測試的規則被改掉，不會發現。** 原因寫得敷衍也擋不住，要靠審 PR 的人。
 - **不是沙箱。** AI 寫的測試會用你的帳號執行，讀得到你的檔案，也能連網路。需要隔離時，請在沒有帳密的容器裡執行。
-- 只支援 Maven 和 Claude Code。`/unit-test` 只處理根目錄的 `src/main/java`，不支援多模組專案。
+- 只支援 Maven 和 Claude Code；Gradle 和 Ant 專案會直接停下。多模組專案可以用，但原始碼要在各模組的 `src/main/java`。
+- 專案要先能用 Maven 編譯，而且已經加入 JUnit。工具會在寫測試前試跑一次，跑不起來就說明原因並停下。
 - 測試框架支援 JUnit 4 和 JUnit 5 以上，不支援 TestNG 和 Spock。
 - 只寫單元測試。資料庫查詢這類要接外部系統才測得到的程式，需要另外寫整合測試。
 - 不支援自架的 Azure DevOps Server。

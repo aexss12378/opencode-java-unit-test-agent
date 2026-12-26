@@ -11,7 +11,8 @@ from pathlib import Path
 import pytest
 from unit_test_fixtures import brief, source_path  # 先匯入，才找得到工具模組
 
-from submit_unit_test import is_specification, location_problem
+from maven_layout import is_specification
+from submit_unit_test import location_problem
 from unit_test_brief import build_brief
 from unit_test_spec import NOT_SURE, OWN_ANSWER, PURPOSE, question_problems, save_answer
 

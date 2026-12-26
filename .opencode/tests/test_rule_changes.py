@@ -6,7 +6,7 @@ import asyncio
 import json
 import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from unittest.mock import patch
 
 import pytest
@@ -76,7 +76,6 @@ class Project:
     def problems(self, *results: tuple) -> dict[str, list[str]]:
         """`results` 依序是舊測試跑新程式、舊測試跑舊程式的結果。"""
         with (
-            patch.object(checker, "resolve_java"),
             patch.object(checker, "run_rules", side_effect=list(results)) as self.runs,
         ):
             found = checker.find_changes(self.root, "base")
@@ -84,7 +83,8 @@ class Project:
         return {item["rule"]: item["problems"] for item in found["rules"]}
 
 
-FAILED = ({"example.FooTest": {"rejects"}}, [])
+ROOT_MODULE = PurePosixPath(".")
+FAILED = ({(ROOT_MODULE, "example.FooTest"): {"rejects"}}, [])
 PASSED: tuple = ({}, [])
 
 
@@ -159,7 +159,7 @@ def test_deleting_a_rule_needs_a_reason_but_renaming_does_not(project: Project) 
 
 def test_uncompilable_tests_need_one_reason_per_class(project: Project) -> None:
     project.commit({SOURCE: "class Foo {}"})
-    result = ({}, ["example.FooTest"])
+    result = ({}, [(ROOT_MODULE, "example.FooTest")])
     assert project.problems(result) == {"example.FooTest": ["沒有留下修改原因"]}
     project.commit({PROPOSAL: "## Why\n\n方法改名\n\n- `example.FooTest`\n"})
     assert project.problems(result) == {"example.FooTest": []}
@@ -180,7 +180,7 @@ def test_uncompilable_class_does_not_hide_the_others(project: Project) -> None:
     other = "src/test/java/example/BarTest.java"
     project.commit({other: source_of().replace("FooTest", "BarTest")})
 
-    def run(worktree: Path, names: str, _java: object) -> dict:
+    def run(worktree: Path, names: str, _java: object, _module: object) -> dict:
         if "FooTest" in names:
             return maven(f"[ERROR] /tmp/x/{TEST}:[3,5] cannot find symbol")
         reports = worktree / "target/surefire-reports"
@@ -192,8 +192,8 @@ def test_uncompilable_class_does_not_hide_the_others(project: Project) -> None:
         return maven()
 
     with patch.object(checker, "run_maven", side_effect=run):
-        failed, broken = checker.run_rules(
-            project.root, ["example.FooTest", "example.BarTest"], None
+        failed, broken = checker.run_module(
+            project.root, ROOT_MODULE, ["example.FooTest", "example.BarTest"], None
         )
     assert broken == ["example.FooTest"]
     # allows 沒有出現在報告裡，不能當成通過。
@@ -205,7 +205,44 @@ def test_broken_program_is_an_error_instead_of_a_pass(project: Project) -> None:
         patch.object(checker, "run_maven", return_value=maven(f"[ERROR] /x/{SOURCE}:[1,1] bad")),
         pytest.raises(checker.RequestError, match="無法執行改動前的測試"),
     ):
-        checker.run_rules(project.root, ["example.FooTest"], None)
+        checker.run_module(project.root, ROOT_MODULE, ["example.FooTest"], None)
+
+
+def test_modules_are_checked_separately(project: Project) -> None:
+    project.git("checkout", "-q", "base")
+    moved = "orders/src/test/java/example/OrderTest.java"
+    project.commit({"orders/pom.xml": "<project/>", moved: source_of(), "pom.xml": "<project/>"})
+    project.git("checkout", "-q", "-B", "work")
+    assert list(checker.rules_in(project.root)) == [
+        (ROOT_MODULE, "example.FooTest"),
+        (PurePosixPath("orders"), "example.OrderTest"),
+    ]
+    project.git("rm", "-q", "orders/pom.xml")
+    project.commit({SOURCE: "class Foo { int limit = 7; }"})
+    with (
+        patch.object(checker, "resolve_java"),
+        patch.object(checker, "run_module", return_value=({}, [])) as runs,
+    ):
+        found = checker.find_changes(project.root, "base")
+    # 模組被移除時，舊測試沒有程式可以執行，要為每個測試類別寫原因。
+    assert [(item["rule"], item["kind"]) for item in found["rules"]] == [
+        ("example.OrderTest", "not-compiled")
+    ]
+    assert runs.call_args.args[1:3] == (ROOT_MODULE, ["example.FooTest"])
+
+
+@pytest.mark.parametrize(
+    ("path", "ignored"),
+    [
+        ("src/test/java/example/FooTest.java", True),
+        ("orders/src/test/java/example/OrderTest.java", True),
+        ("openspec/specs/x/spec.md", True),
+        ("src/main/java/example/docs/Foo.java", False),
+        ("orders/pom.xml", False),
+    ],
+)
+def test_only_files_without_behavior_are_ignored(path: str, ignored: bool) -> None:
+    assert bool(checker.WITHOUT_BEHAVIOR.match(path)) is ignored
 
 
 def checked(project: Project, after: str = "UT-001 已有 7 本時拒絕") -> dict:

@@ -16,13 +16,14 @@ from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal, TypedDict
 
-from check_unit_test_pull_request import CASE_ID, TEST_ROOT, changed_files
+from check_unit_test_pull_request import CASE_ID, changed_files
 from java_environment import (
     JavaEnvironment,
     JavaEnvironmentError,
     environment_problem,
     resolve_java,
 )
+from maven_layout import TEST_ROOT, class_path, project_directories, read_source
 from submit_unit_test import git
 from unit_test_worktree import WorktreeError, git_directory, write_record
 from validate_unit_test import (
@@ -40,11 +41,17 @@ from validate_unit_test import (
 RECORD_NAME = "opencode-rule-changes.json"
 PROPOSAL = re.compile(r"openspec/changes/.+/proposal\.md")
 # 只改這些檔案時，程式的行為不會變。
-WITHOUT_BEHAVIOR = ("src/test/", "openspec/", "docs/", ".claude/", ".opencode/", ".github/")
+WITHOUT_BEHAVIOR = re.compile(
+    r"(?!.*src/main/)(?:.+/)?(?:src/test|docs|openspec)/|\.(?:claude|opencode|github)/"
+)
+TESTS = ":(glob)**/src/test/**"
+PRODUCTION = (":(glob)**/src/main/**", ":(glob)**/pom.xml")
 METHOD = re.compile(r"^\s*(?:(?:public|protected|private|final)\s+)*void\s+([\w$]+)\s*\(")
 DISPLAY_NAME = re.compile(r'@DisplayName\(\s*"((?:[^"\\]|\\.)*)"\s*\)')
 MAXIMUM_DIFF = 20_000
 
+# 模組與測試類別；不同模組可能有同名的類別。
+RuleClass = tuple[PurePosixPath, str]
 Kind = Literal["changed", "removed", "not-compiled"]
 
 
@@ -82,17 +89,17 @@ def rule_titles(source: str) -> dict[str, str]:
     return titles
 
 
-def class_of(path: str) -> str:
-    return ".".join(PurePosixPath(path).relative_to(TEST_ROOT).with_suffix("").parts)
-
-
-def rules_in(worktree: Path) -> dict[str, dict[str, str]]:
-    """測試類別 -> 測試方法 -> 規則說明。"""
+def rules_in(worktree: Path) -> dict[RuleClass, dict[str, str]]:
+    """每個測試類別 -> 測試方法 -> 規則說明。"""
     found = {}
-    for file in sorted((worktree / TEST_ROOT).rglob("*Test.java")):
-        titles = rule_titles(file.read_text(encoding="utf-8", errors="replace"))
-        if titles:
-            found[class_of(file.relative_to(worktree).as_posix())] = titles
+    for directory in project_directories(worktree):
+        root = directory / TEST_ROOT
+        for file in sorted(root.rglob("*Test.java")):
+            titles = rule_titles(read_source(file))
+            if titles:
+                module = PurePosixPath(directory.relative_to(worktree).as_posix())
+                name = ".".join(file.relative_to(root).with_suffix("").parts)
+                found[(module, name)] = titles
     return found
 
 
@@ -104,8 +111,8 @@ def checkout(repo: Path, commit: str, tests_from: str | None = None) -> Iterator
         git(repo, "worktree", "add", "--quiet", "--detach", str(worktree), commit)
         try:
             if tests_from is not None:
-                git(worktree, "rm", "-r", "--quiet", "--ignore-unmatch", "--", "src/test")
-                git(worktree, "checkout", tests_from, "--", "src/test")
+                git(worktree, "rm", "-r", "--quiet", "--ignore-unmatch", "--", TESTS)
+                git(worktree, "checkout", tests_from, "--", TESTS)
             yield worktree
         finally:
             run_command(
@@ -114,15 +121,17 @@ def checkout(repo: Path, commit: str, tests_from: str | None = None) -> Iterator
             )
 
 
-def run_rules(
-    worktree: Path, classes: list[str], java: JavaEnvironment
+def run_module(
+    worktree: Path, module: PurePosixPath, names: list[str], java: JavaEnvironment
 ) -> tuple[dict[str, set[str]], list[str]]:
     """回傳每個類別沒通過的測試方法，以及無法編譯的類別。"""
-    remaining = list(classes)
+    project = worktree / module
+    rules = rules_in(worktree)
+    remaining = list(names)
     broken: list[str] = []
     while remaining:
-        clear_maven_outputs(worktree)
-        maven = run_maven(worktree, ",".join(remaining), java)
+        clear_maven_outputs(project)
+        maven = run_maven(worktree, ",".join(remaining), java, module)
         if cancelled():
             raise RequestError("工作已取消")
         if maven["timed_out"]:
@@ -130,19 +139,19 @@ def run_rules(
         failed: dict[str, set[str]] = {}
         executed = 0
         for name in remaining:
-            failures = surefire_failures(worktree, name, name.removesuffix("Test"))["failures"]
+            failures = surefire_failures(project, name, name.removesuffix("Test"))["failures"]
             methods = {re.split(r"[^\w$]", item["test"], maxsplit=1)[0] for item in failures}
-            summary = surefire_summary(worktree, name)
+            summary = surefire_summary(project, name)
             executed += summary["executed"]
             # 執行到一半中斷時，沒跑到的測試不能當成通過。
-            missing = set(rules_in(worktree)[name]) - executed_methods(worktree, summary["reports"])
+            missing = set(rules[(module, name)]) - executed_methods(project, summary["reports"])
             if methods | missing:
                 failed[name] = methods | missing
         if executed:
             return failed, broken
         errors = maven["maven_errors"]
         uncompiled = [
-            name for name in remaining if f"{TEST_ROOT}/{name.replace('.', '/')}.java" in errors
+            name for name in remaining if (module / TEST_ROOT / class_path(name)).as_posix() in errors
         ]
         if not uncompiled:
             problem = environment_problem(maven["output"])
@@ -152,6 +161,25 @@ def run_rules(
         broken += uncompiled
         remaining = [name for name in remaining if name not in uncompiled]
     return {}, broken
+
+
+def run_rules(
+    worktree: Path, classes: list[RuleClass]
+) -> tuple[dict[RuleClass, set[str]], list[RuleClass]]:
+    """依模組執行；回傳每個類別沒通過的測試方法，以及無法編譯的類別。"""
+    failed: dict[RuleClass, set[str]] = {}
+    broken: list[RuleClass] = []
+    for module in dict.fromkeys(module for module, _ in classes):
+        names = [name for place, name in classes if place == module]
+        if not (worktree / module / "pom.xml").is_file():
+            # 整個模組被移除或搬走，舊測試沒有程式可以執行。
+            broken += [(module, name) for name in names]
+            continue
+        java = resolve_java(worktree, run_command, module)
+        module_failed, module_broken = run_module(worktree, module, names, java)
+        failed |= {(module, name): methods for name, methods in module_failed.items()}
+        broken += [(module, name) for name in module_broken]
+    return failed, broken
 
 
 def why(text: str) -> str:
@@ -183,38 +211,37 @@ def find_changes(repo: Path, base: str) -> RuleChanges:
     changes = changed_files(repo, base)
     head = git(repo, "rev-parse", "HEAD")
     start = git(repo, "merge-base", base, "HEAD")
-    found: list[tuple[str, Kind, str]] = []
+    found: list[tuple[RuleClass, str | None, Kind, str]] = []
     with checkout(repo, start) as before, checkout(repo, head) as after:
         old, new = rules_in(before), rules_in(after)
-        failed: dict[str, set[str]] = {}
-        broken: list[str] = []
-        if old and any(not path.startswith(WITHOUT_BEHAVIOR) for _, path in changes):
-            java = resolve_java(after, run_command)
+        failed: dict[RuleClass, set[str]] = {}
+        broken: list[RuleClass] = []
+        if old and any(not WITHOUT_BEHAVIOR.match(path) for _, path in changes):
             with checkout(repo, head, tests_from=start) as mixed:
-                failed, broken = run_rules(mixed, list(old), java)
+                failed, broken = run_rules(mixed, list(old))
             if failed:
                 # 改動前就會失敗的測試，不是這次改掉的。
-                already, _ = run_rules(before, list(failed), java)
+                already, _ = run_rules(before, list(failed))
                 failed = {
-                    name: methods - already.get(name, set()) for name, methods in failed.items()
+                    key: methods - already.get(key, set()) for key, methods in failed.items()
                 }
     kept = {title for titles in new.values() for title in titles.values()}
-    for name, titles in old.items():
-        if name in broken:
-            found.append((name, "not-compiled", "整個測試檔無法和新的程式一起編譯"))
+    for key, titles in old.items():
+        if key in broken:
+            found.append((key, None, "not-compiled", "整個測試檔無法和新的程式一起編譯"))
         for method, title in titles.items():
-            if method in failed.get(name, ()):
-                found.append((f"{name}#{method}", "changed", title))
-            elif method not in new.get(name, {}) and title not in kept:
-                found.append((f"{name}#{method}", "removed", title))
+            if method in failed.get(key, ()):
+                found.append((key, method, "changed", title))
+            elif method not in new.get(key, {}) and title not in kept:
+                found.append((key, method, "removed", title))
 
     explained = explained_rules(repo, head, changes)
     rules: list[ChangedRule] = []
-    for rule, kind, title in found:
-        name, _, method = rule.partition("#")
+    for key, changed_method, kind, title in found:
+        rule = f"{key[1]}#{changed_method}" if changed_method else key[1]
         current = None
-        if kind != "not-compiled":
-            current = new_title(method, title, new.get(name, {}))
+        if changed_method:
+            current = new_title(changed_method, title, new.get(key, {}))
         problems = []
         if kind == "changed" and current == title:
             problems.append("程式的行為變了，但測試標題還是舊的規則")
@@ -263,7 +290,7 @@ def record_file(repo: Path) -> Path:
 
 def for_agent(repo: Path, base: str | None) -> dict[str, Any]:
     """供起草原因：只給還沒處理的規則、提交訊息與正式程式的差異。"""
-    if git(repo, "status", "--porcelain", "--", "src", "pom.xml"):
+    if git(repo, "status", "--porcelain", "--", *PRODUCTION, TESTS):
         raise RequestError("還有沒提交的修改，請先提交再檢查")
     result = find_changes(repo, base or default_base(repo))
     write_record(record_file(repo), result)
@@ -271,7 +298,7 @@ def for_agent(repo: Path, base: str | None) -> dict[str, Any]:
     if not pending:
         return {"status": "nothing-to-explain"}
     span = f"{result['base']}..{result['head']}"
-    diff = git(repo, "diff", span, "--", "src/main", "pom.xml")
+    diff = git(repo, "diff", span, "--", *PRODUCTION)
     return {
         "status": "reason-needed",
         "rules": pending,

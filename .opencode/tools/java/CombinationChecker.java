@@ -1,13 +1,19 @@
+import com.sun.source.tree.BlockTree;
+import com.sun.source.tree.ClassTree;
 import com.sun.source.tree.CompilationUnitTree;
+import com.sun.source.tree.LambdaExpressionTree;
 import com.sun.source.tree.MethodTree;
+import com.sun.source.tree.Tree;
 import com.sun.source.tree.VariableTree;
 import com.sun.source.util.JavacTask;
 import com.sun.source.util.SourcePositions;
 import com.sun.source.util.TreePath;
 import com.sun.source.util.TreePathScanner;
 import com.sun.source.util.Trees;
+import java.io.File;
 import java.io.IOException;
 import java.io.StringWriter;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -16,6 +22,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import javax.lang.model.element.Element;
 import javax.lang.model.element.ElementKind;
@@ -25,52 +32,34 @@ import javax.lang.model.type.DeclaredType;
 import javax.lang.model.type.TypeKind;
 import javax.lang.model.type.TypeMirror;
 import javax.tools.JavaCompiler;
+import javax.tools.JavaFileObject;
+import javax.tools.SimpleJavaFileObject;
 import javax.tools.StandardJavaFileManager;
 import javax.tools.StandardLocation;
 import javax.tools.ToolProvider;
 
 /**
- * 執行候選測試，記錄受測類別的方法實際收到哪些 enum 與 boolean 參數。
+ * 執行候選測試，記錄受測類別的方法實際收到哪些 enum 與 boolean 參數，
+ * 以及收到的物件和受測物件自己處於哪些狀態。
  *
- * <p>做法是在暫存的受測類別中，於方法開頭插入記錄程式；不修改正式原始碼。
+ * <p>做法是在暫存的受測類別中，於方法與寫成欄位的 lambda 開頭插入記錄程式；不修改正式原始碼。
  * 只能使用 Java 8 的語法與 API，因為它會以受測專案的 JDK 編譯與執行。
  *
  * <p>參數依序為：原始檔、候選測試類別、測試 classpath、暫存目錄、
- * {@code MutationTestRunner.java} 的路徑。結果以單行 JSON 寫到標準輸出。
+ * {@code CandidateTestRunner.java} 的路徑、{@code Recorder.java} 的路徑。結果以單行 JSON 寫到標準輸出。
  */
 public final class CombinationChecker {
 
+    private static final long TIMEOUT_MILLIS = 120_000;
     private static final String RECORDER_PACKAGE = "opencodecombinations";
-    private static final String RECORDER = "package " + RECORDER_PACKAGE + ";\n"
-            + "public final class Recorder {\n"
-            + "    private static final java.util.Set<String> SEEN = new java.util.HashSet<String>();\n"
-            + "    public static synchronized void record(int method, Object... values) {\n"
-            + "        StringBuilder line = new StringBuilder().append(method);\n"
-            + "        for (Object value : values) {\n"
-            + "            if (value == null) {\n"
-            + "                return;\n"
-            + "            }\n"
-            + "            line.append('\\t').append(value instanceof Enum ? ((Enum<?>) value).name() : value);\n"
-            + "        }\n"
-            + "        if (SEEN.add(line.toString())) {\n"
-            + "            try {\n"
-            // 測試執行程式會直接結束 JVM，因此每筆都立即寫入。
-            + "                java.nio.file.Files.write(\n"
-            + "                        java.nio.file.Paths.get(System.getProperty(\"" + RECORDER_PACKAGE + "\")),\n"
-            + "                        line.append('\\n').toString().getBytes(\"UTF-8\"),\n"
-            + "                        java.nio.file.StandardOpenOption.CREATE,\n"
-            + "                        java.nio.file.StandardOpenOption.APPEND);\n"
-            + "            } catch (java.io.IOException exception) {\n"
-            + "                throw new java.io.UncheckedIOException(exception);\n"
-            + "            }\n"
-            + "        }\n"
-            + "    }\n"
-            + "}\n";
 
     private static final class Method {
         private String name;
+        private String packageName;
         private long line;
         private int bodyStart;
+        /** 要記錄狀態的變數；非靜態方法包含 {@code this}。 */
+        private final List<String> objects = new ArrayList<>();
         private final List<String> parameters = new ArrayList<>();
         private final List<String> types = new ArrayList<>();
         private final List<List<String>> constants = new ArrayList<>();
@@ -85,8 +74,9 @@ public final class CombinationChecker {
         String classpath = arguments[2];
         Path work = Paths.get(arguments[3]);
         Path runnerSource = Paths.get(arguments[4]);
+        Path recorderSource = Paths.get(arguments[5]);
 
-        String source = MutationTester.read(sourceFile);
+        String source = readTarget(sourceFile);
         List<Method> methods = methods(sourceFile, source, classpath);
         if (methods.isEmpty()) {
             System.out.println("{\"methods\":[]}");
@@ -96,72 +86,108 @@ public final class CombinationChecker {
         StringBuilder instrumented = new StringBuilder(source);
         for (int index = methods.size() - 1; index >= 0; index--) {
             Method method = methods.get(index);
-            instrumented.insert(method.bodyStart, RECORDER_PACKAGE + ".Recorder.record(" + index + ", "
-                    + String.join(", ", method.parameters) + ");");
+            StringBuilder calls = new StringBuilder();
+            if (!method.parameters.isEmpty()) {
+                calls.append(RECORDER_PACKAGE).append(".Recorder.record(").append(index).append(", ")
+                        .append(String.join(", ", method.parameters)).append(");");
+            }
+            for (String name : method.objects) {
+                calls.append(RECORDER_PACKAGE).append(".Recorder.state(").append(index)
+                        .append(", \"").append(name).append("\", ").append(name).append(");");
+            }
+            instrumented.insert(method.bodyStart, calls);
         }
         Path runner = Files.createDirectories(work.resolve("runner"));
         Path classes = Files.createDirectories(work.resolve("classes"));
-        String recorded = work.resolve("recorded.txt").toString();
+        Path recorded = work.resolve("recorded.txt");
         String separator = System.getProperty("path.separator");
-        String error = MutationTester.compile(
-                runnerSource, MutationTester.read(runnerSource), classpath, runner);
+        String error = compile(
+                runnerSource, read(runnerSource), classpath, runner);
         if (error == null) {
-            error = MutationTester.compile(
-                    work.resolve("Recorder.java"), RECORDER, classpath, classes);
+            error = compile(recorderSource, read(recorderSource), classpath, classes);
         }
         if (error == null) {
-            error = MutationTester.compile(
+            error = compile(
                     sourceFile, instrumented.toString(), classes + separator + classpath, classes);
         }
-        if (error != null) {
-            MutationTester.fail("無法編譯用來記錄參數的受測類別：" + error);
+        // 只有物件狀態要核對的類別，讀不到狀態時照樣驗證其他項目。
+        boolean required = methods.stream().anyMatch(method -> !method.parameters.isEmpty());
+        if (error != null && required) {
+            fail("無法編譯用來記錄參數的受測類別：" + error);
             return;
         }
-        MutationTester.Outcome outcome = MutationTester.run(
-                candidateClass, classpath, runner, classes, MutationTester.BASELINE_TIMEOUT_MILLIS,
-                "-D" + RECORDER_PACKAGE + "=" + recorded);
-        if (outcome != MutationTester.Outcome.SURVIVED) {
-            MutationTester.fail("候選測試在 Maven 通過，但在記錄參數的環境中沒有通過");
-            return;
+        String output = "-D" + RECORDER_PACKAGE + "=" + recorded;
+        String project = projectPackage(methods.get(0).packageName);
+        boolean statesRead = error == null && project != null && passes(candidateClass, classpath, runner, classes,
+                output, "-D" + RECORDER_PACKAGE + ".project=" + project);
+        if (!statesRead) {
+            // 讀取狀態會呼叫專案的方法，可能影響測試；這時改成只記錄參數。
+            Files.deleteIfExists(recorded);
+            if (required && !passes(candidateClass, classpath, runner, classes, output)) {
+                fail("候選測試在 Maven 通過，但在記錄參數的環境中沒有通過");
+                return;
+            }
         }
 
         List<List<String>> observed = new ArrayList<>();
+        List<List<String>> states = new ArrayList<>();
         for (int index = 0; index < methods.size(); index++) {
             observed.add(new ArrayList<>());
+            states.add(new ArrayList<>());
         }
-        if (Files.exists(Paths.get(recorded))) {
-            for (String line : Files.readAllLines(Paths.get(recorded), StandardCharsets.UTF_8)) {
+        if (Files.exists(recorded)) {
+            for (String line : Files.readAllLines(recorded, StandardCharsets.UTF_8)) {
                 List<String> values = Arrays.asList(line.split("\t"));
-                observed.get(Integer.parseInt(values.get(0))).add(array(values.subList(1, values.size())));
+                int index = Integer.parseInt(values.get(1));
+                if (values.get(0).equals("values")) {
+                    observed.get(index).add(array(values.subList(2, values.size())));
+                } else {
+                    states.get(index).add("{\"object\":" + quote(values.get(2))
+                            + ",\"property\":" + quote(values.get(3))
+                            + ",\"value\":" + quote(values.get(4))
+                            + ",\"constants\":" + array(values.subList(5, values.size())) + "}");
+                }
             }
         }
         List<String> results = new ArrayList<>();
         for (int index = 0; index < methods.size(); index++) {
             Method method = methods.get(index);
-            results.add("{\"method\":" + MutationTester.quote(method.name)
+            results.add("{\"method\":" + quote(method.name)
                     + ",\"line\":" + method.line
                     + ",\"parameters\":" + array(method.parameters)
                     + ",\"types\":" + array(method.types)
                     + ",\"constants\":[" + method.constants.stream()
                             .map(CombinationChecker::array).collect(Collectors.joining(",")) + "]"
-                    + ",\"observed\":[" + String.join(",", observed.get(index)) + "]}");
+                    + ",\"observed\":[" + String.join(",", observed.get(index)) + "]"
+                    + ",\"objects\":" + array(method.objects)
+                    + ",\"states\":"
+                    + (statesRead ? "[" + String.join(",", states.get(index)) + "]" : "null") + "}");
         }
         System.out.println("{\"methods\":[" + String.join(",", results) + "]}");
     }
 
-    private static String array(List<String> values) {
-        return values.stream().map(MutationTester::quote).collect(Collectors.joining(",", "[", "]"));
+    /** 專案自己的套件開頭，例如 {@code com.example.}；第三方物件的狀態不核對。 */
+    private static String projectPackage(String name) {
+        if (name.isEmpty()) {
+            return null;
+        }
+        String[] parts = name.split("\\.");
+        return parts[0] + "." + (parts.length > 1 ? parts[1] + "." : "");
     }
 
-    /** 找出參數含有 enum 或 boolean 的非 private 方法；private 方法只能經由它們執行。 */
+    private static String array(List<String> values) {
+        return values.stream().map(CombinationChecker::quote).collect(Collectors.joining(",", "[", "]"));
+    }
+
+    /** 找出非 private 的方法與寫成欄位的 lambda；private 方法只能經由它們執行。 */
     private static List<Method> methods(Path file, String source, String classpath) throws IOException {
         JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
         StandardJavaFileManager files =
                 compiler.getStandardFileManager(null, null, StandardCharsets.UTF_8);
-        files.setLocation(StandardLocation.CLASS_PATH, MutationTester.classpathFiles(classpath));
+        files.setLocation(StandardLocation.CLASS_PATH, classpathFiles(classpath));
         JavacTask task = (JavacTask) compiler.getTask(
-                new StringWriter(), files, null, MutationTester.options(classpath), null,
-                Collections.singletonList(MutationTester.memorySource(file, source)));
+                new StringWriter(), files, null, options(classpath), null,
+                Collections.singletonList(memorySource(file, source)));
         CompilationUnitTree unit = task.parse().iterator().next();
         // 分析之後 Lombok 會加入原始碼沒有的方法，因此先記下實際寫出的方法。
         List<TreePath> written = new ArrayList<>();
@@ -173,6 +199,17 @@ public final class CombinationChecker {
                 }
                 return super.visitMethod(tree, unused);
             }
+
+            @Override
+            public Void visitVariable(VariableTree tree, Void unused) {
+                // 業務規則常寫成靜態常數的 lambda；只有一個運算式的沒有地方插入記錄程式。
+                if (tree.getInitializer() instanceof LambdaExpressionTree
+                        && getCurrentPath().getParentPath().getLeaf() instanceof ClassTree
+                        && ((LambdaExpressionTree) tree.getInitializer()).getBody() instanceof BlockTree) {
+                    written.add(getCurrentPath());
+                }
+                return super.visitVariable(tree, unused);
+            }
         }.scan(unit, null);
         task.analyze();
 
@@ -180,20 +217,32 @@ public final class CombinationChecker {
         SourcePositions positions = trees.getSourcePositions();
         List<Method> methods = new ArrayList<>();
         for (TreePath path : written) {
-            MethodTree tree = (MethodTree) path.getLeaf();
             Element element = trees.getElement(path);
             if (element == null || element.getModifiers().contains(Modifier.PRIVATE)) {
                 continue;
             }
+            Tree tree = path.getLeaf();
+            boolean isMethod = tree instanceof MethodTree;
+            LambdaExpressionTree lambda =
+                    isMethod ? null : (LambdaExpressionTree) ((VariableTree) tree).getInitializer();
+            Tree body = isMethod ? ((MethodTree) tree).getBody() : lambda.getBody();
             Method method = new Method();
-            method.name = tree.getName().toString();
+            method.name = element.getSimpleName().toString();
+            method.packageName = unit.getPackageName() == null ? "" : unit.getPackageName().toString();
             int start = (int) positions.getStartPosition(unit, tree);
             method.line = source.substring(0, start).chars().filter(value -> value == '\n').count() + 1;
-            method.bodyStart = (int) positions.getStartPosition(unit, tree.getBody()) + 1;
-            for (VariableTree parameter : tree.getParameters()) {
-                addParameter(method, parameter, trees.getTypeMirror(new TreePath(path, parameter)));
+            method.bodyStart = (int) positions.getStartPosition(unit, body) + 1;
+            for (VariableTree parameter
+                    : isMethod ? ((MethodTree) tree).getParameters() : lambda.getParameters()) {
+                method.objects.add(parameter.getName().toString());
+                if (isMethod) {
+                    addParameter(method, parameter, trees.getTypeMirror(new TreePath(path, parameter)));
+                }
             }
-            if (!method.parameters.isEmpty()) {
+            if (isMethod && !element.getModifiers().contains(Modifier.STATIC)) {
+                method.objects.add("this");
+            }
+            if (!method.objects.isEmpty()) {
                 methods.add(method);
             }
         }
@@ -227,5 +276,116 @@ public final class CombinationChecker {
             method.types.add(name);
             method.constants.add(constants);
         }
+    }
+
+    private static String read(Path file) throws IOException {
+        return new String(Files.readAllBytes(file), StandardCharsets.UTF_8);
+    }
+
+    /** 受測專案的原始碼不一定是 UTF-8。 */
+    private static String readTarget(Path file) throws IOException {
+        return new String(Files.readAllBytes(file),
+                Charset.forName(System.getProperty("opencode.sourceEncoding", "UTF-8")));
+    }
+
+    private static void fail(String message) {
+        System.out.println("{\"error\":" + quote(message) + "}");
+    }
+
+    /** 執行候選測試；全部通過時回傳 {@code true}。 */
+    private static boolean passes(
+            String candidateClass, String classpath, Path runner, Path classes, String... jvmOptions
+    ) throws IOException, InterruptedException {
+        File discard = new File("/dev/null");
+        List<String> command = new ArrayList<>(Arrays.asList(
+                Paths.get(System.getProperty("java.home"), "bin", "java").toString(),
+                "-XX:TieredStopAtLevel=1"));
+        command.addAll(Arrays.asList(jvmOptions));
+        command.addAll(Arrays.asList(
+                "-cp",
+                String.join(File.pathSeparator, classes.toString(), classpath, runner.toString()),
+                "CandidateTestRunner",
+                candidateClass));
+        Process process = new ProcessBuilder(command)
+                .redirectOutput(discard)
+                .redirectError(discard)
+                .start();
+        if (!process.waitFor(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS)) {
+            process.destroyForcibly().waitFor();
+            return false;
+        }
+        return process.exitValue() == 0;
+    }
+
+    private static List<String> options(String classpath) {
+        // 不輸出行號資訊，才能用位元組碼判斷兩個版本是否相同。
+        List<String> options = new ArrayList<>(
+                Arrays.asList("-nowarn", "-g:none", "-parameters"));
+        // Lombok 會改寫受測類別本身，不啟用就無法單獨編譯；其他處理器產生的類別已在 target/classes。
+        String lombok = lombokJar(classpath);
+        if (lombok == null) {
+            options.add("-proc:none");
+        } else {
+            options.addAll(Arrays.asList("-processorpath", lombok));
+        }
+        return options;
+    }
+
+    private static List<File> classpathFiles(String classpath) {
+        return Arrays.stream(classpath.split(File.pathSeparator))
+                .filter(entry -> !entry.isEmpty())
+                .map(File::new)
+                .collect(Collectors.toList());
+    }
+
+    private static String lombokJar(String classpath) {
+        for (String entry : classpath.split(File.pathSeparator)) {
+            if (new File(entry).getName().matches("lombok-\\d.*\\.jar")) {
+                return entry;
+            }
+        }
+        return null;
+    }
+
+    /** 內容來自記憶體，但沿用原始檔的路徑，Lombok 才找得到專案的 {@code lombok.config}。 */
+    private static JavaFileObject memorySource(Path file, String source) {
+        return new SimpleJavaFileObject(file.toUri(), JavaFileObject.Kind.SOURCE) {
+            @Override
+            public CharSequence getCharContent(boolean ignoreEncodingErrors) {
+                return source;
+            }
+        };
+    }
+
+    /** 編譯成功時回傳 {@code null}，失敗時回傳編譯器訊息。 */
+    private static String compile(Path file, String source, String classpath, Path output)
+            throws IOException {
+        JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
+        StringWriter messages = new StringWriter();
+        try (StandardJavaFileManager files =
+                     compiler.getStandardFileManager(null, null, StandardCharsets.UTF_8)) {
+            // Java 8 在呼叫 setLocation 後會忽略 -classpath 選項，因此兩者都直接設定。
+            files.setLocation(StandardLocation.CLASS_PATH, classpathFiles(classpath));
+            files.setLocation(StandardLocation.CLASS_OUTPUT, Collections.singletonList(output.toFile()));
+            boolean successful = compiler.getTask(
+                    messages, files, null, options(classpath), null,
+                    Collections.singletonList(memorySource(file, source))
+            ).call();
+            return successful ? null : messages.toString().trim();
+        }
+    }
+
+    private static String quote(String value) {
+        StringBuilder result = new StringBuilder("\"");
+        for (char character : value.toCharArray()) {
+            if (character == '"' || character == '\\') {
+                result.append('\\').append(character);
+            } else if (character < 0x20 || character > 0x7e) {
+                result.append(String.format("\\u%04x", (int) character));
+            } else {
+                result.append(character);
+            }
+        }
+        return result.append('"').toString();
     }
 }

@@ -24,7 +24,7 @@ disallowed-tools: Bash, NotebookEdit
 1. 呼叫 `rank_unit_test_targets`，依工程師在 `/unit-test` 後面寫的內容填參數，沒寫的參數就省略：
    - 指定類別或套件：填 `scope`，例如 `["OrderPlacementService"]` 或 `["com.example.order"]`。
    - 只做改過的類別：填 `changed_since`，例如 `v1.2`；可用 Git 標籤、提交或分支。
-2. 回傳 `ranking-failed` 時原樣回報 `message` 後結束。
+2. 回傳 `ranking-failed` 時原樣回報 `message` 後結束。`unsupported_modules` 有內容時，表示這些模組的原始碼不在 Maven 標準位置、沒有盤點到，寫進最終彙整。
 3. `unpublished_runs` 有內容時，表示上次在發布前中斷，先對每個 `run_id` 確認沒抓到的改法，再呼叫一次 `publish_unit_test`。
 4. `to_decide` 依套件列出還沒決定的候選；`planned` 是先前排好、還沒做的，直接接著做，不必重新決定。
 
@@ -41,8 +41,8 @@ disallowed-tools: Bash, NotebookEdit
 
 從 `remaining` 或 `planned` 的 `next` 依序取，一批最多 10 個；工程師有指定數量時，總數不得超過。每批依序執行：
 
-1. 讀這批型別的原始碼，並對照讀過的規格。外部規格只接受專案根目錄 `README*`、`docs/**`、`openspec/specs/**` 或 `src/main/resources/**`。`openspec/specs/**` 裡工程師確認過的情境和其他規格不同時，以工程師確認的為準；每個情境都要排進它所屬型別的任務單，漏掉時準備工具會拒絕。
-2. 為每個型別寫任務單，格式見下一節，再呼叫一次 `prepare_unit_test_workspaces`。`files` 列出的每份規格都要有規則引用；這批真的用不到的，逐份寫進 `unused_specs`，說明它寫什麼、為什麼無關。任務單有誤時依 `message` 修正後重新呼叫；其他失敗不得自行執行 Git 修復，列出原因後結束。
+1. 讀這批型別的原始碼，並對照讀過的規格。外部規格只接受專案根目錄或各模組的 `README*`、`docs/**`、`openspec/specs/**` 與 `src/main/resources/**`。`openspec/specs/**` 裡工程師確認過的情境和其他規格不同時，以工程師確認的為準；每個情境都要排進它所屬型別的任務單，漏掉時準備工具會拒絕。
+2. 為每個型別寫任務單，格式見下一節，再呼叫一次 `prepare_unit_test_workspaces`。`files` 列出的每份規格都要有規則引用；這批真的用不到的，逐份寫進 `unused_specs`，說明它寫什麼、為什麼無關。任務單有誤時依 `message` 修正後重新呼叫；其他失敗（包括工具試跑建置失敗）不得自行修復 Git 或專案設定，原樣列出 `message` 後結束。
 3. 對回傳的每個 `worktrees` 項目恰好呼叫一次內建 Agent，`subagent_type` 必須是 `unit-test`，`run_in_background` 必須是 `false`。提示詞只放該項目的 `target_class` 與 `worktree`；任務單由子代理用工具讀取，不要重複貼上。同一批在同一輪回覆中全部送出。
 4. 等待這批全部結束，依「確認沒抓到的改法」一節逐項判斷。沒有判斷完，發布工具會拒絕。
 5. 呼叫一次 `publish_unit_test`，只傳入準備工具回傳的 `run_id`。部分子代理失敗時仍要呼叫；工具會自行分組、整組重跑測試、撰寫 PR 說明，並列出沒收進來的類別。同一個 `run_id` 不得重複呼叫，只有回傳 `survivors-not-reviewed` 時例外：判斷完再呼叫。發布因登入、網路或平台設定失敗時，停止並回報，不再派下一批。
@@ -52,7 +52,7 @@ disallowed-tools: Bash, NotebookEdit
 ### 任務單
 
 - `rules`：一條只寫一件事，要能直接變成測試，寫出門檻值與預期結果。例如寫「總額剛好等於 `500.00` 可以通過，`500.01` 拒絕」，不要寫「檢查總額上限」。
-- `source`：規格的檔案與行號。規格沒寫時才用程式位置 `src/main/java/…/Foo.java#方法`，代表照現有程式推測。規格和程式衝突時依規格寫，並在 `unclear` 註明。
+- `source`：規格的檔案與行號。規格沒寫時才用程式位置 `src/main/java/…/Foo.java#方法`（多模組時前面加上模組目錄），代表照現有程式推測。規格和程式衝突時依規格寫，並在 `unclear` 註明。
 - `pitfall`：這條最容易漏的地方，例如剛好等於門檻、取位方向、失敗後不得再呼叫付款。
 - `combinations`：狀態與事件這類要列完全部組合的 enum。只填受測方法直接接收的參數型別。
 - `unclear`：規格沒寫清楚或互相矛盾的事，不要替規格決定答案。

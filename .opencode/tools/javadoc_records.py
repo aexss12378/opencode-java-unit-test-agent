@@ -27,6 +27,16 @@ class CommandRun(TypedDict):
     output: str
 
 
+class Build(TypedDict):
+    """一個要從同一個目錄編譯的 Maven 專案；modules 相對於 directory。"""
+
+    directory: str
+    modules: list[str]
+    java_home: str
+    java_note: str
+    javadoc: bool
+
+
 class Validation(TypedDict):
     changed_files: list[str]
     failed_files: list[FailedFile]
@@ -42,6 +52,18 @@ class Publication(TypedDict):
     publisher: NotRequired[str]
 
 
+class StyleTool(TypedDict):
+    version: str
+    classpath: str
+    java_home: str
+
+
+class StyleViolation(TypedDict):
+    line: int
+    message: str
+    check: str
+
+
 class ReportedConflict(TypedDict):
     line: int
     name: str
@@ -55,6 +77,18 @@ class Outcome(TypedDict):
     status: Literal["completed", "failed"]
     message: str
     blocked_declarations: list[ReportedConflict]
+    # 大檔案有幾份沒完成時，那幾份的宣告保持原樣，其餘照常更新。
+    unfinished_declarations: NotRequired[list[ReportedConflict]]
+
+
+class PartResult(TypedDict):
+    """大檔案其中一份的進度；行號都是原始檔案的行號，不會因為別份寫入而改變。"""
+
+    status: Literal["draft", "completed", "failed"]
+    message: str
+    # 以宣告在檔案中的順序為鍵。
+    javadocs: dict[str, str]
+    blocked: dict[str, str]
 
 
 class State(TypedDict):
@@ -66,6 +100,10 @@ class State(TypedDict):
     base_sha: str
     status: Literal["prepared", "validated", "published"]
     files: list[str]
+    builds: list[Build]
+    # 派工前就知道不能處理的檔案。
+    skipped_files: list[FailedFile]
     validation: Validation | None
+    style_tool: StyleTool
     dispatches: NotRequired[dict[str, int]]
     publication: NotRequired[Publication]

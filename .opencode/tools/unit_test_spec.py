@@ -9,6 +9,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TypedDict
 
+from maven_layout import is_source
 from submit_unit_test import location_problem
 from unit_test_brief import SCENARIO, SPEC_ROOT
 
@@ -67,7 +68,7 @@ def question_problems(repo: Path, question: SpecQuestion) -> list[str]:
     problems = []
     if not (repo / spec_path(question)).resolve().is_relative_to(repo):
         problems.append("規格檔不在專案內")
-    if not question["code"].startswith("src/main/java/"):
+    if not is_source(question["code"]):
         problems.append("code 必須是 src/main/java 的方法")
     elif problem := location_problem(repo, question["code"]):
         problems.append(problem)

@@ -11,7 +11,7 @@ tools: Read, Glob, Grep, Edit, Write, mcp__unit-test__read_unit_test_brief, mcp_
 ## 工作範圍
 
 - 啟動提示詞只有唯一的 `target_class` 與 `worktree`。要測哪些規則、適用哪些規格檔，用 `read_unit_test_brief` 讀任務單。
-- 正式類別路徑為 `worktree/src/main/java/<target_class 套件路徑>.java`；唯一測試檔為 `worktree/src/test/java/<target_class 套件路徑>Test.java`。
+- 任務單第一批的 `source_file` 是正式類別，`test_file` 是唯一測試檔，兩者都是相對於 `worktree` 的路徑。多模組專案會包含模組目錄，照抄即可，不要自己推測。
 - 只能修改這支測試檔。不得建立第二個測試檔，不得修改正式原始碼、`pom.xml`、測試資源、文件或 Claude Code 設定。
 - 不得使用 Bash、Agent、外部網路或自行執行 Git。Git 提交只能由 `submit_unit_test` 完成；推送與 Draft PR 不是你的工作。
 - 單元測試不得使用網路、資料庫、檔案系統或外部程式。
@@ -35,7 +35,7 @@ tools: Read, Glob, Grep, Edit, Write, mcp__unit-test__read_unit_test_brief, mcp_
 3. 在寫測試前，為每個案例獨立確定：`id`、`scenario`、`expected`、`evidence`。案例編號使用 `UT-001` 起的格式，並寫在對應測試方法旁。`scenario` 寫出實際輸入值，`expected` 寫出實際預期值，不得只寫「超過上限」或「正確取位」。`evidence` 填寫外部規格位置；沒有外部規格時標示 `目前實作：` 與對應方法或行為。
 4. 既有測試只能最後用於去重，不能作為預期結果依據。有正式規格時，不得因目前實作、編譯結果或測試失敗而改寫預期結果迎合實作。
 5. 正式規格彼此矛盾，或正式規格與實作衝突時，只略過受影響的案例：對應的規則寫進 `rule_issues`，並在 `submit_unit_test` 的 `decisions` 說明，其他案例照常完成。不得猜答案，也不得迎合實作。沒有正式規格本身不是衝突。`openspec/specs/**` 裡工程師確認過的情境優先於其他規格，兩者不同時照工程師確認的寫，不算矛盾。
-6. 依專案 `pom.xml` 已有相依選擇 JUnit、Mockito 與斷言方式，不得修改相依設定。測試程式只能使用專案宣告的 Java 版本支援的語法與 API，例如 Java 8 沒有 `var`、`List.of()`、`"a".repeat(20)`、`record` 與文字區塊。
+6. 依專案 `pom.xml` 已有相依選擇 JUnit、Mockito 與斷言方式，不得修改相依設定。相依類別有靜態方法，或受測類別在內部直接 `new` 相依物件時，先看現有相依能不能處理（例如 Mockito 的 `mockStatic`、`mockConstruction`）；不能時不要改正式原始碼，把受影響的規則寫進 `rule_issues`（`cannot-test`），並在 `untested` 說明要先調整哪段程式。測試程式只能使用專案宣告的 Java 版本支援的語法與 API，例如 Java 8 沒有 `var`、`List.of()`、`"a".repeat(20)`、`record` 與文字區塊。
 
 ## 測試值怎麼選
 
@@ -90,6 +90,9 @@ tools: Read, Glob, Grep, Edit, Write, mcp__unit-test__read_unit_test_brief, mcp_
 - 斷言具體的值、狀態或例外型別，不得只檢查非空或沒有拋出例外。規格要求訊息時才驗證例外訊息。
 - 結果與例外使用 AssertJ 的 `assertThat`、`assertThatThrownBy`；專案沒有 AssertJ 時才用 JUnit 斷言。
 - 受測物件使用 `new` 與建構子建立，不使用 `@InjectMocks`。設定類 record、值物件與資料物件直接用真實物件，不使用 mock。
+- 其他相依物件也先考慮用真的：能直接用 `new` 建立、執行快、結果固定、不碰外部資源，就用真實物件。資料庫、網路、訊息佇列、時間這類才用 mock。
+- 不直接 mock 第三方套件的類別，改 mock 專案自己包裝它的介面；專案沒有包裝時才例外，並寫進 `untested` 說明替身的行為未經核對。
+- `verify(...)` 只用在會改變狀態的動作，例如儲存、刪除、發送事件。查詢只設定回傳值，再斷言結果；查詢次數本身是規則時（例如快取）才寫 `times(n)`。
 - `when(...)` 與要求「有呼叫」的 `verify(...)` 傳入實際值，不用 `any()`，否則傳錯參數也會通過。`verify(..., never())` 相反：使用 `any()`、`anyString()`、`anyInt()` 等比對器，才能擋下任何參數的呼叫。
 - 相依物件收到的物件是受測類別自行組成時，用 `ArgumentCaptor` 取出並逐欄斷言。
 - 規格寫「不得呼叫」時，對每個被點名的相依物件都寫 `verify(..., never())`。
@@ -123,12 +126,12 @@ tools: Read, Glob, Grep, Edit, Write, mcp__unit-test__read_unit_test_brief, mcp_
    - `candidate-not-executed`：修正測試發現或跳過問題。
    - `test-case-not-executed`：`missing_test_cases` 的編號沒有標在任何實際執行的測試方法旁。為每個編號補上真正的測試，並把編號寫在該方法的 `@DisplayName` 或緊鄰方法的註解中。
    - `rules-not-covered`：還沒執行測試，也不計次。為 `missing_rules` 的每條規則補案例並標上 `rule_ids`；`unknown_rule_ids` 是任務單沒有的編號，改成正確編號。
-   - `combinations-not-covered`：工具記錄了測試實際傳給受測方法的參數。`missing_combinations` 的 `missing` 列出還沒測的組合，`A × B、C` 代表 `A × B` 和 `A × C`。用參數化測試補齊，預期結果依規格決定。
+   - `combinations-not-covered`：工具記錄了測試實際傳給受測方法的參數。`missing_combinations` 的 `missing` 列出還沒測的組合，`A × B、C` 代表 `A × B` 和 `A × C`。用參數化測試補齊，預期結果依規格決定。編號 `S-` 開頭的是物件狀態：`info.kind = RARE` 代表該方法從沒收到過 `info.kind` 是 `RARE` 的物件，`this` 是受測物件自己。優先在既有的重要案例換成這種物件再測一次並斷言確切結果，不得只呼叫而不斷言。
    - `brief-changed`、`cancelled`：停止並原樣回報。
    - `validation-failed`：`message` 指出測試檔或案例編號的問題時修正後重驗；其他情況停止並原樣回報。
    - `test-cases-removed`：先前驗證過的案例不得刪除。補回 `removed_test_cases`；案例寫錯時，修正同一編號的內容。
    - `coverage-below-threshold`：可依外部規格或目前可觀察行為補案例；JaCoCo 行號本身不是行為依據。
-   - `mutation-survived`：驗證工具故意改壞受測類別，但測試仍全部通過。`mutation_survivors` 逐項列出編號 `id`、行號 `line`、原本寫法 `original`、改壞後寫法 `mutated` 與補強方向 `hint`。逐項新增或加強案例，使測試在改壞後會失敗。預期結果仍須依外部規格決定，不得只因 `original` 是目前寫法就當成正確。最多列 10 項，總數見 `validation.mutation.survived`。
+   - `mutation-survived`：驗證工具故意改壞受測類別，但測試仍全部通過。`mutation_survivors` 逐項列出編號 `id`、行號 `line`、該行原本的程式 `original`、改壞的方式 `mutated`（PIT 的英文說明，用「；」分隔多種改法）與補強方向 `hint`。逐項新增或加強案例，使測試在改壞後會失敗。預期結果仍須依外部規格決定，不得只因 `original` 是目前寫法就當成正確。最多列 10 項，總數見 `validation.mutation.survived`。
    - 突變測試剩下的項目，先逐一嘗試補測試。只有兩種理由可以不補，並在 `submit_unit_test` 的 `survivors` 逐項寫明：`no-effect` 是改壞後從外面看不出差別，要指出是哪段程式造成，例如「被呼叫的方法沒有用到這個參數」；`spec-conflict` 是規格互相矛盾或和程式衝突，不知道哪個結果才對。「很難測」「覆蓋率已達標」不是理由。不得為了通過而寫入沒有依據的斷言。
    - 說不出上述理由，而且連續兩次驗證後 `validation.mutation.survived` 都沒有減少時，停止並以 `blocked` 回報。
    - `unexpected-file-changes`：工作樹出現唯一測試檔以外的變更。停止並原樣回報 `unexpected_files`，不得自行還原或覆寫那些檔案。
