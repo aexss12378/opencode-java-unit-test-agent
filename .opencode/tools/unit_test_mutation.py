@@ -1,0 +1,400 @@
+"""用 PIT 做突變測試：逐一改壞受測類別的位元組碼，檢查候選測試是否會失敗。
+
+PIT 由受測專案的 Maven 下載，不會改動專案的 pom.xml。PIT 沒有「改變取位方式」和「傳錯參數」
+這兩條規則，由 `pit/` 內的外掛補上。
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import tempfile
+import xml.etree.ElementTree as ET
+from collections.abc import Callable
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import NamedTuple
+
+from java_environment import RunCommand, ToolDownloadError, ToolNetworkError, tool_classpath
+from unit_test_records import MutationSummary, Survivor
+
+PIT_DIRECTORY = Path(__file__).resolve().parent / "pit"
+TIMEOUT_SECONDS = 1_200
+NOTHING_TO_MUTATE = "PIT 在受測類別找不到可以改壞的程式，不能當成通過"
+RECHECK_TIMEOUT_SECONDS = 120
+WORKERS = min(4, os.cpu_count() or 1)
+# 1.30.1 需要 Java 11 以上，1.31.1 已不能在 Java 11 執行；Java 8 要用 1.17.4。
+PIT_VERSION = "1.30.1"
+JAVA_8_PIT_VERSION = "1.17.4"
+ENGINE = "org.pitest.mutationtest.engine.gregor"
+# PIT 以 ServiceLoader 載入補充的規則：服務名稱與實作類別。
+ADDED_MUTATORS = {
+    f"{ENGINE}.MethodMutatorFactory": "RoundingModeMutator",
+    f"{ENGINE}.config.MutatorGroup": "ArgumentMutator$Group",
+}
+# 移除建構式呼叫只會讓 `throw new X()` 多出重複的改法。
+MUTATORS = "ALL,-CONSTRUCTOR_CALLS"
+# 移除 Objects.requireNonNull 後，通常仍會在稍後拋出相同例外；lombok 是產生的程式碼。
+# 不用 PIT 的 --avoidCallsTo：它會略過整行，例如 Java 21 的 switch 由編譯器加上 requireNonNull，整行就都測不到。
+IGNORED_CALLS = ("java/util/Objects::requireNonNull", "lombok/")
+# 匯出的改法附帶的說明，例如 clazz=a.B, method=<clinit>, methodDesc=()V], indexes=[4], mutator=X]。
+EXPORTED = re.compile(
+    r"clazz=(?P<owner>[^,]+), method=(?P<method>[^,]+), .*?"
+    r"indexes=\[(?P<index>\d+)[^\]]*\], mutator=(?P<mutator>[^\]]+)\]"
+)
+HINTS = {
+    "界線值": "補一個輸入剛好等於界線值的案例。",
+    "忽略條件": "補一個只有這個條件成立（或不成立）的案例，並驗證兩者結果不同。",
+    "算術運算": "使用會讓兩種運算得到不同結果的數值，並驗證確切結果。",
+    "取位方式": "改用取位前後會不同的數值，例如第三位小數為 5 以上，並驗證確切結果。",
+    "傳入參數": "驗證相依物件收到的確切參數值，不要使用 any() 或 anyString()。",
+    "移除呼叫": "驗證這個呼叫確實發生且參數正確，或驗證用到它回傳值的確切結果。",
+    "略過呼叫": "補一個會被這個呼叫擋下或改變結果的案例，並驗證確切的例外或結果。",
+    "回傳值": "驗證確切的回傳值。",
+    "欄位值": "驗證用到這個欄位的確切結果。",
+    "常數": "驗證受這個數值影響的確切結果。",
+    "分支": "為 switch 的每個分支各補一個案例，並驗證確切結果。",
+}
+# PIT 的類別名稱；部分規則「_」後面還有細項名稱。
+OPERATORS = {
+    "ConditionalsBoundaryMutator": "界線值",
+    "NegateConditionalsMutator": "忽略條件",
+    "RemoveConditionalMutator": "忽略條件",
+    "MathMutator": "算術運算",
+    "IncrementsMutator": "算術運算",
+    "RemoveIncrementsMutator": "算術運算",
+    "InvertNegsMutator": "算術運算",
+    "BigDecimalMutator": "算術運算",
+    "BigIntegerMutator": "算術運算",
+    "RoundingModeMutator": "取位方式",
+    "ArgumentMutator": "傳入參數",
+    "VoidMethodCallMutator": "移除呼叫",
+    "NonVoidMethodCallMutator": "移除呼叫",
+    "ArgumentPropagationMutator": "略過呼叫",
+    "NakedReceiverMutator": "略過呼叫",
+    "BooleanFalseReturnValsMutator": "回傳值",
+    "BooleanTrueReturnValsMutator": "回傳值",
+    "EmptyObjectReturnValsMutator": "回傳值",
+    "NullReturnValsMutator": "回傳值",
+    "PrimitiveReturnsMutator": "回傳值",
+    "MemberVariableMutator": "欄位值",
+    "InlineConstantMutator": "常數",
+    "SwitchMutator": "分支",
+    "RemoveSwitchMutator": "分支",
+}
+
+
+class MutationError(RuntimeError):
+    """突變測試無法執行；不是候選測試的錯誤。"""
+
+
+class MutationNetworkError(MutationError):
+    """下載 PIT 時的網路問題。"""
+
+
+class MutationRun(NamedTuple):
+    exit_code: int
+    summary: MutationSummary
+    survivors: list[Survivor]
+
+
+@dataclass(frozen=True)
+class Mutation:
+    line: int
+    operator: str
+    description: str
+    owner: str
+    method: str
+    status: str
+    # PIT 用來認出同一個改法的位置與規則。
+    key: tuple[str, str]
+
+
+def compile_java(
+    java_home: Path,
+    sources: list[Path],
+    classpath: str,
+    output: Path,
+    run: RunCommand,
+    environment: dict[str, str],
+) -> None:
+    output.mkdir()
+    result = run(
+        [
+            str(java_home / "bin/javac"),
+            "-encoding",
+            "UTF-8",
+            "-proc:none",
+            "-cp",
+            classpath,
+            "-d",
+            str(output),
+            *map(str, sources),
+        ],
+        cwd=output,
+        timeout=TIMEOUT_SECONDS,
+        env=environment,
+    )
+    if result.returncode != 0:
+        raise MutationError(f"無法編譯突變測試的輔助程式：{result.stderr.strip()[-2_000:]}")
+
+
+def read_report(report: Path) -> list[Mutation]:
+    try:
+        root = ET.parse(report).getroot()
+    except (ET.ParseError, OSError) as exc:
+        raise MutationError("突變測試沒有產生有效報告") from exc
+    return [
+        Mutation(
+            line=int(node.findtext("lineNumber", "0")),
+            operator=OPERATORS[
+                node.findtext("mutator", "").rsplit(".", 1)[-1].split("_", 1)[0]
+            ],
+            description=node.findtext("description", ""),
+            owner=node.findtext("mutatedClass", ""),
+            method=node.findtext("mutatedMethod", ""),
+            status=node.attrib["status"],
+            key=(node.findtext("indexes/index", ""), node.findtext("mutator", "")),
+        )
+        for node in root.iter("mutation")
+    ]
+
+
+def generated_by_lombok(mutation: Mutation, source: str) -> bool:
+    """舊版 Lombok 不會標記自己產生的程式碼，PIT 認不出來，只能對照原始碼。"""
+    if mutation.method.startswith("lambda$"):
+        return False
+    if mutation.method in ("<init>", "<clinit>"):
+        # 產生的建構式沒有自己的程式碼，行號落在註解上。
+        line = source.splitlines()[mutation.line - 1].strip()
+        return line.startswith("@") and "=" not in line and "{" not in line
+    declaration = rf"\b{re.escape(mutation.method)}\s*\([^;{{}}]*\)\s*(throws\s[^;{{]+)?\{{"
+    return re.search(declaration, source) is None
+
+
+def ignored(mutation: Mutation, source: str) -> bool:
+    called = mutation.description.partition(" call to ")[2]
+    if called.startswith(IGNORED_CALLS):
+        return True
+    # JDK 19 以上的編譯器串接字串時，會自己加上 String.valueOf。
+    return (
+        called == "java/lang/String::valueOf"
+        and "valueOf" not in source.splitlines()[mutation.line - 1]
+    )
+
+
+def branching_methods(jacoco_report: Path, target_class: str) -> set[tuple[str, str]]:
+    """有判斷式的方法一定找得到改法；用另一個工具的結果核對，PIT 漏掉時才不會當成通過。"""
+    name = target_class.replace(".", "/")
+    return {
+        (owner.attrib["name"].replace("/", "."), method.attrib["name"])
+        for owner in ET.parse(jacoco_report).getroot().iter("class")
+        if owner.attrib["name"].partition("$")[0] == name
+        for method in owner.iter("method")
+        if any(counter.attrib["type"] == "BRANCH" for counter in method.iter("counter"))
+    }
+
+
+def require_complete(mutations: list[Mutation], expected: set[tuple[str, str]]) -> None:
+    skipped = expected - {(item.owner, item.method) for item in mutations}
+    if skipped:
+        names = "、".join(f"{owner}.{method}" for owner, method in sorted(skipped))
+        raise MutationError(f"PIT 略過了有判斷式的方法，不能當成通過：{names}")
+
+
+def used_by_static_initializer(mutations: list[Mutation]) -> set[tuple[str, str]]:
+    """靜態初始化和它直接或間接呼叫的方法；每個呼叫都會有一個「removed call to」改法。"""
+    calls: dict[tuple[str, str], set[tuple[str, str]]] = {}
+    for item in mutations:
+        owner, separator, method = item.description.partition("removed call to ")[2].partition("::")
+        if separator:
+            called = (owner.replace("/", "."), method)
+            calls.setdefault((item.owner, item.method), set()).add(called)
+    found: set[tuple[str, str]] = set()
+    pending = [(item.owner, item.method) for item in mutations if item.method == "<clinit>"]
+    while pending:
+        current = pending.pop()
+        if current not in found:
+            found.add(current)
+            pending += calls.get(current, ())
+    return found
+
+
+def recheck_static_initializers(
+    mutations: list[Mutation],
+    exported: Path,
+    passes: Callable[[Path | None], bool],
+) -> list[Mutation]:
+    """靜態初始化只在第一個用到類別的測試執行，PIT 因此只用那個測試檢查，會誤報沒抓到。
+
+    這些改法改用全部測試、各開一個新的 JVM 重跑。
+    """
+    affected = used_by_static_initializer(mutations)
+    suspects = [
+        item for item in mutations
+        if item.status == "SURVIVED" and (item.owner, item.method) in affected
+    ]
+    if not suspects:
+        return mutations
+    if not passes(None):
+        raise MutationError("候選測試在 Maven 通過，但重跑靜態初始化的改法前，用未修改的類別執行沒有通過")
+    folders: dict[tuple[str, str, tuple[str, str]], Path] = {}
+    for details in exported.rglob("details.txt"):
+        match = EXPORTED.search(details.read_text(encoding="utf-8"))
+        if match is not None:
+            folders[(match["owner"], match["method"], (match["index"], match["mutator"]))] = details.parent
+    detected = set()
+    for number, item in enumerate(suspects):
+        folder = folders[(item.owner, item.method, item.key)]
+        classes = exported / f"recheck-{number}"
+        copy = classes / f"{item.owner.replace('.', '/')}.class"
+        copy.parent.mkdir(parents=True)
+        shutil.copyfile(folder / f"{item.owner}.class", copy)
+        if not passes(classes):
+            detected.add(item)
+    return [replace(item, status="KILLED") if item in detected else item for item in mutations]
+
+
+def summarize(mutations: list[Mutation], source: str) -> tuple[MutationSummary, list[Survivor]]:
+    """同一行、同一類的改法補強方向相同，合併成一項，避免重複說明。"""
+    lines = source.splitlines()
+    missed: dict[tuple[int, str], list[str]] = {}
+    detected = 0
+    for mutation in mutations:
+        if mutation.status not in ("SURVIVED", "NO_COVERAGE"):
+            detected += 1
+        else:
+            descriptions = missed.setdefault((mutation.line, mutation.operator), [])
+            if mutation.description not in descriptions:
+                descriptions.append(mutation.description)
+    survivors: list[Survivor] = [
+        {
+            "id": f"M-{number:02d}",
+            "line": line,
+            "operator": operator,
+            "original": " ".join(lines[line - 1].split()) if 0 < line <= len(lines) else "",
+            # 排序讓本機與 CI 的內容一致，才能比對 commit 裡的確認紀錄。
+            "mutated": "；".join(sorted(descriptions)),
+            "hint": HINTS[operator],
+        }
+        for number, ((line, operator), descriptions) in enumerate(sorted(missed.items()), start=1)
+    ]
+    summary: MutationSummary = {
+        "total": detected + len(survivors),
+        "detected": detected,
+        "timed_out": sum(mutation.status == "TIMED_OUT" for mutation in mutations),
+        "survived": len(survivors),
+    }
+    return summary, survivors
+
+
+def run_mutation_tests(
+    project: Path,
+    source_file: str,
+    target_class: str,
+    candidate_class: str,
+    java_home: Path,
+    test_classpath: str,
+    runner: Path,
+    branching: set[tuple[str, str]],
+    run: RunCommand,
+    environment: dict[str, str],
+) -> MutationRun:
+    entries = test_classpath.split(os.pathsep)
+    with tempfile.TemporaryDirectory(prefix="opencode-mutation-") as temporary:
+        work = Path(temporary).resolve()
+        version = PIT_VERSION
+        if (java_home / "lib/tools.jar").is_file():
+            version = JAVA_8_PIT_VERSION
+        try:
+            downloaded = tool_classpath(
+                project,
+                PIT_DIRECTORY / "pom.xml",
+                work,
+                java_home,
+                run,
+                environment,
+                f"-Dpit.version={version}",
+            )
+        except ToolNetworkError as error:
+            raise MutationNetworkError(str(error)) from error
+        except ToolDownloadError as error:
+            raise MutationError(f"無法取得 PIT：{error}") from error
+        tools = downloaded.split(os.pathsep)
+        if not any(Path(entry).name.startswith("junit-platform-engine-") for entry in entries):
+            # 只有 JUnit 4 時，載入 JUnit 5 外掛會失敗。
+            tools = [tool for tool in tools if not Path(tool).name.startswith("pitest-junit5-plugin-")]
+        added = work / "added"
+        compile_java(
+            java_home,
+            sorted(PIT_DIRECTORY.glob("*.java")),
+            os.pathsep.join(tools),
+            added,
+            run,
+            environment,
+        )
+        services = added / "META-INF/services"
+        services.mkdir(parents=True)
+        for service, name in ADDED_MUTATORS.items():
+            (services / service).write_text(name, encoding="utf-8")
+        report = work / "report"
+        result = run(
+            [
+                str(java_home / "bin/java"),
+                "-cp",
+                # 專案的套件放前面，測試才會用到專案自己的版本。
+                os.pathsep.join([*entries, str(added), *tools]),
+                "org.pitest.mutationtest.commandline.MutationCoverageReport",
+                f"--reportDir={report}",
+                f"--targetClasses={target_class},{target_class}$*",
+                f"--targetTests={candidate_class}",
+                "--sourceDirs=src/main/java",
+                f"--mutators={MUTATORS}",
+                # FSTATI 會連寫成靜態常數的 lambda 一起略過，業務規則就測不到。
+                "--features=-FSTATI,+EXPORT",
+                "--outputFormats=XML",
+                "--timestampedReports=false",
+                f"--threads={WORKERS}",
+            ],
+            cwd=project,
+            timeout=TIMEOUT_SECONDS,
+            env=environment,
+        )
+        if result.returncode in (124, 130):
+            nothing: MutationSummary = {"total": 0, "detected": 0, "timed_out": 0, "survived": 0}
+            return MutationRun(result.returncode, nothing, [])
+        if result.returncode != 0:
+            log = (result.stdout + result.stderr).strip()
+            if "No mutations found" in log:
+                raise MutationError(NOTHING_TO_MUTATE)
+            raise MutationError(f"PIT 執行失敗：{log[-2_000:]}")
+        mutations = read_report(report / "mutations.xml")
+        require_complete(mutations, branching)
+
+        def passes(classes: Path | None) -> bool:
+            compiled = work / "runner"
+            if not compiled.exists():
+                compile_java(java_home, [runner], test_classpath, compiled, run, environment)
+            process = run(
+                [
+                    str(java_home / "bin/java"),
+                    "-cp",
+                    os.pathsep.join([*([str(classes)] if classes else []), *entries, str(compiled)]),
+                    runner.stem,
+                    candidate_class,
+                ],
+                cwd=project,
+                timeout=RECHECK_TIMEOUT_SECONDS,
+                env=environment,
+            )
+            return process.returncode == 0
+
+        mutations = recheck_static_initializers(mutations, report / "export", passes)
+    source = (project / source_file).read_text(encoding="utf-8")
+    if any(Path(entry).name.startswith("lombok-") for entry in entries):
+        mutations = [item for item in mutations if not generated_by_lombok(item, source)]
+    mutations = [item for item in mutations if not ignored(item, source)]
+    if not mutations:
+        raise MutationError(NOTHING_TO_MUTATE)
+    return MutationRun(0, *summarize(mutations, source))

@@ -277,6 +277,8 @@ public class FeeTest {
 }
 """
 STRONG = "assertEquals(15, new Fee().total(10)); assertEquals(5, new Fee().total(0)); assertEquals(0, new Fee().total(-5));"
+# Java 21 的範例用 switch 的 default 處理負數。
+JAVA_21_DEFAULT = " assertEquals(-1, new Fee().total(-7));"
 WEAK = "assertEquals(true, new Fee().total(10) > 0);"
 
 
@@ -308,7 +310,8 @@ class LtsProjectsTest(unittest.TestCase):
             target = load_target(root, data)
             test_file = target.worktree / target.test_file
 
-            write(test_file, test_source.replace("ASSERTIONS", STRONG))
+            strong = STRONG + (JAVA_21_DEFAULT if version == 21 else "")
+            write(test_file, test_source.replace("ASSERTIONS", strong))
             result = validate(target, data)
             self.assertEqual(result["status"], "validation-passed", result)
             self.assertGreater(result["validation"]["mutation"]["total"], 0)

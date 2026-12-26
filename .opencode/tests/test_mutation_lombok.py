@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 import shutil
 import subprocess
@@ -15,10 +14,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 
 from test_validate_unit_test import junit_jars, write
-from validate_unit_test import JAVA_TOOLS
+from unit_test_mutation import MutationRun, run_mutation_tests
+from validate_unit_test import JAVA_TOOLS, child_environment, run_command
 
 # 使用 days() 而不是 getDays()，只有讀到 lombok.config 才能編譯。
-LOMBOK_CONFIG = "lombok.accessors.fluent = true\n"
+# 關掉標記等同舊版 Lombok：PIT 認不出哪些是產生的程式碼。
+LOMBOK_CONFIG = "lombok.accessors.fluent = true\nlombok.addLombokGeneratedAnnotation = false\n"
 LOAN = """package example;
 
 import lombok.Builder;
@@ -80,49 +81,34 @@ def lombok_jar() -> Path | None:
     "需要 JDK，以及本機 Maven 儲存庫的 JUnit 5 與 Lombok",
 )
 class LombokMutationTest(unittest.TestCase):
-    def mutate(self, checks: str) -> dict[str, object]:
+    def mutate(self, checks: str) -> MutationRun:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            source = Path("src/main/java/example/Loan.java")
-            test = Path("src/test/java/example/LoanTest.java")
+            source = "src/main/java/example/Loan.java"
+            test = "src/test/java/example/LoanTest.java"
             write(root / "lombok.config", LOMBOK_CONFIG)
             write(root / source, LOAN)
             write(root / test, LOAN_TEST.replace("CHECKS", checks))
-            for name in ("tool", "work"):
-                (root / name).mkdir()
             lombok = str(lombok_jar())
             classpath = os.pathsep.join(
                 [str(root / "classes"), *map(str, junit_jars()), str(launcher_jar()), lombok]
             )
-            for command in (
-                ["javac", "-cp", classpath, "-processorpath", lombok, "-d", "classes", str(source), str(test)],
-                ["javac", "-encoding", "UTF-8", "-d", "tool", str(JAVA_TOOLS / "MutationTester.java")],
-            ):
-                subprocess.run(command, cwd=root, check=True, capture_output=True)
-            result = subprocess.run(
-                [
-                    "java", "-cp", "tool", "MutationTester", str(source), "example.Loan", "example.LoanTest",
-                    classpath, "work", "2", str(JAVA_TOOLS / "MutationTestRunner.java"),
-                ],
-                cwd=root, check=True, capture_output=True, text=True,
+            subprocess.run(
+                ["javac", "-g", "-cp", classpath, "-processorpath", lombok, "-d", "classes", source, test],
+                cwd=root, check=True, capture_output=True,
             )
-            report = json.loads(result.stdout)
-            self.assertNotIn("error", report)
-            return report
+            return run_mutation_tests(
+                root, source, "example.Loan", "example.LoanTest",
+                Path(shutil.which("javac") or "").resolve().parents[1],
+                classpath, JAVA_TOOLS / "CandidateTestRunner.java", set(), run_command, child_environment(),
+            )
 
     def test_reports_only_code_written_in_the_source_file(self) -> None:
         result = self.mutate("")
-        self.assertEqual(
-            {(item["line"], item["original"], item["mutated"]) for item in result["survivors"]},
-            {
-                (16, "today > days() && open", "!(today > days() && open)"),
-                (16, "today > days()", "today >= days()"),
-                (16, "today > days()", "true"),
-                (16, "open", "true"),
-                (21, "days() - today", "days() + today"),
-                (21, "days() - today", "(int) ((days() - today) + 1)"),
-                (25, "id()", '((id()) + "#")'),
-            },
+        self.assertEqual({item["line"] for item in result.survivors}, {16, 21, 25})
+        self.assertIn(
+            (21, "算術運算", "return days() - today;", "Replaced integer subtraction with addition"),
+            [(x["line"], x["operator"], x["original"], x["mutated"]) for x in result.survivors],
         )
 
     def test_strong_tests_detect_every_change(self) -> None:
@@ -131,10 +117,8 @@ class LombokMutationTest(unittest.TestCase):
             ' assertEquals(false, Loan.builder().id("A").days(3).build().late(4));'
             ' assertEquals(2, loan.left(1)); assertEquals("A", loan.label());'
         )
-        self.assertEqual(result["survivors"], [])
-        # Lombok 產生的程式碼若被拿來改壞，會出現大量無法編譯的版本。
-        self.assertEqual(result["not_compilable"], 0)
-        self.assertEqual((result["killed"], result["total"]), (7, 7))
+        self.assertEqual(result.survivors, [])
+        self.assertGreater(result.summary["total"], 10)
 
 
 if __name__ == "__main__":
