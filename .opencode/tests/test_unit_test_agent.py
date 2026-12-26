@@ -7,7 +7,7 @@ import unittest
 from decimal import ROUND_DOWN, ROUND_HALF_EVEN, ROUND_HALF_UP, ROUND_UP, Decimal
 from pathlib import Path
 
-AGENT = Path(__file__).resolve().parents[1] / "agents/unit-test.md"
+AGENT = Path(__file__).resolve().parents[2] / ".claude/agents/unit-test.md"
 ROUNDING = {
     "HALF_UP": ROUND_HALF_UP,
     "HALF_EVEN": ROUND_HALF_EVEN,
@@ -22,8 +22,9 @@ class UnitTestAgentPromptTest(unittest.TestCase):
             "---\n", 2
         )
 
-    def test_design_rules_are_inline_when_skill_is_denied(self) -> None:
-        self.assertIn("  skill: deny\n", self.frontmatter)
+    def test_design_rules_are_inline_when_skill_is_unavailable(self) -> None:
+        self.assertNotIn("Skill", self.frontmatter)
+        self.assertNotIn("skills:", self.frontmatter)
         for heading in (
             "## 測試值怎麼選",
             "### 四捨五入與小數位數",

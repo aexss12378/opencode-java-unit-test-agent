@@ -22,7 +22,7 @@ package = false
 
 [tool.mypy]
 # 資料夾名稱以「.」開頭，要明確列出；pyright 會自動略過這種資料夾而顯示 0 個錯誤。
-files = [".opencode/tools", ".claude/hooks", ".claude/sync_unit_test_prompts.py"]
+files = [".opencode/tools", ".claude/hooks"]
 mypy_path = ".opencode/tools:.claude/hooks"
 python_version = "3.11"
 strict = true

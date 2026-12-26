@@ -119,7 +119,7 @@ def test_required_job_waits_for_every_other_job() -> None:
 
 
 def test_every_status_is_explained_to_the_agent_and_the_engineer() -> None:
-    prompt = (ROOT / ".opencode/agents/unit-test.md").read_text("utf-8")
+    prompt = (ROOT / ".claude/agents/unit-test.md").read_text("utf-8")
     assert [status for status in STATUSES if f"`{status}`" not in prompt] == []
     assert sorted(STATUS_TEXT) == sorted(STATUSES)
 

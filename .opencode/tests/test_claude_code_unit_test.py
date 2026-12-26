@@ -143,14 +143,6 @@ def test_hook_blocks_when_guard_fails(stdin: str) -> None:
     assert result.returncode == 2
 
 
-def test_generated_prompts_are_up_to_date() -> None:
-    sync = load("sync_unit_test_prompts", ".claude/sync_unit_test_prompts.py")
-    for path, content in sync.render().items():
-        assert (ROOT / path).read_text("utf-8") == content, (
-            f"{path} 已過期，請執行 python3 .claude/sync_unit_test_prompts.py"
-        )
-
-
 def test_agents_only_list_tools_the_mcp_server_provides() -> None:
     pytest.importorskip("mcp")
     module = load("unit_test_mcp", ".opencode/tools/unit_test_mcp.py")

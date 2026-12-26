@@ -53,9 +53,13 @@
 
 應用程式預設監聽 `8080`，可透過 `server.port` 覆寫。
 
-## 以 OpenCode 建立單元測試
+## 以 Claude Code 建立單元測試
 
-先確認目前位於乾淨的 `main`，而且本機 `main`、追蹤分支及遠端 SHA 完全一致，接著在專案根目錄開啟 OpenCode 並輸入：
+需要先安裝 `python3` 和 [`uv`](https://docs.astral.sh/uv/)。
+
+1. 確認目前位於乾淨的 `main`，而且本機 `main`、追蹤分支及遠端 SHA 完全一致。
+2. 在專案根目錄執行 `claude`，第一次會詢問是否信任這個專案，以及是否啟用 `.mcp.json` 裡的 `unit-test` 工具，兩者都要同意。
+3. 輸入：
 
 ```text
 /unit-test
@@ -95,21 +99,18 @@ cat "$(git rev-parse --git-common-dir)/opencode-unit-test-plan.md"
 
 協調代理要判斷和寫任務單，適合較強的模型；子代理照任務單寫，可用較小的模型。
 
-| | 協調代理 | 子代理 |
-|---|---|---|
-| OpenCode | `.opencode/agents/unit-test-orchestrator.md` 開頭的 `model` | `.opencode/agents/unit-test.md` 開頭的 `model` |
-| Claude Code | `.claude/sync_unit_test_prompts.py` 的 `ORCHESTRATOR_MODEL` | 同一檔的 `WORKER_MODEL` |
+模型寫在 `.claude/agents/unit-test-orchestrator.md` 與 `.claude/agents/unit-test.md` 開頭的 `model`，可填 `inherit`（沿用主對話的模型）、`opus`、`sonnet`、`haiku`、`fable` 或完整模型名稱。目前協調代理沿用主對話的模型，子代理用 Haiku。Claude Code 只正式支援 Claude 模型。
 
-OpenCode 版目前兩層是同一個模型，要改協調代理的 `model` 才會由較強的模型先看。Claude Code 版的協調代理沿用主對話的模型，子代理用 Haiku；改完要重新執行 `python3 .claude/sync_unit_test_prompts.py`。
-
-要比較任務單有沒有幫助時，開啟 OpenCode 或 Claude Code 前設定環境變數 `UNIT_TEST_BRIEF=off`，子代理就只會拿到規格檔位置，拿不到規則清單。
+要比較任務單有沒有幫助時，開啟 Claude Code 前設定環境變數 `UNIT_TEST_BRIEF=off`，子代理就只會拿到規格檔位置，拿不到規則清單。
 
 ### 驗證與發布
+
+`.opencode/tools` 的 Python 工具由 `unit_test_mcp.py` 包成 MCP 給 Claude Code 使用。子代理只能修改 `unit-test-worktrees/*/src/test/**`，也不能執行 shell，由 `.claude/hooks/unit_test_guard.py` 強制限制。
 
 每個型別都在獨立的 Git worktree 寫測試、各自驗證，通過後存成一個 commit。每批結束後，發布工具依功能合併成 Draft PR，不會一個類別開一個 PR：
 
 1. **分組**：先看套件，例如 `order.service` 和 `order.dao` 都算 `order`。最外層就是 `controller`、`service`、`dao` 這類分層時，改看類別名稱開頭，例如 `OrderService` 和 `OrderDao` 同一組。仍分不出來的放在「其他」。
-2. **上限**：一個 PR 預設最多 10 個類別，超過就拆成多個。開啟 OpenCode 或 Claude Code 前設定環境變數 `UNIT_TEST_MAX_CLASSES_PER_PR` 可調整。
+2. **上限**：一個 PR 預設最多 10 個類別，超過就拆成多個。開啟 Claude Code 前設定環境變數 `UNIT_TEST_MAX_CLASSES_PER_PR` 可調整。
 3. **整組重跑**：合併後再一起跑一次。放在一起才失敗的類別會移出，其餘重跑通過才開 PR。
 4. **沒通過的類別**不會收進 PR，但會列出原因，不影響其他類別。
 
@@ -129,7 +130,7 @@ PR 說明依序列出：要工程師決定的事、測了哪些規則（附規�
 
 **這不是沙箱。** 測試程式仍以你的帳號執行，讀得到你有權限的檔案（包括 `~/.m2/settings.xml` 與 `gh` 等工具的登入檔），也能連上網路。proxy 網址或 `MAVEN_OPTS` 裡如果寫了密碼，同樣讀得到。需要隔離時，請在沒有憑證的容器或虛擬機器內執行。
 
-子代理用 `read_unit_test_context` 讀正式原始碼，不能直接開檔。這個工具以 tree-sitter 解析 Java：受測類別和它的父類別給全文；相依類別保留建構子、欄位、列舉值、註記，以及受測類別會執行到的方法，其他公開方法只留簽名。被省略的內容可用同一個工具補讀。要比較精簡的效果時，開啟 OpenCode 或 Claude Code 前設定環境變數 `UNIT_TEST_CONTEXT=full`，同一批類別就會全部給全文（預設是 `compact`）。每次讀取的模式、大小與補讀內容（`omitted`）都有紀錄：
+子代理用 `read_unit_test_context` 讀正式原始碼，不能直接開檔。這個工具以 tree-sitter 解析 Java：受測類別和它的父類別給全文；相依類別保留建構子、欄位、列舉值、註記，以及受測類別會執行到的方法，其他公開方法只留簽名。被省略的內容可用同一個工具補讀。要比較精簡的效果時，開啟 Claude Code 前設定環境變數 `UNIT_TEST_CONTEXT=full`，同一批類別就會全部給全文（預設是 `compact`）。每次讀取的模式、大小與補讀內容（`omitted`）都有紀錄：
 
 ```bash
 cat "$(git -C unit-test-worktrees/<名稱> rev-parse --absolute-git-dir)/opencode-unit-test-context.jsonl"
@@ -146,7 +147,7 @@ cat "$(git -C unit-test-worktrees/<名稱> rev-parse --absolute-git-dir)/opencod
 
 發布工具會核對驗證紀錄：最新一次驗證必須通過（或只剩已說明的改法），而且測試檔之後沒有改過，否則不會提交；合併成 PR 前會再核對一次。每個案例編號也必須標在實際執行過的測試方法旁。
 
-每個工作樹最多驗證 10 次，由驗證工具計數，達到上限後不再執行 Maven，子代理會停止並回報。開啟 OpenCode 或 Claude Code 前設定環境變數 `UNIT_TEST_MAX_ATTEMPTS` 可調整上限。每次驗證的輪數、狀態、耗時、覆蓋率與突變測試結果都記錄在該工作樹的 Git 目錄，移除工作樹時會一併刪除。
+每個工作樹最多驗證 10 次，由驗證工具計數，達到上限後不再執行 Maven，子代理會停止並回報。開啟 Claude Code 前設定環境變數 `UNIT_TEST_MAX_ATTEMPTS` 可調整上限。每次驗證的輪數、狀態、耗時、覆蓋率與突變測試結果都記錄在該工作樹的 Git 目錄，移除工作樹時會一併刪除。
 
 執行測試之前，驗證工具會先用 [PMD](https://pmd.github.io/) 和固定規則檢查這一支測試檔，不檢查專案原有的程式。規則由程式判斷，不靠 AI 自己記得；違反時只回傳規則、行號和一句修法。`@SuppressWarnings` 和 `// NOPMD` 不能關掉檢查。
 
@@ -199,24 +200,9 @@ cat "$(git -C unit-test-worktrees/<名稱> rev-parse --absolute-git-dir)/opencod
 - 可列舉的組合沒測完時，CI 只提醒、不擋。AI 說明過「測不到」的組合只記在本機，CI 分不出來；本機驗證仍會擋。
 - 只看分支名稱決定要不要檢查。把 AI 寫的測試改放到其他名稱的分支，CI 不會檢查。
 
-## 以 Claude Code 建立單元測試
-
-單元測試流程也能在 Claude Code 執行，指令同樣是 `/unit-test`；Javadoc 見下一節。前置條件和 OpenCode 版相同，另外需要 `python3` 和 [`uv`](https://docs.astral.sh/uv/)。
-
-1. 在專案根目錄執行 `claude`，第一次會詢問是否信任這個專案，以及是否啟用 `.mcp.json` 裡的 `unit-test` 工具，兩者都要同意。
-2. 輸入 `/unit-test`。換模型的方法見上面「兩層用不同的模型」。Claude Code 只正式支援 Claude 模型，其他模型請用 OpenCode。
-
-兩個版本共用 `.opencode/tools` 的 Python 工具，由 `unit_test_mcp.py` 包成 MCP 給 Claude Code 使用。子代理只能修改 `unit-test-worktrees/*/src/test/**`，也不能執行 shell，由 `.claude/hooks/unit_test_guard.py` 強制限制。
-
-`.claude/agents/unit-test*.md` 是產生的檔案，不要直接修改。改完 `.opencode/agents/unit-test*.md` 後執行：
-
-```bash
-python3 .claude/sync_unit_test_prompts.py
-```
-
 ## 以 Claude Code 更新 Javadoc
 
-前置條件和啟用方式同上一節，第一次使用時另外要同意啟用 `javadoc` 工具：
+前置條件和啟用方式同「以 Claude Code 建立單元測試」，第一次使用時另外要同意啟用 `javadoc` 工具：
 
 ```text
 /javadoc                                             整個專案
