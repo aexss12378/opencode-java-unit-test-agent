@@ -140,7 +140,7 @@ python3 .claude/sync_unit_test_prompts.py
 
 ## 支援的 Java 版本
 
-單元測試流程支援受測專案使用 Java 8、11、17、21、25（目前的 LTS 版本）：
+單元測試與 Javadoc 流程都支援 Java 8、11、17、21、25 的專案（目前的 LTS 版本）：
 
 - 由 Maven 展開 `pom.xml`（含 parent 與 profile）後，讀取專案宣告的 Java 版本，再使用本機相同版本的 JDK 編譯、測試與做突變測試。
 - 會依序尋找 `JAVA_HOME`、`PATH`、`JAVA_HOME_<版本>_*` 環境變數，以及 Linux、macOS、Homebrew、SDKMAN 與 IntelliJ 的常見安裝位置。
@@ -154,7 +154,9 @@ python3 .claude/sync_unit_test_prompts.py
 git config opencode.javaHome /path/to/jdk-17
 ```
 
-這個設定只存在本機的 `.git/config`，不會被提交。Lombok、Mockito 等套件是否支援所用的 JDK，仍由專案自己的版本決定。Javadoc 流程（`/javadoc`）沒有這項功能，仍使用 `JAVA_HOME`。
+這個設定只存在本機的 `.git/config`，不會被提交。Lombok、Mockito 等套件是否支援所用的 JDK，仍由專案自己的版本決定。Javadoc 流程（`/javadoc`）以同樣方式選 JDK，用來執行 Maven 編譯與 Javadoc 檢查。多模組專案以根目錄 `pom.xml` 宣告的版本為準。
+
+目前使用的語法解析器（tree-sitter-java 0.23.5，尚無更新版）不認得 Java 25 的兩種新語法：`super()` 或 `this()` 之前先寫其他敘述，以及 `import module`。Javadoc 流程遇到這種檔案會列為未完成並保留原樣，不影響其他檔案。
 
 ## 支援的 Git 平台
 

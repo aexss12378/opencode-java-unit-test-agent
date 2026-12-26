@@ -24,6 +24,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 import tree_sitter_java
+from java_environment import JavaEnvironmentError, maven_command, resolve_java
 from tree_sitter import Language, Node, Parser
 
 TYPE_NODES = {
@@ -62,16 +63,16 @@ class Declaration:
         return self.javadoc_start is not None
 
 
-def command(
+def run_command(
     arguments: list[str],
     *,
     cwd: Path,
-    message: str,
-    timeout: int = 120,
-    environment: dict[str, str] | None = None,
-) -> str:
+    timeout: int,
+    env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
+    """回傳執行結果，由呼叫端判斷是否失敗；逾時的結束碼為 124。"""
     try:
-        result = subprocess.run(
+        return subprocess.run(
             arguments,
             cwd=cwd,
             capture_output=True,
@@ -80,12 +81,23 @@ def command(
             errors="replace",
             timeout=timeout,
             check=False,
-            env=environment,
+            env=env,
         )
     except FileNotFoundError as error:
         raise ValidationError(f"找不到必要指令：{arguments[0]}") from error
-    except subprocess.TimeoutExpired as error:
-        raise ValidationError(f"指令逾時：{' '.join(arguments)}") from error
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(arguments, 124, "", f"指令逾時：{' '.join(arguments)}")
+
+
+def command(
+    arguments: list[str],
+    *,
+    cwd: Path,
+    message: str,
+    timeout: int = 120,
+    environment: dict[str, str] | None = None,
+) -> str:
+    result = run_command(arguments, cwd=cwd, timeout=timeout, env=environment)
     if result.returncode != 0:
         detail = (result.stdout + result.stderr).strip()[-4_000:]
         raise ValidationError(message + (f"：{detail}" if detail else ""))
@@ -94,17 +106,6 @@ def command(
 
 def git(repo: Path, *arguments: str, message: str = "Git 指令失敗") -> str:
     return command(["git", "-C", str(repo), *arguments], cwd=repo, message=message)
-
-
-def maven_environment() -> dict[str, str]:
-    environment = os.environ.copy()
-    java_home = environment.get("JAVA_HOME")
-    if not java_home:
-        raise ValidationError("JAVA_HOME 未設定，無法執行 Maven 編譯")
-    home = Path(java_home)
-    if not (os.access(home / "bin/java", os.X_OK) and os.access(home / "bin/javac", os.X_OK)):
-        raise ValidationError(f"JAVA_HOME 指向的 JDK 無效：{java_home}")
-    return environment
 
 
 def normalize_path(value: str) -> str:
@@ -453,9 +454,10 @@ def validate(repo: Path, payload: dict[str, Any]) -> dict[str, Any]:
         message="Git 差異格式檢查失敗",
     )
 
-    maven = ["./mvnw"] if (worktree / "mvnw").is_file() and os.access(worktree / "mvnw", os.X_OK) else ["mvn"]
-    arguments = [*maven, "-B", "-ntp", "-DskipTests", "compile"]
-    environment = maven_environment()
+    java = resolve_java(worktree, run_command)
+    environment = {**os.environ, "JAVA_HOME": str(java.home)}
+    maven = "mvn" if maven_command(worktree) == "mvn" else "./mvnw"
+    arguments = [maven, "-B", "-DskipTests", "compile"]
     output = command(
         arguments,
         cwd=worktree,
@@ -469,7 +471,7 @@ def validate(repo: Path, payload: dict[str, Any]) -> dict[str, Any]:
         for pom in worktree.rglob("pom.xml")
         if "target" not in pom.parts
     ):
-        arguments = [*maven, "-B", "-ntp", "-DskipTests", "javadoc:javadoc"]
+        arguments = [maven, "-B", "-DskipTests", "javadoc:javadoc"]
         output = command(
             arguments,
             cwd=worktree,
@@ -487,6 +489,9 @@ def validate(repo: Path, payload: dict[str, Any]) -> dict[str, Any]:
         "blocked_declarations": blocked_report,
         "commands": commands,
     }
+    java_note = java.summary().get("note")
+    if java_note:
+        validation["java_note"] = java_note
     state["status"] = "validated"
     state["validation"] = validation
     save_state(repo, state)
@@ -502,7 +507,7 @@ def main() -> int:
         if not isinstance(payload, dict):
             raise ValidationError("輸入必須是 JSON 物件")
         result = validate(arguments.repo.resolve(), payload)
-    except (ValidationError, json.JSONDecodeError, OSError) as error:
+    except (ValidationError, JavaEnvironmentError, json.JSONDecodeError, OSError) as error:
         result = {"status": "rejected", "message": str(error)}
     print(json.dumps(result, ensure_ascii=False))
     return 0

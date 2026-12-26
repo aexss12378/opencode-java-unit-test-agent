@@ -25,7 +25,6 @@ from publish_javadocs import pr_body, publish
 from pull_request_platforms import GitHubPublisher
 from validate_javadocs import (
     ValidationError,
-    maven_environment,
     scan as validation_scan,
     validate,
 )
@@ -57,7 +56,12 @@ class JavadocToolsTest(unittest.TestCase):
             "target/\njavadoc-worktrees/\n", encoding="utf-8"
         )
         wrapper = repo / "mvnw"
-        wrapper.write_text("#!/bin/sh\necho fixture-maven-ok\n", encoding="utf-8")
+        wrapper.write_text(
+            "#!/bin/sh\necho fixture-maven-ok JAVA_HOME=$JAVA_HOME\nfor argument; do case $argument in\n"
+            "-Doutput=*) echo '<project><properties><maven.compiler.release>11</maven.compiler.release>"
+            "</properties></project>' > \"${argument#-Doutput=}\";;\nesac; done\n",
+            encoding="utf-8",
+        )
         wrapper.chmod(0o755)
         (repo / "src/main/java/example/Sample.java").write_text(
             "package example;\n\n"
@@ -171,21 +175,28 @@ class JavadocToolsTest(unittest.TestCase):
                 )
             self.assertEqual(source_path.read_bytes(), before)
 
-    def test_maven_environment_requires_valid_java_home(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
-            home = Path(temporary) / "jdk"
-            (home / "bin").mkdir(parents=True)
-            with patch.dict(os.environ, {}, clear=True):
-                with self.assertRaisesRegex(ValidationError, "JAVA_HOME 未設定"):
-                    maven_environment()
-            with patch.dict(os.environ, {"JAVA_HOME": str(home)}, clear=True):
-                with self.assertRaisesRegex(ValidationError, "JDK 無效"):
-                    maven_environment()
-                for name in ("java", "javac"):
-                    executable = home / "bin" / name
-                    executable.write_text("#!/bin/sh\n", encoding="utf-8")
-                    executable.chmod(0o755)
-                self.assertEqual(maven_environment()["JAVA_HOME"], str(home))
+    def test_maven_uses_the_java_version_declared_by_the_project(self) -> None:
+        for installed, expected_note in (
+            ([21, 11], None),
+            ([21, 17], "專案宣告 Java 11，實際用 JDK 21 執行。"),
+        ):
+            jdks = [(version, Path(f"/jdk-{version}")) for version in installed]
+            temporary, repo = self.make_repo()
+            with temporary, patch("java_environment.installed_jdks", lambda: iter(jdks)):
+                prepared = prepare(repo, {"target_path": "src/main/java/example/Sample.java"})
+                result = validate(
+                    repo,
+                    {
+                        "worktree": prepared["worktree"],
+                        "file_results": [
+                            {"path": item["path"], "status": "failed"}
+                            for item in prepared["files"]
+                        ],
+                    },
+                )
+            used = 21 if expected_note else 11
+            self.assertIn(f"JAVA_HOME=/jdk-{used}", result["commands"][0]["output"])
+            self.assertEqual(result.get("java_note"), expected_note)
 
     def test_writer_delegates_control_flow_to_orchestrator(self) -> None:
         writer = (TOOLS.parent / "agents/javadoc-writer.md").read_text(
