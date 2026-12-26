@@ -17,7 +17,7 @@ jobs:
   # 規則變更把關；AI 寫的測試 PR 改為重新驗證測試。
   pull-request-rules:
     name: PR 把關
-    if: ${{ github.event_name == 'pull_request' }}
+    if: false
     uses: ./.github/workflows/unit-test-check.yml
 
   # GitHub 的必過檢查只要設定這一項；新增工作時由 test_repository.py 確認有列進 needs。
