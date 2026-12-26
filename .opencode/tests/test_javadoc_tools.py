@@ -227,6 +227,27 @@ class JavadocToolsTest(unittest.TestCase):
         self.assertEqual(list((repo / "javadoc-worktrees").iterdir()), [])
         self.assertEqual(command("git", "branch", "--list", "opencode/*", cwd=repo), "")
 
+    def test_apply_rejects_new_javadoc_on_hidden_declarations(self) -> None:
+        temporary, repo = self.make_repo()
+        self.addCleanup(temporary.cleanup)
+        path = "src/main/java/example/Sample.java"
+        source = "package example;\n\npublic class Sample {\n  /** Old. */\n  int old;\n  private int added;\n}\n"
+        (repo / path).write_text(source, encoding="utf-8")
+        command("git", "commit", "-am", "hidden", cwd=repo)
+        command("git", "push", "origin", "main", cwd=repo)
+        target = {"worktree": prepare(repo, {"target_path": path})["worktree"], "path": path}
+        existing = {"line": 5, "name": "old", "javadoc": "New."}
+        with self.assertRaisesRegex(JavadocError, "added@6"):
+            apply(
+                repo,
+                {**target, "changes": [existing, {"line": 6, "name": "added", "javadoc": "No."}]},
+            )
+        # 原本就有的 Javadoc 仍可更正。
+        apply(repo, {**target, "changes": [existing]})
+        written = (repo / target["worktree"] / path).read_text(encoding="utf-8")
+        self.assertIn("New.", written)
+        self.assertNotIn("No.", written)
+
     def test_apply_validate_and_publish_javadoc_only_diff(self) -> None:
         temporary, repo = self.make_repo()
         self.addCleanup(temporary.cleanup)
