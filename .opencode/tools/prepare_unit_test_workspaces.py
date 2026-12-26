@@ -6,15 +6,12 @@ import argparse
 import json
 import os
 import re
-import signal
 import shutil
-import subprocess
 import sys
 import uuid
 from pathlib import Path
 from typing import Any, TypedDict
 
-import validate_unit_test
 from java_environment import JavaEnvironmentError, resolve_java
 from maven_layout import (
     ROOT,
@@ -27,7 +24,7 @@ from maven_layout import (
 )
 from probe_build import probe_once
 from read_unit_test_specs import check_specs
-from submit_unit_test import location_problem
+from submit_unit_test import command_error, git, location_problem
 from unit_test_brief import build_brief, write_brief
 from unit_test_plan import (
     PlanError,
@@ -41,95 +38,22 @@ from unit_test_plan import (
     write_report,
 )
 from unit_test_records import Assignment, Brief, SkipEntry, TestEntry
-from unit_test_worktree import WorktreeError, read_run, run_file, write_run
+from unit_test_worktree import (
+    GIT_TIMEOUT_SECONDS,
+    WorktreeError,
+    read_run,
+    run_file,
+    write_run,
+)
+from validate_unit_test import (
+    RequestError,
+    cancelled,
+    install_signal_handlers,
+    run_command,
+)
 
-RequestError = validate_unit_test.RequestError
-GIT_TIMEOUT_SECONDS = 120
 WORKTREE_DIRECTORY = "unit-test-worktrees"
 MAXIMUM_PROBLEMS = 10
-
-_ACTIVE_PROCESS: subprocess.Popen[str] | None = None
-_CANCEL_REQUESTED = False
-
-
-def terminate_process(process: subprocess.Popen[str]) -> None:
-    if process.poll() is not None:
-        return
-    try:
-        os.killpg(process.pid, signal.SIGTERM)
-        process.wait(timeout=5)
-    except (ProcessLookupError, subprocess.TimeoutExpired):
-        if process.poll() is None:
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-
-
-def run_command(
-    command: list[str],
-    *,
-    cwd: Path,
-    timeout: int = GIT_TIMEOUT_SECONDS,
-    env: dict[str, str] | None = None,
-    allow_cancelled: bool = False,
-) -> subprocess.CompletedProcess[str]:
-    global _ACTIVE_PROCESS
-    if _CANCEL_REQUESTED and not allow_cancelled:
-        return subprocess.CompletedProcess(command, 130, "", "工作已取消")
-    try:
-        process = subprocess.Popen(
-            command,
-            cwd=cwd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            env=env,
-            start_new_session=True,
-        )
-    except FileNotFoundError as exc:
-        raise RequestError(f"找不到必要指令：{command[0]}") from exc
-    _ACTIVE_PROCESS = process
-    try:
-        try:
-            stdout, stderr = process.communicate(timeout=timeout)
-            return_code = process.returncode
-        except subprocess.TimeoutExpired:
-            terminate_process(process)
-            stdout, stderr = process.communicate()
-            return_code = 124
-        if _CANCEL_REQUESTED and not allow_cancelled:
-            return_code = 130
-            stderr = (stderr + "\n工作已取消").lstrip("\n")
-        return subprocess.CompletedProcess(command, return_code, stdout, stderr)
-    finally:
-        if _ACTIVE_PROCESS is process:
-            _ACTIVE_PROCESS = None
-
-
-def request_cancellation(_signum: int, _frame: object | None) -> None:
-    global _CANCEL_REQUESTED
-    _CANCEL_REQUESTED = True
-    # 試跑建置時，Maven 由驗證工具啟動。
-    validate_unit_test.request_cancellation(_signum, _frame)
-    if _ACTIVE_PROCESS is not None:
-        terminate_process(_ACTIVE_PROCESS)
-
-
-def command_failure(
-    result: subprocess.CompletedProcess[str], message: str
-) -> RequestError:
-    detail = (result.stdout + result.stderr).strip()[-4_000:]
-    return RequestError(message + (f"：{detail}" if detail else ""))
-
-
-def git(repo: Path, *arguments: str, message: str = "Git 指令失敗") -> str:
-    result = run_command(["git", "-C", str(repo), *arguments], cwd=repo)
-    if result.returncode != 0:
-        raise command_failure(result, message)
-    return result.stdout.strip()
 
 
 def repo_root(value: str) -> Path:
@@ -152,6 +76,8 @@ def remove_worktree(repo: Path, worktree: Path) -> None:
     run_command(
         ["git", "-C", str(repo), "worktree", "remove", "--force", str(worktree)],
         cwd=repo,
+        timeout=GIT_TIMEOUT_SECONDS,
+        env=None,
         allow_cancelled=True,
     )
     if worktree.exists():
@@ -162,9 +88,11 @@ def worktrees_ignored(repo: Path) -> bool:
     result = run_command(
         ["git", "-C", str(repo), "check-ignore", "-q", f"{WORKTREE_DIRECTORY}/example"],
         cwd=repo,
+        timeout=GIT_TIMEOUT_SECONDS,
+        env=None,
     )
     if result.returncode not in (0, 1):
-        raise command_failure(result, "無法檢查 Git 排除設定")
+        raise command_error(result, "無法檢查 Git 排除設定")
     return result.returncode == 0
 
 
@@ -227,10 +155,12 @@ def prepare(repo: Path, targets: list[str]) -> Prepared:
                     head,
                 ],
                 cwd=repo,
+                timeout=GIT_TIMEOUT_SECONDS,
+                env=None,
             )
             if result.returncode != 0:
                 remove_worktree(repo, worktree)
-                raise command_failure(result, f"無法建立 {target_class} 的工作樹")
+                raise command_error(result, f"無法建立 {target_class} 的工作樹")
             created.append(worktree)
         first = {modules[name]: (name, worktree) for name, worktree, _ in reversed(planned)}
         for module, (name, worktree) in first.items():
@@ -340,8 +270,7 @@ def prepare_batch(
 
 
 def main() -> int:
-    signal.signal(signal.SIGTERM, request_cancellation)
-    signal.signal(signal.SIGINT, request_cancellation)
+    install_signal_handlers()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", default=".")
     args = parser.parse_args()
@@ -353,7 +282,7 @@ def main() -> int:
         successful = True
     except (RequestError, JavaEnvironmentError, PlanError, WorktreeError, OSError, UnicodeError) as exc:
         result = {
-            "status": "cancelled" if _CANCEL_REQUESTED else "preparation-failed",
+            "status": "cancelled" if cancelled() else "preparation-failed",
             "message": str(exc),
         }
         successful = False
