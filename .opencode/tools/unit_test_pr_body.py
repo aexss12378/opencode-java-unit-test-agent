@@ -13,6 +13,7 @@ MAXIMUM_LISTED_SURVIVORS = 3
 MAXIMUM_LISTED_CHANGES = 5
 ISSUE_TEXT = {"incorrect": "AI 認為有誤", "cannot-test": "AI 說測不到"}
 STATUS_TEXT = {
+    "lint-failed": "違反固定規則",
     "test-failed": "測試失敗",
     "maven-failed": "Maven 編譯或執行失敗",
     "validation-timeout": "Maven 逾時",

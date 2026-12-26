@@ -1,0 +1,31 @@
+# AI 測試把關（Azure DevOps Services）。用這個檔案建立一條 pipeline，再到目標分支的
+# Branch policies 加入 Build validation。Azure Repos 不支援在 YAML 設定 PR 觸發條件。
+# 不需要密鑰，也不呼叫模型。
+trigger: none
+
+pool:
+  vmImage: ubuntu-latest # 已內建多個版本的 JDK，檢查工具會自己選專案宣告的版本
+
+jobs:
+  - job: unit_test_check
+    displayName: AI 測試把關
+    timeoutInMinutes: 60
+    steps:
+      - checkout: self
+        fetchDepth: 0
+        persistCredentials: false
+      - bash: |
+          case "$SOURCE_BRANCH" in
+            refs/heads/opencode/unit-test/*) ;;
+            *) echo "不是 AI 測試的 PR，略過。"; exit 0 ;;
+          esac
+          set -euo pipefail
+          base="origin/${TARGET_BRANCH#refs/heads/}"
+          # 使用目標分支上的檢查工具，PR 改不到。
+          tools="$(mktemp -d)"
+          git archive "$base" .opencode/tools | tar -x -C "$tools"
+          python3 "$tools/.opencode/tools/check_unit_test_pull_request.py" --base "$base"
+        displayName: 檢查
+        env:
+          SOURCE_BRANCH: $(System.PullRequest.SourceBranch)
+          TARGET_BRANCH: $(System.PullRequest.TargetBranch)

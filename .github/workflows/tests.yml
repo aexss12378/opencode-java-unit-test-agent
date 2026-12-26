@@ -61,6 +61,7 @@ jobs:
           - { name: Java 25, java: 25, test: test_java_25 }
           - { name: Java 8 加 JUnit 4, java: 8, test: test_junit4_java_8 }
           - { name: Java 11 加 JUnit 4, java: 11, test: test_junit4_java_11 }
+          - { name: PR 重新驗證, java: 17, test: test_pull_request_check }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

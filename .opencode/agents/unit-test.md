@@ -144,6 +144,7 @@ permission:
 3. 驗證失敗時只可修改同一測試檔後重驗：
    - 每次結果的 `attempts` 列出已用次數 `used`、上限 `maximum` 與剩餘次數 `remaining`。`remaining` 為 `0` 且未通過，或回傳 `attempt-limit-reached` 時，停止並回報最後一次的失敗原因，不得再呼叫 `validate_unit_test`。
    - `validation-timeout`：停止重試並回報 Maven 驗證逾時；不得把它當成測試失敗、編譯錯誤或驗證工具錯誤。
+   - `lint-failed`：測試違反固定規則，還沒有執行。`lint_violations` 逐項列出規則 `rule`、行號 `lines` 與修法 `fix`，全部改完再驗證。不得用 `@SuppressWarnings` 或註解關閉檢查，也不得刪掉案例。
    - `test-failed`：依 `surefire_failures` 中的測試方法、斷言訊息、例外類型、測試位置、可選的 `target_source`、`system_out` 與 `system_err` 修正；`same_cause_tests` 是同一個原因造成的其他失敗，修好原因即可；不得自行要求或展開完整 XML、完整堆疊或 Maven 主控台。門檻或取位案例失敗時，先依規格重新手算：算錯才改預期值；沒算錯就是規格與實作衝突，不得改成實作的結果，也不得刪除案例來通過驗證。
    - `maven-failed`：依 `maven_errors` 修正 Maven 驗證失敗；不得自行把它縮小解讀成 Java 編譯錯誤。
    - `environment-failed`：下載或網路問題，工具已自動重試。停止並原樣回報訊息，不要修改測試。

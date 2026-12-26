@@ -16,6 +16,7 @@ TOOLS = Path(__file__).resolve().parents[1] / "tools"
 sys.path.insert(0, str(TOOLS))
 
 from java_environment import JavaEnvironment
+from unit_test_lint import LintResult
 from validate_unit_test import (
     MAXIMUM_ATTEMPTS_VARIABLE,
     MUTATION_HINTS,
@@ -69,7 +70,11 @@ def write(path: Path, content: str) -> None:
 class ValidateUnitTestDiagnosticsTest(unittest.TestCase):
     def setUp(self) -> None:
         # 這組測試只看 Maven 失敗診斷，暫存目錄不是 Git 工作樹。
-        for name, value in (("unexpected_changes", []), ("resolve_java", JAVA)):
+        for name, value in (
+            ("unexpected_changes", []),
+            ("resolve_java", JAVA),
+            ("run_lint", LintResult([])),
+        ):
             patcher = patch(f"validate_unit_test.{name}", return_value=value)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -240,7 +245,12 @@ class UnexpectedChangesTest(unittest.TestCase):
 
 
 class MutationStatusTest(unittest.TestCase):
-    def validate_with(self, mutation: object) -> dict[str, object]:
+    def validate_with(
+        self,
+        mutation: object,
+        methods: list[dict[str, object]] | None = None,
+        **data: object,
+    ) -> dict[str, object]:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             target = foo_target(root)
@@ -253,6 +263,7 @@ class MutationStatusTest(unittest.TestCase):
             with (
                 patch("validate_unit_test.unexpected_changes", return_value=[]),
                 patch("validate_unit_test.resolve_java", return_value=JAVA),
+                patch("validate_unit_test.run_lint", return_value=LintResult([])),
                 patch(
                     "validate_unit_test.run_maven",
                     return_value={"command": "mvn test", "exit_code": 0, "timed_out": False, "maven_errors": ""},
@@ -262,12 +273,12 @@ class MutationStatusTest(unittest.TestCase):
                     return_value={"tests": 1, "skipped": 0, "reports": ["TEST-example.FooTest.xml"]},
                 ),
                 patch("validate_unit_test.executed_case_methods", return_value={"UT-001": ["works"]}),
-                patch("validate_unit_test.recorded_combinations", return_value=[]),
+                patch("validate_unit_test.recorded_combinations", return_value=methods or []),
                 patch("validate_unit_test.check_assertions", return_value=(1, [])),
                 patch("validate_unit_test.coverage_summary", return_value={"passed": True}),
                 patch("validate_unit_test.run_mutation_tests", **behavior),
             ):
-                return validate(target, CASES)
+                return validate(target, {**CASES, **data})
 
     def test_survivors_block_validation(self) -> None:
         survivor = {"line": 3, "operator": "界線值", "original": "a > b", "mutated": "a >= b", "hint": "h"}
@@ -283,6 +294,21 @@ class MutationStatusTest(unittest.TestCase):
             {"exit_code": 0, "total": 5, "detected": 5, "timed_out": 0, "survived": 0, "survivors": []}
         )
         self.assertEqual(result["status"], "validation-passed")
+
+    def test_ci_lists_missing_combinations_and_still_runs_mutation_tests(self) -> None:
+        passed = {"exit_code": 0, "total": 5, "detected": 5, "timed_out": 0, "survived": 0, "survivors": []}
+        method = {
+            "method": "move",
+            "parameters": ["boolean", "boolean"],
+            "types": ["boolean", "boolean"],
+            "constants": [["false", "true"]] * 2,
+            "observed": [["false", "false"]],
+        }
+        result = self.validate_with(dict(passed), [method])
+        self.assertEqual(result["status"], "combinations-not-covered")
+        result = self.validate_with(dict(passed), [method], combinations_required=False)
+        self.assertEqual(result["status"], "validation-passed")
+        self.assertEqual(result["validation"]["combinations"]["missing"][0]["missing_count"], 3)
 
     def test_tool_problems_never_pass(self) -> None:
         self.assertEqual(self.validate_with({"exit_code": 124})["status"], "mutation-timeout")
@@ -465,6 +491,7 @@ class EnvironmentRetryTest(unittest.TestCase):
             with (
                 patch("validate_unit_test.unexpected_changes", return_value=[]),
                 patch("validate_unit_test.resolve_java", return_value=JAVA),
+                patch("validate_unit_test.run_lint", return_value=LintResult([])),
                 patch("validate_unit_test.time.sleep"),
                 patch("validate_unit_test.run_maven", side_effect=results) as maven,
             ):

@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- 只用來讓 Maven 下載固定版本的 PMD，不會加進受測專案。 -->
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+    <modelVersion>4.0.0</modelVersion>
+    <groupId>opencode</groupId>
+    <artifactId>unit-test-lint</artifactId>
+    <version>1</version>
+    <packaging>pom</packaging>
+    <dependencies>
+        <dependency>
+            <groupId>net.sourceforge.pmd</groupId>
+            <artifactId>pmd-java</artifactId>
+            <version>7.30.0</version>
+        </dependency>
+        <dependency>
+            <groupId>net.sourceforge.pmd</groupId>
+            <artifactId>pmd-cli</artifactId>
+            <version>7.30.0</version>
+            <exclusions>
+                <!-- 圖形介面，命令列檢查用不到。 -->
+                <exclusion>
+                    <groupId>net.sourceforge.pmd</groupId>
+                    <artifactId>pmd-designer</artifactId>
+                </exclusion>
+            </exclusions>
+        </dependency>
+    </dependencies>
+</project>
