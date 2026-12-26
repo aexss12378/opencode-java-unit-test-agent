@@ -188,17 +188,21 @@ def declaration_name(node: Node, source: bytes) -> str:
     return node.type
 
 
-def declaration_line(node: Node) -> int:
-    name = node.child_by_field_name("name")
-    if name is not None:
-        return name.start_point.row + 1
-    if node.type in ("field_declaration", "constant_declaration"):
-        for item in walk(node):
-            if item.type == "variable_declarator":
-                name = item.child_by_field_name("name")
-                if name is not None:
-                    return name.start_point.row + 1
-    return node.start_point.row + 1
+def declaration_line(node: Node, source: bytes) -> int:
+    target = node.child_by_field_name("name")
+    if target is None and node.type in ("field_declaration", "constant_declaration"):
+        target = next(
+            (
+                name
+                for item in walk(node)
+                if item.type == "variable_declarator"
+                and (name := item.child_by_field_name("name")) is not None
+            ),
+            None,
+        )
+    # 不讀 start_point.row：tree-sitter 0.26.0 的 row 少算一次參考，
+    # 行號超過 256 時會用到已釋放的記憶體，可能讓 Python 當掉。
+    return source.count(b"\n", 0, (target or node).start_byte) + 1
 
 
 def scan(source: bytes, path: str) -> list[Declaration]:
@@ -233,7 +237,7 @@ def scan(source: bytes, path: str) -> list[Declaration]:
             Declaration(
                 kind=node.type,
                 name=declaration_name(node, source),
-                line=declaration_line(node),
+                line=declaration_line(node, source),
                 start=node.start_byte,
                 javadoc_start=javadoc[0] if javadoc else None,
                 javadoc_end=javadoc[1] if javadoc else None,
