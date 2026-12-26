@@ -321,6 +321,9 @@ def publish(repo: Path, run_id: str) -> dict[str, Any]:
                     unreported.pop(item.target_class)
 
     failed = any(item["status"] != "draft-pr-created" for item in results)
+    # 走到這裡就不再主動補發；中途中斷的批次會在下次執行時繼續。
+    run["finished"] = True
+    write_record(manifest, run)
     return {
         "status": "publication-incomplete"
         if failed
@@ -331,6 +334,12 @@ def publish(repo: Path, run_id: str) -> dict[str, Any]:
             {"target_class": item.target_class, "reason": item.excluded_reason}
             for item in reports.values()
             if item.excluded_reason
+        ],
+        # 協調代理據此修正下一批任務單。
+        "rule_issues": [
+            {"target_class": item.target_class, **issue}
+            for item in reports.values()
+            for issue in item.rule_issues
         ],
         # 沒有任何 PR 可以列出這些問題，必須由協調代理轉告。
         "decisions_without_pr": [

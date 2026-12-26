@@ -65,18 +65,35 @@ def check(repo: Path, target: Target) -> dict[str, Any]:
             "message": "測試檔沒有任何 UT-001 格式的案例編號。",
         }
     try:
-        result = validate(target, {"test_cases": [{"id": case_id} for case_id in ids]})
+        result = validate(
+            target,
+            {
+                "test_cases": [{"id": case_id} for case_id in ids],
+                # AI 說明過「測不到」的組合只記在本機，CI 分不出來，因此只提醒。
+                "combinations_required": False,
+            },
+        )
     except (RequestError, OSError, UnicodeError) as exc:
         return {"status": "validation-failed", "message": str(exc)}
-    return concise_result(result, repo)
+    combinations = result.get("validation", {}).get("combinations", {})
+    return {
+        **concise_result(result, repo),
+        "combination_warnings": [
+            f"{item['name']} 共 {item['total']} 組，有 {item['missing_count']} 組沒測："
+            + "；".join(item["missing"])
+            for item in combinations.get("missing", [])
+        ],
+    }
 
 
 def report(path: str, result: dict[str, Any]) -> str:
+    warnings = [f"  提醒：{line}" for line in result.pop("combination_warnings", [])]
     if result["status"] == "validation-passed":
-        return f"通過　{path}"
+        return "\n".join([f"通過　{path}", *warnings])
     lines = [f"不通過　{path}", f"  {result['status']}：{result['message']}"]
     for item in result.pop("lint_violations", []):
         lines += [f"  {path}:{line} {item['rule']}：{item['fix']}" for line in item["lines"]]
+    lines += warnings
     details = {key: value for key, value in result.items() if key not in ("status", "message")}
     if details:
         lines.append(json.dumps(details, ensure_ascii=False, indent=2))

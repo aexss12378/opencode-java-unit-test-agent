@@ -96,7 +96,8 @@ def test_each_agent_only_gets_its_own_tools(project: Path) -> None:
     prepare = "mcp__unit-test__prepare_unit_test_workspaces"
     orchestrator = "unit-test-orchestrator"
     rank = "mcp__unit-test__rank_unit_test_targets"
-    for tool in (rank, prepare):
+    plan = "mcp__unit-test__plan_unit_tests"
+    for tool in (rank, plan, prepare):
         assert decision(project, orchestrator, tool) == "allow"
         assert decision(project, "unit-test", tool) == "deny"
     assert decision(project, orchestrator, "Agent", subagent_type="unit-test") == "allow"
@@ -107,6 +108,7 @@ def test_each_agent_only_gets_its_own_tools(project: Path) -> None:
     for agent in ("unit-test", orchestrator):
         assert decision(project, agent, "Bash", command="ls") == "deny"
     for tool, owner in {
+        "read_unit_test_brief": "unit-test",
         "read_unit_test_context": "unit-test",
         "validate_unit_test": "unit-test",
         "submit_unit_test": "unit-test",

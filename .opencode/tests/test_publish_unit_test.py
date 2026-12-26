@@ -11,10 +11,32 @@ from pathlib import Path
 TOOLS = Path(__file__).resolve().parents[1] / "tools"
 sys.path.insert(0, str(TOOLS))
 
+from unit_test_fixtures import (
+    inventory_item,
+    plan_classes,
+    save_inventory,
+    workspace_targets,
+)
+from plan_unit_tests import plan_tests
 from submit_unit_test import declaration_line
 from unit_test_groups import group_by_feature
+from unit_test_plan import (
+    BLOCKED,
+    DONE,
+    PENDING,
+    classify,
+    read_inventory,
+    read_plan,
+    unpublished_runs,
+)
 from unit_test_pr_body import ClassReport, plain, pull_request_body
-from unit_test_worktree import append_validation, content_hash, submission_file
+from unit_test_worktree import (
+    append_validation,
+    brief_file,
+    content_hash,
+    submission_file,
+    write_record,
+)
 from pull_request_platforms import (
     AZURE_DESCRIPTION_LIMIT,
     AzureRepository,
@@ -154,7 +176,7 @@ class SubmitAndPublishTest(unittest.TestCase):
         )
         (self.repo / "mvnw").chmod(0o755)
         for name in ("order.OrderPolicy", "order.dao.OrderDao", "checkout.Checkout", "App"):
-            self.write(f"src/main/java/shop/{name.replace('.', '/')}.java", "class X {}\n")
+            self.write(f"src/main/java/shop/{name.replace('.', '/')}.java", "class X { void run() {} }\n")
         self.git("add", ".")
         self.git("commit", "-qm", "fixture")
         self.git("remote", "add", "origin", str(self.bare))
@@ -198,10 +220,11 @@ class SubmitAndPublishTest(unittest.TestCase):
         )
         return json.loads(result.stdout)
 
-    def prepare(self, *classes: str) -> None:
+    def prepare(self, *classes: str, plan: bool = True) -> None:
+        if plan:
+            plan_classes(self.repo, *classes)
         result = self.tool(
-            "prepare_unit_test_workspaces.py",
-            {"targets": [{"target_class": name} for name in classes]},
+            "prepare_unit_test_workspaces.py", workspace_targets(*classes)
         )
         self.run_id = result["run_id"]
         self.worktrees = {
@@ -231,6 +254,7 @@ class SubmitAndPublishTest(unittest.TestCase):
                 "target_class": name,
                 "test_sha256": content_hash(self.candidate(name)),
                 "mutation": {"total": 9, "detected": 9, "survived": 0},
+                "rule_tests": {},
                 **extra,
             },
         )
@@ -489,6 +513,43 @@ class SubmitAndPublishTest(unittest.TestCase):
                 self.assertIn(expected, "\n".join(result["problems"]))
         self.assertEqual(self.submit(name)["status"], "test-committed")
 
+    def test_brief_rules_are_filled_in_from_validated_tests(self) -> None:
+        name = "shop.order.OrderPolicy"
+        self.prepare(name)
+        worktree = self.repo / self.worktrees[name]
+        write_record(
+            brief_file(worktree),
+            {
+                "rules": [
+                    {"id": "R-01", "rule": "上限 500", "source": "docs/rules.md:1", "basis": "spec"},
+                    {
+                        "id": "R-02",
+                        "rule": "找不到時回傳空值",
+                        "source": "src/main/java/shop/order/OrderPolicy.java#X",
+                        "basis": "code",
+                    },
+                    {"id": "R-03", "rule": "沒測到", "source": "docs/rules.md:2", "basis": "spec"},
+                ]
+            },
+        )
+        self.validated(name)
+        issue = {"rule_id": "R-03", "kind": "incorrect", "reason": "規格第二行沒有這條", "rule": "沒測到"}
+        self.record(
+            name,
+            "validation-passed",
+            rule_tests={"R-01": ["works"], "R-02": ["works"]},
+            rule_issues=[issue],
+        )
+        self.assertEqual(self.submit(name, rules=[])["status"], "test-committed")
+        submission = json.loads(submission_file(worktree).read_text("utf-8"))
+        self.assertEqual(
+            submission["rules"], [{"rule": "上限 500", "spec": "docs/rules.md:1", "tests": ["works"]}]
+        )
+        self.assertEqual(submission["assumptions"][0]["code"], "src/main/java/shop/order/OrderPolicy.java:1")
+        result = self.publish("gh")
+        self.assertEqual(result["rule_issues"], [{"target_class": name, **issue}])
+        self.assertIn("AI 認為有誤", self.bodies()[0])
+
     def test_unusable_platform_fails_before_creating_branches(self) -> None:
         for platform, installed, expected in (
             ("gitlab", (), "glab"),
@@ -506,16 +567,53 @@ class SubmitAndPublishTest(unittest.TestCase):
                 self.assert_nothing_was_published()
                 self.assertEqual(self.calls(), [])
 
-    def test_skipped_classes_are_counted_only_for_the_same_commit(self) -> None:
-        ranking = self.repo / ".git/opencode-unit-test-ranking.json"
-        skipped = [{"target_class": f"shop.A{i}", "reason": "超過本次名額"} for i in range(3)]
-        for head, shown in (("0" * 40, False), (self.git("rev-parse", "HEAD"), True)):
-            with self.subTest(shown=shown):
-                ranking.write_text(json.dumps({"head": head, "skipped": skipped}))
-                self.prepare("shop.checkout.Checkout")
-                self.passed("shop.checkout.Checkout")
-                self.publish("gh")
-                self.assertEqual("超過本次名額 3 個" in self.bodies()[-1], shown)
+    def test_pull_request_counts_classes_left_out(self) -> None:
+        names = ["shop.checkout.Checkout", "shop.order.OrderPolicy", "shop.App"]
+        types = {name: inventory_item(self.repo, name) for name in names}
+        types["shop.order.dao.OrderDao"] = inventory_item(
+            self.repo, "shop.order.dao.OrderDao", excluded="純介面"
+        )
+        save_inventory(self.repo, types)
+        plan_tests(
+            self.repo,
+            {
+                "targets": names[:2],
+                "skipped": [{"target_class": "App", "reason": "只負責啟動"}],
+            },
+        )
+        self.prepare("shop.checkout.Checkout", plan=False)
+        self.passed("shop.checkout.Checkout")
+        self.publish("gh")
+        for text in ("排在後面的批次 1 個", "AI 判斷不需要測試 1 個", "純介面 1 個"):
+            self.assertIn(text, self.bodies()[-1])
+
+    def states(self) -> dict[str, str]:
+        inventory = read_inventory(self.repo, self.git("rev-parse", "HEAD"))
+        states = classify(self.repo, inventory, read_plan(self.repo))
+        return {name: state.status for name, state in states.items()}
+
+    def test_interrupted_run_continues_from_recorded_progress(self) -> None:
+        done, stopped, silent = names = (
+            "shop.checkout.Checkout",
+            "shop.order.OrderPolicy",
+            "shop.order.dao.OrderDao",
+        )
+        self.prepare(*names)
+        self.assertEqual(set(self.states().values()), {PENDING})
+        self.passed(done)
+        self.submit(stopped, outcome="blocked", blocked_reason="規格互相矛盾")
+        self.assertEqual(
+            self.states(), {done: DONE, stopped: BLOCKED, silent: PENDING}
+        )
+        # 測試寫好但還沒發布就中斷，下次要先補發；補發後不再出現。
+        self.assertEqual(unpublished_runs(self.repo), [self.run_id])
+        self.publish("gh")
+        self.assertEqual(unpublished_runs(self.repo), [])
+        self.assertEqual(self.states()[done], DONE)
+
+        # 沒回報的再派一次；兩次都沒回報就停，不會無限重派。
+        self.prepare(silent, plan=False)
+        self.assertEqual(self.states()[silent], BLOCKED)
 
 
 class DeclarationLineTest(unittest.TestCase):
@@ -628,6 +726,29 @@ class PullRequestBodyTest(unittest.TestCase):
         self.assertIn("以哪個為準？", body)
         self.assertIn("- Foo9：30 條", body)
         self.assertIn("## 5. 沒有測到的部分", body)
+
+    def test_unverified_rules_and_changed_expectations_need_a_decision(self) -> None:
+        report = self.report("Foo")
+        report.validations = [
+            {"status": "test-failed", "expected": {"UT-001": "1.01", "UT-002": "拒絕"}},
+            {
+                **report.validations[0],
+                "expected": {"UT-001": "1.00", "UT-002": " 拒絕 "},
+                "rule_issues": [
+                    {"rule_id": "R-02", "kind": "cannot-test", "reason": "需要真的資料庫", "rule": "重試三次"}
+                ],
+                "combinations": {
+                    "checked": [],
+                    "unchecked": [{"rule_id": "R-03", "name": "A × B", "reason": "沒有這種參數"}],
+                },
+            },
+        ]
+        body = pull_request_body([report], [], {}, 4, None)
+        decisions = body.split("## 2.")[0]
+        self.assertIn("規則「重試三次」：AI 說測不到，理由是「需要真的資料庫」", decisions)
+        self.assertIn("UT-001：測試失敗後，AI 把預期結果從「1.01」改成「1.00」", decisions)
+        self.assertNotIn("UT-002", decisions)
+        self.assertIn("A × B 的組合沒有由工具核對（沒有這種參數）", body.split("## 5.")[1])
 
     def test_text_from_the_model_cannot_change_the_page(self) -> None:
         self.assertEqual(

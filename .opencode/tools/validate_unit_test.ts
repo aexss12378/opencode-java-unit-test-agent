@@ -87,10 +87,33 @@ export default tool({
           scenario: caseText("測試情境、輸入與前置條件"),
           expected: caseText("可觀察的預期結果"),
           evidence: caseText("外部規格位置，或以「目前實作：」標示的行為依據"),
+          rule_ids: tool.schema
+            .array(tool.schema.string().trim().regex(/^R-[0-9]{2,}$/))
+            .max(3)
+            .optional()
+            .describe("這個案例驗證任務單的哪幾條規則；沒有任務單時省略"),
         }),
       )
       .min(1)
-      .max(50),
+      .max(100),
+    rule_issues: tool.schema
+      .array(
+        tool.schema.object({
+          rule_id: tool.schema.string().trim().regex(/^[RC]-[0-9]{2,}$/),
+          kind: tool.schema
+            .enum(["incorrect", "cannot-test"])
+            .describe("incorrect：規則與規格或程式不符；cannot-test：單元測試做不到"),
+          reason: tool.schema
+            .string()
+            .trim()
+            .min(10)
+            .max(200)
+            .describe("具體理由，會列進 PR 給工程師決定"),
+        }),
+      )
+      .max(100)
+      .optional()
+      .describe("沒有測試的規則與理由；不得用來略過能測的規則"),
   },
   async execute(args, context) {
     return JSON.stringify(

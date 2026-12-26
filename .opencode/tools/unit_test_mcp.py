@@ -36,8 +36,7 @@ class Input(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
 
-class WorkspaceTarget(Input):
-    target_class: TargetClass
+RuleId = Annotated[str, Field(pattern=r"^R-[0-9]{2,}$")]
 
 
 class TestCase(Input):
@@ -52,6 +51,21 @@ class TestCase(Input):
         min_length=1,
         max_length=4000,
         description="外部規格位置，或以「目前實作：」標示的行為依據",
+    )
+    rule_ids: list[RuleId] = Field(
+        default=[],
+        max_length=3,
+        description="這個案例驗證任務單的哪幾條規則；沒有任務單時省略",
+    )
+
+
+class RuleIssue(Input):
+    rule_id: Annotated[str, Field(pattern=r"^[RC]-[0-9]{2,}$")]
+    kind: Literal["incorrect", "cannot-test"] = Field(
+        description="incorrect：規則與規格或程式不符；cannot-test：單元測試做不到"
+    )
+    reason: str = Field(
+        min_length=10, max_length=200, description="具體理由，會列進 PR 給工程師決定"
     )
 
 
@@ -90,6 +104,39 @@ class Assumption(Input):
 class Untested(Input):
     behavior: ShortText = Field(description="沒有測到的組合或行為")
     reason: ShortText
+
+
+class SkippedTarget(Input):
+    target_class: str = Field(min_length=1, max_length=300)
+    reason: ShortText = Field(description="為什麼不需要單元測試")
+
+
+class BriefRule(Input):
+    rule: ShortText = Field(description="一條要測的規則，寫出門檻值與預期結果")
+    source: Location
+    pitfall: ShortText | None = Field(
+        default=None, description="這條最容易漏的地方；沒有就省略"
+    )
+    combinations: list[TargetClass] = Field(
+        default=[],
+        max_length=4,
+        description="要列完全部交叉組合的 enum 完整名稱，必須是受測方法直接接收的參數，可重複；沒有就省略",
+    )
+
+
+class Brief(Input):
+    specs: list[Annotated[str, Field(min_length=1, max_length=300)]] = Field(
+        max_length=10, description="適用的規格檔相對路徑；沒有就傳空陣列"
+    )
+    rules: list[BriefRule] = Field(min_length=1, max_length=40)
+    unclear: list[ShortText] = Field(
+        max_length=10, description="規格沒寫清楚或互相矛盾的事；沒有就傳空陣列"
+    )
+
+
+class WorkspaceTarget(Input):
+    target_class: TargetClass
+    brief: Brief
 
 
 def project_root() -> Path:
@@ -170,26 +217,53 @@ async def rank_unit_test_targets(
         str | None,
         Field(description="只處理從這個 Git 分支、標籤或提交之後改過的類別"),
     ] = None,
-    limit: Annotated[
-        int | None,
-        Field(ge=1, le=50, description="最多處理幾個，預設 5；直接指定的類別不受限制"),
-    ] = None,
 ) -> str:
-    """掃描正式 Java 型別，依判斷、拒絕、計算等程式內容排出最值得先測的型別，並列出略過的數量與理由；不呼叫模型、不修改專案。"""
+    """盤點正式 Java 型別：列出還沒決定要不要測的候選與程式算的參考分數，以及先前計畫的進度；不呼叫模型、不修改專案。"""
     return await run_backend(
         "rank_unit_test_targets.py",
-        {"scope": scope, "changed_since": changed_since, "limit": limit},
+        {"scope": scope, "changed_since": changed_since},
+    )
+
+
+@server.tool(structured_output=False)
+async def plan_unit_tests(
+    targets: Annotated[
+        list[Annotated[str, Field(min_length=1, max_length=300)]],
+        Field(max_length=200, description="要測的型別，依執行順序排列"),
+    ],
+    skipped: Annotated[
+        list[SkippedTarget],
+        Field(max_length=200, description="不需要測的型別與理由"),
+    ],
+) -> str:
+    """保存測試計畫：盤點列出的每個候選都必須決定要測或略過，漏掉任何一個就不接受。"""
+    return await run_backend(
+        "plan_unit_tests.py",
+        {"targets": targets, "skipped": [item.model_dump() for item in skipped]},
     )
 
 
 @server.tool(structured_output=False)
 async def prepare_unit_test_workspaces(
-    targets: Annotated[list[WorkspaceTarget], Field(max_length=50)],
+    targets: Annotated[list[WorkspaceTarget], Field(min_length=1, max_length=10)],
 ) -> str:
-    """為每個目標建立專案內可見的 detached Git worktree；不建立分支、不驗證或發布測試。"""
+    """為計畫中的一批目標各建立一個 detached Git worktree，並存入任務單；不建立分支、不驗證或發布測試。"""
     return await run_backend(
         "prepare_unit_test_workspaces.py",
         {"targets": [target.model_dump() for target in targets]},
+    )
+
+
+@server.tool(structured_output=False)
+async def read_unit_test_brief(
+    target_class: TargetClass,
+    worktree: Worktree,
+    batch: Annotated[int, Field(ge=1, description="第幾批，從 1 開始")],
+) -> str:
+    """讀取任務單的一批規則；batches 是總批數，全部讀完才算看完任務單。"""
+    return await run_backend(
+        "read_unit_test_brief.py",
+        {"target_class": target_class, "worktree": worktree, "batch": batch},
     )
 
 
@@ -217,7 +291,11 @@ async def read_unit_test_context(
 async def validate_unit_test(
     target_class: TargetClass,
     worktree: Worktree,
-    test_cases: Annotated[list[TestCase], Field(min_length=1, max_length=50)],
+    test_cases: Annotated[list[TestCase], Field(min_length=1, max_length=100)],
+    rule_issues: Annotated[
+        list[RuleIssue],
+        Field(max_length=100, description="沒有測試的規則與理由；不得用來略過能測的規則"),
+    ] = [],
 ) -> str:
     """在 prepare 建立的 detached worktree 中驗證單一 Java 型別測試檔，核對 Maven、Surefire 與 JaCoCo。"""
     return await run_backend(
@@ -226,6 +304,7 @@ async def validate_unit_test(
             "target_class": target_class,
             "worktree": worktree,
             "test_cases": [case.model_dump() for case in test_cases],
+            "rule_issues": [issue.model_dump() for issue in rule_issues],
         },
     )
 

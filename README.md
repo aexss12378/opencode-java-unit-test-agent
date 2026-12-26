@@ -61,7 +61,16 @@
 /unit-test
 ```
 
-此指令先用 `rank_unit_test_targets` 工具掃描 `src/main/java`，挑出最值得先測的 5 個型別，再於同一輪平行觸發 `unit-test` 子代理。掃描不呼叫模型，也不會把原始碼交給協調代理，所以類別再多也不會增加挑選的用量。可以在指令後面用白話指定範圍：
+分成兩層 AI：協調代理先看懂專案、決定要測什麼，再分批派給 `unit-test` 子代理寫測試。
+
+1. **盤點**：`rank_unit_test_targets` 工具掃描 `src/main/java`，每個候選型別只留一行摘要，不呼叫模型，也不會把整個專案的原始碼交給 AI。
+2. **決定**：協調代理看清單和規格文件，需要時才打開個別原始碼，決定哪些要測、先後順序，以及哪些不用測和理由。沒有數量上限，核心的先做。漏掉任何一個候選，`plan_unit_tests` 工具就不接受。
+3. **寫任務單**：每個型別一張，列出要測的規則、出處和容易漏的地方。工具會核對出處真的存在、替規則編號，並存在子代理改不到的地方。
+4. **派工**：一批最多 10 個型別，做完一批才派下一批。子代理一次只拿到 5 條規則，並要自己對照規格，不能照單全收。
+
+中途停止沒關係，進度由工具記錄，重新執行 `/unit-test` 會從沒做完的地方接著做；測試寫好但還沒開 PR 的也會補開。同一個型別派出兩次都沒有回報就列為停止，不會無限重派。型別的原始碼改過後，原本的決定失效，會重新判斷。
+
+可以在指令後面用白話指定範圍：
 
 ```text
 /unit-test OrderPlacementService         只做這個類別
@@ -69,20 +78,35 @@
 /unit-test 只做 v1.2 之後改過的類別      v1.2 可換成任何 Git 標籤、提交或分支
 ```
 
-排序看的是程式內容，不是類別名稱：
+清單附的分數由程式依內容計算，不看類別名稱，只給協調代理參考：
 
 - 判斷、拒絕（丟出例外）與計算各 2 分，界線比較、狀態改變與空值檢查各 1 分；每多一個型別使用它，加 5%，最多加 50%。
-- HTTP、設定值與轉接層套件（例如 `infra`、`dao`、`web`）的分數打對折，直接存取資料庫的類別只算四分之一。這些類別仍會列入，只是排後面。
-- 純介面、只有常數或資料的型別、設定類別與 Spring Data repository 會排除。repository 的查詢要接資料庫才測得到，應該用整合測試。
+- HTTP、設定值與轉接層套件（例如 `infra`、`dao`、`web`）的分數打對折，直接存取資料庫的類別只算四分之一。
+- 純介面、只有常數或資料的型別、設定類別與 Spring Data repository 會先排除，協調代理認為誤判時可以加回來。repository 的查詢要接資料庫才測得到，應該用整合測試。
 - 已有同名測試，或測試還在未合併分支的型別預設不重做；直接指定類別，或指定只做改過的類別時不受此限。
 
-分數只用來決定先後，不代表程式好壞。沒做的型別會回報數量和理由，完整清單可用下列指令查看：
+每個型別的狀態和理由（排隊中、已完成、停止、不用測、排除）都在這份清單：
 
 ```bash
-cat "$(git rev-parse --git-common-dir)/opencode-unit-test-ranking.md"
+cat "$(git rev-parse --git-common-dir)/opencode-unit-test-plan.md"
 ```
 
-每個型別都在獨立的 Git worktree 寫測試、各自驗證，通過後存成一個 commit。全部結束後，發布工具依功能合併成 Draft PR，不會一個類別開一個 PR：
+### 兩層用不同的模型
+
+協調代理要判斷和寫任務單，適合較強的模型；子代理照任務單寫，可用較小的模型。
+
+| | 協調代理 | 子代理 |
+|---|---|---|
+| OpenCode | `.opencode/agents/unit-test-orchestrator.md` 開頭的 `model` | `.opencode/agents/unit-test.md` 開頭的 `model` |
+| Claude Code | `.claude/sync_unit_test_prompts.py` 的 `ORCHESTRATOR_MODEL` | 同一檔的 `WORKER_MODEL` |
+
+OpenCode 版目前兩層是同一個模型，要改協調代理的 `model` 才會由較強的模型先看。Claude Code 版的協調代理沿用主對話的模型，子代理用 Haiku；改完要重新執行 `python3 .claude/sync_unit_test_prompts.py`。
+
+要比較任務單有沒有幫助時，開啟 OpenCode 或 Claude Code 前設定環境變數 `UNIT_TEST_BRIEF=off`，子代理就只會拿到規格檔位置，拿不到規則清單。
+
+### 驗證與發布
+
+每個型別都在獨立的 Git worktree 寫測試、各自驗證，通過後存成一個 commit。每批結束後，發布工具依功能合併成 Draft PR，不會一個類別開一個 PR：
 
 1. **分組**：先看套件，例如 `order.service` 和 `order.dao` 都算 `order`。最外層就是 `controller`、`service`、`dao` 這類分層時，改看類別名稱開頭，例如 `OrderService` 和 `OrderDao` 同一組。仍分不出來的放在「其他」。
 2. **上限**：一個 PR 預設最多 10 個類別，超過就拆成多個。開啟 OpenCode 或 Claude Code 前設定環境變數 `UNIT_TEST_MAX_CLASSES_PER_PR` 可調整。
@@ -92,6 +116,14 @@ cat "$(git rev-parse --git-common-dir)/opencode-unit-test-ranking.md"
 PR 說明依序列出：要工程師決定的事、測了哪些規則（附規格位置和測試名稱）、規格沒寫而照現有程式推測的行為、突變測試結果、沒有測到的部分。前三項由子代理填寫，工具會核對檔案、行號與測試方法真的存在，而且每個執行過的測試都有交代，但無法判斷文字說得對不對；數字和結果都由工具產生。
 
 驗證除了要求測試全部通過、行覆蓋率至少 80%，還會做突變測試：逐一改壞受測類別的一小段程式（例如把 `<` 改成 `<=`、把四捨五入改成捨去），再執行候選測試。只要有任何一種改法沒被測試抓到，驗證就不通過，並把行號、改法與補強方向回報給子代理。改壞的版本只存在暫存目錄，不會動到正式原始碼。突變測試只用 JDK 與專案既有的 JUnit 4 或 JUnit 5（以上），不需要另外安裝套件；目前不支援 TestNG 與 Spock。受測類別可以使用 Lombok，Lombok 產生的程式碼不會被改壞；其他會直接改寫受測類別的註解處理器不支援。
+
+驗證工具也會核對任務單，不靠子代理自己回報：
+
+- **每條規則都要有測試**：子代理以 `rule_ids` 標出每個案例驗證哪些規則，工具確認該案例真的有執行。漏掉時不跑 Maven，只回傳漏掉的規則。
+- **可列舉的組合要測完**：工具記錄測試實際傳給受測方法的 `enum` 與 `boolean` 參數，再和全部組合比對。任務單有指定組合時以任務單為準；其他有兩個以上這類參數的方法會自動核對。
+- **不能默默略過**：規則有誤或做不到時，必須附理由。這些規則不算通過，會列在 PR 最上方由工程師決定。測試失敗後被改過的預期結果也會列在同一處。
+
+核對不到的情況：包在物件裡的 `enum`、物件自己的狀態、時間等其他條件，以及超過 200 組的組合；任務單有指定時會寫進 PR。工具只能證明「有測到」，無法保證預期結果符合規格。任務單放在工作樹的 Git 目錄，子代理的編輯權限碰不到；但候選測試不是在沙箱裡執行，惡意的測試程式仍可能改到。
 
 候選測試是 AI 寫的程式，驗證時會實際執行。驗證工具只傳入 Maven 與 JVM 需要的環境變數（`PATH`、`HOME`、`JAVA_HOME`、`MAVEN_OPTS`、proxy 等），其他變數不會傳入，包括 `GH_TOKEN` 這類發布憑證。私有套件庫若靠環境變數提供帳密，可用 `UNIT_TEST_ENV_PASSTHROUGH=變數一,變數二` 額外放行，但測試程式也會讀得到。
 
@@ -157,6 +189,7 @@ cat "$(git -C unit-test-worktrees/<名稱> rev-parse --absolute-git-dir)/opencod
 - GitHub 與 GitLab 範本要把 Java 版本改成專案宣告的版本。
 - Azure Repos 的草稿 PR 不會自動觸發 pipeline，要等 PR 改為正式，或手動執行。
 - 需要帳密的私有套件庫，要由專案自行在 CI 設定 Maven 的 `settings.xml`。測試程式讀得到 CI 裡的檔案，請使用唯讀帳號。
+- 可列舉的組合沒測完時，CI 只提醒、不擋。AI 說明過「測不到」的組合只記在本機，CI 分不出來；本機驗證仍會擋。
 - 只看分支名稱決定要不要檢查。把 AI 寫的測試改放到其他名稱的分支，CI 不會檢查。
 
 ## 以 Claude Code 建立單元測試
@@ -164,7 +197,7 @@ cat "$(git -C unit-test-worktrees/<名稱> rev-parse --absolute-git-dir)/opencod
 單元測試流程也能在 Claude Code 執行，指令同樣是 `/unit-test`；Javadoc 流程目前只支援 OpenCode。前置條件和 OpenCode 版相同，另外需要 `python3` 和 [`uv`](https://docs.astral.sh/uv/)。
 
 1. 在專案根目錄執行 `claude`，第一次會詢問是否信任這個專案，以及是否啟用 `.mcp.json` 裡的 `unit-test` 工具，兩者都要同意。
-2. 輸入 `/unit-test`。撰寫測試的子代理使用 Haiku，要換模型請改 `.claude/sync_unit_test_prompts.py` 的 `model`，再重新執行該檔。Claude Code 只正式支援 Claude 模型，其他模型請用 OpenCode。
+2. 輸入 `/unit-test`。換模型的方法見上面「兩層用不同的模型」。Claude Code 只正式支援 Claude 模型，其他模型請用 OpenCode。
 
 兩個版本共用 `.opencode/tools` 的 Python 工具，由 `unit_test_mcp.py` 包成 MCP 給 Claude Code 使用。子代理只能修改 `unit-test-worktrees/*/src/test/**`，也不能執行 shell，由 `.claude/hooks/unit_test_guard.py` 強制限制。
 

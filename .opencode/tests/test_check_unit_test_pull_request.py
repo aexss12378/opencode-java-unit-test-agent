@@ -78,6 +78,21 @@ class CheckPullRequestTest(unittest.TestCase):
         self.assertIn(f"{TEST_PATH}:3 ThreadSleep：修法", output)
         self.assertIn(f"{TEST_PATH}:9 ThreadSleep：修法", output)
 
+    def test_missing_combinations_are_shown_but_do_not_fail(self) -> None:
+        self.write(TEST_PATH, "class FooTest { /* UT-001 */ }")
+        self.commit()
+        missing = {"name": "move(State, Event)", "total": 4, "missing_count": 1, "missing": ["A × X"]}
+        passed, output, validate = self.check(
+            {
+                "status": "validation-passed",
+                "message": "",
+                "validation": {"combinations": {"missing": [missing]}},
+            }
+        )
+        self.assertTrue(passed)
+        self.assertIn("move(State, Event) 共 4 組，有 1 組沒測：A × X", output)
+        self.assertFalse(validate.call_args.args[1]["combinations_required"])
+
     def test_test_without_case_ids_fails(self) -> None:
         self.write(TEST_PATH, "class FooTest {}")
         self.commit()
