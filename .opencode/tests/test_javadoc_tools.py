@@ -20,6 +20,7 @@ TOOLS = Path(__file__).resolve().parents[1] / "tools"
 sys.path.insert(0, str(TOOLS))
 
 from apply_javadocs import ApplyError, apply, scan as apply_scan, without_javadocs
+from java_environment import JavaEnvironmentError
 from prepare_javadoc_workspace import java_files, prepare
 from publish_javadocs import pr_body, publish
 from pull_request_platforms import GitHubPublisher
@@ -40,6 +41,12 @@ def command(*arguments: str, cwd: Path) -> str:
 
 
 class JavadocToolsTest(unittest.TestCase):
+    def setUp(self) -> None:
+        # 測試專案宣告 Java 11，但 mvnw 是替身，不需要真的安裝 JDK 11。
+        patcher = patch("java_environment.installed_jdks", lambda: iter([(11, Path("/jdk-11"))]))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def make_repo(self) -> tuple[tempfile.TemporaryDirectory[str], Path]:
         temporary = tempfile.TemporaryDirectory()
         root = Path(temporary.name)
@@ -176,27 +183,34 @@ class JavadocToolsTest(unittest.TestCase):
             self.assertEqual(source_path.read_bytes(), before)
 
     def test_maven_uses_the_java_version_declared_by_the_project(self) -> None:
-        for installed, expected_note in (
-            ([21, 11], None),
-            ([21, 17], "專案宣告 Java 11，實際用 JDK 21 執行。"),
+        temporary, repo = self.make_repo()
+        self.addCleanup(temporary.cleanup)
+        jdks = [(21, Path("/jdk-21")), (11, Path("/jdk-11"))]
+        with patch("java_environment.installed_jdks", lambda: iter(jdks)):
+            prepared = prepare(repo, {"target_path": "src/main/java/example/Sample.java"})
+            result = validate(
+                repo,
+                {
+                    "worktree": prepared["worktree"],
+                    "file_results": [
+                        {"path": item["path"], "status": "failed"} for item in prepared["files"]
+                    ],
+                },
+            )
+        self.assertIn("JAVA_HOME=/jdk-11", result["commands"][0]["output"])
+        self.assertNotIn("java_note", result)
+
+    def test_missing_java_version_stops_before_writing(self) -> None:
+        temporary, repo = self.make_repo()
+        self.addCleanup(temporary.cleanup)
+        jdks = [(21, Path("/jdk-21")), (17, Path("/jdk-17"))]
+        with (
+            patch("java_environment.installed_jdks", lambda: iter(jdks)),
+            self.assertRaisesRegex(JavaEnvironmentError, "需要 JDK 11，但本機只找到 JDK 17、21"),
         ):
-            jdks = [(version, Path(f"/jdk-{version}")) for version in installed]
-            temporary, repo = self.make_repo()
-            with temporary, patch("java_environment.installed_jdks", lambda: iter(jdks)):
-                prepared = prepare(repo, {"target_path": "src/main/java/example/Sample.java"})
-                result = validate(
-                    repo,
-                    {
-                        "worktree": prepared["worktree"],
-                        "file_results": [
-                            {"path": item["path"], "status": "failed"}
-                            for item in prepared["files"]
-                        ],
-                    },
-                )
-            used = 21 if expected_note else 11
-            self.assertIn(f"JAVA_HOME=/jdk-{used}", result["commands"][0]["output"])
-            self.assertEqual(result.get("java_note"), expected_note)
+            prepare(repo, {})
+        self.assertEqual(list((repo / "javadoc-worktrees").iterdir()), [])
+        self.assertEqual(command("git", "branch", "--list", "opencode/*", cwd=repo), "")
 
     def test_writer_delegates_control_flow_to_orchestrator(self) -> None:
         writer = (TOOLS.parent / "agents/javadoc-writer.md").read_text(

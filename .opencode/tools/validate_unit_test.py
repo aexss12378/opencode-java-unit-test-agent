@@ -27,6 +27,7 @@ from java_environment import (
     resolve_java,
 )
 from unit_test_feedback import CONCISE, FeedbackError, concise_result, feedback_mode
+from unit_test_brief import read_brief
 from unit_test_rules import (
     check_combinations,
     described_issues,
@@ -39,7 +40,6 @@ from unit_test_worktree import (
     append_validation,
     brief_file,
     content_hash,
-    read_record,
     read_validations,
     resolve_worktree,
     validation_log,
@@ -1114,7 +1114,7 @@ def validate_attempt(target: Target, data: dict[str, Any]) -> dict[str, Any]:
     started = time.monotonic()
     removed = removed_cases(previous, data)
     brief_path = brief_file(target.worktree)
-    brief = read_record(brief_path)
+    brief = read_brief(target.worktree)
     data = {
         **data,
         "brief": brief,

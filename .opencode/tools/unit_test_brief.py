@@ -1,0 +1,114 @@
+"""任務單：協調代理列出一個型別要測的規則，由工具編號、存檔並分批交給子代理。
+
+任務單放在工作樹專屬的 Git 目錄，子代理改不到。驗證工具可依規則編號檢查有沒有遺漏。
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from pathlib import Path, PurePosixPath
+from typing import Any
+
+from unit_test_worktree import brief_file, read_record, write_record
+
+BATCH_SIZE = 5
+SOURCE_ROOT = "src/main/java"
+
+
+def read_brief(worktree: Path) -> dict[str, Any] | None:
+    return read_record(brief_file(worktree))
+
+
+def write_brief(worktree: Path, brief: dict[str, Any]) -> None:
+    write_record(brief_file(worktree), brief)
+
+
+def type_exists(repo: Path, name: str) -> bool:
+    """接受頂層型別與寫在其他型別裡面的巢狀型別。"""
+    parts = name.split(".")
+    return any(
+        (repo / PurePosixPath(SOURCE_ROOT, *parts[:end]).with_suffix(".java")).is_file()
+        for end in range(len(parts), 0, -1)
+    )
+
+
+def build_brief(
+    repo: Path,
+    target_class: str,
+    request: dict[str, Any],
+    is_specification: Callable[[str], bool],
+    location_problem: Callable[[Path, str], str | None],
+    *,
+    include_rules: bool = True,
+) -> tuple[dict[str, Any], list[str]]:
+    """回傳任務單與格式問題；位置必須真的存在，避免協調代理憑印象填寫。"""
+    problems = []
+    for path in request["specs"]:
+        resolved = (repo / path).resolve()
+        if (
+            ".." in PurePosixPath(path).parts
+            or not is_specification(path)
+            or not resolved.is_relative_to(repo)
+            or not resolved.is_file()
+        ):
+            problems.append(f"規格檔不存在或不在允許的位置：{path}")
+    rules = []
+    for number, item in enumerate(request["rules"], start=1):
+        source = item["source"]
+        basis = "spec" if is_specification(source) else "code"
+        # 含 .. 的路徑可能借規格資料夾的名義指到別的檔案。
+        if ".." in PurePosixPath(source).parts or (
+            basis == "code" and not source.startswith(f"{SOURCE_ROOT}/")
+        ):
+            problems.append(
+                f"規則出處必須是規格檔行號或 {SOURCE_ROOT} 的方法：{source}"
+            )
+        elif problem := location_problem(repo, source):
+            problems.append(problem)
+        combinations = item.get("combinations") or []
+        problems += [
+            f"找不到 combinations 的型別：{name}"
+            for name in combinations
+            if not type_exists(repo, name)
+        ]
+        rules.append(
+            {
+                "id": f"R-{number:02d}",
+                "rule": item["rule"],
+                "source": source,
+                "basis": basis,
+                "pitfall": item.get("pitfall"),
+                "combinations": combinations,
+            }
+        )
+    if not rules:
+        problems.append("rules 至少要有一條")
+    brief = {
+        "version": 1,
+        "target_class": target_class,
+        "specs": request["specs"],
+        "rules": rules if include_rules else [],
+        "unclear": request["unclear"] if include_rules else [],
+    }
+    return brief, [f"{target_class}：{problem}" for problem in problems]
+
+
+def brief_batch(brief: dict[str, Any], number: int) -> dict[str, Any]:
+    """一次只給幾條規則，減少小模型遺漏；第一批附上整個型別共用的資訊。"""
+    rules = brief["rules"]
+    batches = max(1, -(-len(rules) // BATCH_SIZE))
+    if not 1 <= number <= batches:
+        raise ValueError(f"batch 必須介於 1 到 {batches}")
+    result: dict[str, Any] = {
+        "batch": number,
+        "batches": batches,
+        "rules": [
+            {key: value for key, value in rule.items() if value}
+            for rule in rules[(number - 1) * BATCH_SIZE : number * BATCH_SIZE]
+        ],
+    }
+    if number == 1:
+        result["specs"] = brief["specs"]
+        if brief["unclear"]:
+            result["unclear"] = brief["unclear"]
+    return result

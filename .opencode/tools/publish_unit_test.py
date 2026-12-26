@@ -321,6 +321,9 @@ def publish(repo: Path, run_id: str) -> dict[str, Any]:
                     unreported.pop(item.target_class)
 
     failed = any(item["status"] != "draft-pr-created" for item in results)
+    # 走到這裡就不再主動補發；中途中斷的批次會在下次執行時繼續。
+    run["finished"] = True
+    write_record(manifest, run)
     return {
         "status": "publication-incomplete"
         if failed

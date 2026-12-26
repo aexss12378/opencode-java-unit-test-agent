@@ -15,10 +15,10 @@ from unit_test_worktree import (
     content_hash,
     read_record,
     read_validations,
-    brief_file,
     submission_file,
     write_record,
 )
+from unit_test_brief import read_brief
 from unit_test_rules import brief_rules
 from validate_unit_test import (
     RequestError,
@@ -129,7 +129,7 @@ def brief_entries(
     """任務單的規則已由驗證工具對應到測試，直接填入說明，不需要子代理重抄。"""
     rules: list[dict[str, Any]] = []
     assumptions: list[dict[str, Any]] = []
-    for rule_id, rule in brief_rules(read_record(brief_file(worktree))).items():
+    for rule_id, rule in brief_rules(read_brief(worktree)).items():
         tests = rule_tests.get(rule_id)
         if not tests:
             continue

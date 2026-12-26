@@ -61,7 +61,16 @@
 /unit-test
 ```
 
-此指令先用 `rank_unit_test_targets` 工具掃描 `src/main/java`，挑出最值得先測的 5 個型別，再於同一輪平行觸發 `unit-test` 子代理。掃描不呼叫模型，也不會把原始碼交給協調代理，所以類別再多也不會增加挑選的用量。可以在指令後面用白話指定範圍：
+分成兩層 AI：協調代理先看懂專案、決定要測什麼，再分批派給 `unit-test` 子代理寫測試。
+
+1. **盤點**：`rank_unit_test_targets` 工具掃描 `src/main/java`，每個候選型別只留一行摘要，不呼叫模型，也不會把整個專案的原始碼交給 AI。
+2. **決定**：協調代理看清單和規格文件，需要時才打開個別原始碼，決定哪些要測、先後順序，以及哪些不用測和理由。沒有數量上限，核心的先做。漏掉任何一個候選，`plan_unit_tests` 工具就不接受。
+3. **寫任務單**：每個型別一張，列出要測的規則、出處和容易漏的地方。工具會核對出處真的存在、替規則編號，並存在子代理改不到的地方。
+4. **派工**：一批最多 10 個型別，做完一批才派下一批。子代理一次只拿到 5 條規則，並要自己對照規格，不能照單全收。
+
+中途停止沒關係，進度由工具記錄，重新執行 `/unit-test` 會從沒做完的地方接著做；測試寫好但還沒開 PR 的也會補開。同一個型別派出兩次都沒有回報就列為停止，不會無限重派。型別的原始碼改過後，原本的決定失效，會重新判斷。
+
+可以在指令後面用白話指定範圍：
 
 ```text
 /unit-test OrderPlacementService         只做這個類別
@@ -69,20 +78,35 @@
 /unit-test 只做 v1.2 之後改過的類別      v1.2 可換成任何 Git 標籤、提交或分支
 ```
 
-排序看的是程式內容，不是類別名稱：
+清單附的分數由程式依內容計算，不看類別名稱，只給協調代理參考：
 
 - 判斷、拒絕（丟出例外）與計算各 2 分，界線比較、狀態改變與空值檢查各 1 分；每多一個型別使用它，加 5%，最多加 50%。
-- HTTP、設定值與轉接層套件（例如 `infra`、`dao`、`web`）的分數打對折，直接存取資料庫的類別只算四分之一。這些類別仍會列入，只是排後面。
-- 純介面、只有常數或資料的型別、設定類別與 Spring Data repository 會排除。repository 的查詢要接資料庫才測得到，應該用整合測試。
+- HTTP、設定值與轉接層套件（例如 `infra`、`dao`、`web`）的分數打對折，直接存取資料庫的類別只算四分之一。
+- 純介面、只有常數或資料的型別、設定類別與 Spring Data repository 會先排除，協調代理認為誤判時可以加回來。repository 的查詢要接資料庫才測得到，應該用整合測試。
 - 已有同名測試，或測試還在未合併分支的型別預設不重做；直接指定類別，或指定只做改過的類別時不受此限。
 
-分數只用來決定先後，不代表程式好壞。沒做的型別會回報數量和理由，完整清單可用下列指令查看：
+每個型別的狀態和理由（排隊中、已完成、停止、不用測、排除）都在這份清單：
 
 ```bash
-cat "$(git rev-parse --git-common-dir)/opencode-unit-test-ranking.md"
+cat "$(git rev-parse --git-common-dir)/opencode-unit-test-plan.md"
 ```
 
-每個型別都在獨立的 Git worktree 寫測試、各自驗證，通過後存成一個 commit。全部結束後，發布工具依功能合併成 Draft PR，不會一個類別開一個 PR：
+### 兩層用不同的模型
+
+協調代理要判斷和寫任務單，適合較強的模型；子代理照任務單寫，可用較小的模型。
+
+| | 協調代理 | 子代理 |
+|---|---|---|
+| OpenCode | `.opencode/agents/unit-test-orchestrator.md` 開頭的 `model` | `.opencode/agents/unit-test.md` 開頭的 `model` |
+| Claude Code | `.claude/sync_unit_test_prompts.py` 的 `ORCHESTRATOR_MODEL` | 同一檔的 `WORKER_MODEL` |
+
+OpenCode 版目前兩層是同一個模型，要改協調代理的 `model` 才會由較強的模型先看。Claude Code 版的協調代理沿用主對話的模型，子代理用 Haiku；改完要重新執行 `python3 .claude/sync_unit_test_prompts.py`。
+
+要比較任務單有沒有幫助時，開啟 OpenCode 或 Claude Code 前設定環境變數 `UNIT_TEST_BRIEF=off`，子代理就只會拿到規格檔位置，拿不到規則清單。
+
+### 驗證與發布
+
+每個型別都在獨立的 Git worktree 寫測試、各自驗證，通過後存成一個 commit。每批結束後，發布工具依功能合併成 Draft PR，不會一個類別開一個 PR：
 
 1. **分組**：先看套件，例如 `order.service` 和 `order.dao` 都算 `order`。最外層就是 `controller`、`service`、`dao` 這類分層時，改看類別名稱開頭，例如 `OrderService` 和 `OrderDao` 同一組。仍分不出來的放在「其他」。
 2. **上限**：一個 PR 預設最多 10 個類別，超過就拆成多個。開啟 OpenCode 或 Claude Code 前設定環境變數 `UNIT_TEST_MAX_CLASSES_PER_PR` 可調整。
@@ -136,7 +160,7 @@ cat "$(git -C unit-test-worktrees/<名稱> rev-parse --absolute-git-dir)/opencod
 單元測試流程也能在 Claude Code 執行，指令同樣是 `/unit-test`；Javadoc 流程目前只支援 OpenCode。前置條件和 OpenCode 版相同，另外需要 `python3` 和 [`uv`](https://docs.astral.sh/uv/)。
 
 1. 在專案根目錄執行 `claude`，第一次會詢問是否信任這個專案，以及是否啟用 `.mcp.json` 裡的 `unit-test` 工具，兩者都要同意。
-2. 輸入 `/unit-test`。撰寫測試的子代理使用 Haiku，要換模型請改 `.claude/sync_unit_test_prompts.py` 的 `model`，再重新執行該檔。Claude Code 只正式支援 Claude 模型，其他模型請用 OpenCode。
+2. 輸入 `/unit-test`。換模型的方法見上面「兩層用不同的模型」。Claude Code 只正式支援 Claude 模型，其他模型請用 OpenCode。
 
 兩個版本共用 `.opencode/tools` 的 Python 工具，由 `unit_test_mcp.py` 包成 MCP 給 Claude Code 使用。子代理只能修改 `unit-test-worktrees/*/src/test/**`，也不能執行 shell，由 `.claude/hooks/unit_test_guard.py` 強制限制。
 
@@ -152,7 +176,7 @@ python3 .claude/sync_unit_test_prompts.py
 
 - 由 Maven 展開 `pom.xml`（含 parent 與 profile）後，讀取專案宣告的 Java 版本，再使用本機相同版本的 JDK 編譯、測試與做突變測試。
 - 會依序尋找 `JAVA_HOME`、`PATH`、`JAVA_HOME_<版本>_*` 環境變數，以及 Linux、macOS、Homebrew、SDKMAN 與 IntelliJ 的常見安裝位置。
-- 找不到相同版本時，改用較新的 JDK，並在結果註明「專案宣告哪一版、實際用哪一版」。只有較舊的 JDK 時，在建立工作樹之前就停止，並說明缺哪一版。不會自動安裝 JDK。
+- 找不到相同版本時就停止，並說明專案需要哪一版、本機有哪些版本；不會改用其他版本，也不會自動安裝 JDK。兩個流程都在代理開始寫之前檢查。
 - 專案沒有宣告 Java 版本時，使用目前的 JDK。
 - 專案的 JaCoCo 太舊、無法分析所用的 JDK，或 Surefire 低於 2.22.2 時，只在驗證用的暫存 POM 換成最低可用版本，不會修改專案的 `pom.xml`；完整驗證結果的 `validation.java.plugin_upgrades` 會列出更換前後的版本。
 
@@ -161,6 +185,8 @@ python3 .claude/sync_unit_test_prompts.py
 ```bash
 git config opencode.javaHome /path/to/jdk-17
 ```
+
+指定後一律使用這個 JDK，版本和專案宣告的不同時會在結果註明。
 
 這個設定只存在本機的 `.git/config`，不會被提交。Lombok、Mockito 等套件是否支援所用的 JDK，仍由專案自己的版本決定。Javadoc 流程（`/javadoc`）以同樣方式選 JDK，用來執行 Maven 編譯與 Javadoc 檢查。多模組專案以根目錄 `pom.xml` 宣告的版本為準。
 
