@@ -8,23 +8,20 @@ from __future__ import annotations
 import json
 import re
 import tempfile
-import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from java_environment import (
-    ENVIRONMENT_RETRY_DELAYS,
     RunCommand,
-    environment_problem,
-    maven_command,
+    ToolDownloadError,
+    ToolNetworkError,
+    tool_classpath,
 )
 from unit_test_records import LintViolation
 
 LINT_DIRECTORY = Path(__file__).resolve().parent / "lint"
-# 3.1.2 仍可在舊版 Maven Wrapper 與 Java 8 執行。
-CLASSPATH_GOAL = "org.apache.maven.plugins:maven-dependency-plugin:3.1.2:build-classpath"
 TIMEOUT_SECONDS = 600
 # lint/pom.xml 的 PMD 版本認得的最新 Java 語法。
 NEWEST_JAVA = 27
@@ -58,32 +55,14 @@ class LintResult:
 def pmd_classpath(
     project: Path, work: Path, java_home: Path, run: RunCommand, environment: dict[str, str]
 ) -> str:
-    output = work / "classpath.txt"
-    for delay in (*ENVIRONMENT_RETRY_DELAYS, None):
-        result = run(
-            [
-                maven_command(project),
-                "-B",
-                "-f",
-                str(LINT_DIRECTORY / "pom.xml"),
-                CLASSPATH_GOAL,
-                f"-Dmdep.outputFile={output}",
-            ],
-            cwd=project,
-            timeout=TIMEOUT_SECONDS,
-            env={**environment, "JAVA_HOME": str(java_home)},
+    try:
+        return tool_classpath(
+            project, LINT_DIRECTORY / "pom.xml", work, java_home, run, environment
         )
-        if result.returncode == 0:
-            return output.read_text(encoding="utf-8").strip()
-        log = result.stdout + "\n" + result.stderr
-        problem = environment_problem(log)
-        # 124 是逾時、130 是取消，都不重試。
-        if result.returncode in (124, 130) or problem is None:
-            raise LintError(f"無法取得 PMD：{log.strip()[-2_000:]}")
-        if delay is None:
-            raise LintEnvironmentError(problem)
-        time.sleep(delay)
-    raise AssertionError("重試迴圈一定會結束")
+    except ToolNetworkError as error:
+        raise LintEnvironmentError(str(error)) from error
+    except ToolDownloadError as error:
+        raise LintError(f"無法取得 PMD：{error}") from error
 
 
 def run_pmd(

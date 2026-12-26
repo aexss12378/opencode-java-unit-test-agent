@@ -32,6 +32,8 @@ ENVIRONMENT_PROBLEM = re.compile(
 )
 # 3.2.0 仍可在舊版 Maven Wrapper 與 Java 8 執行；較新的版本需要 Maven 3.6.3 以上。
 EFFECTIVE_POM_GOAL = "org.apache.maven.plugins:maven-help-plugin:3.2.0:effective-pom"
+# 3.1.2 仍可在舊版 Maven Wrapper 與 Java 8 執行。
+CLASSPATH_GOAL = "org.apache.maven.plugins:maven-dependency-plugin:3.1.2:build-classpath"
 OLDEST_JAVA = 8
 JAVA_HOME_SETTING = "opencode.javaHome"
 # JaCoCo 官方宣布正式支援各 Java 版本的最早版本：https://www.jacoco.org/jacoco/trunk/doc/changes.html
@@ -70,6 +72,14 @@ class RunCommand(Protocol):
 
 class JavaEnvironmentError(RuntimeError):
     """可安全回傳給代理的 Java 環境錯誤。"""
+
+
+class ToolDownloadError(RuntimeError):
+    """無法用 Maven 取得檢查工具。"""
+
+
+class ToolNetworkError(ToolDownloadError):
+    """重試後仍然下載失敗的網路問題。"""
 
 
 @dataclass(frozen=True)
@@ -239,6 +249,45 @@ def environment_problem(output: str) -> str | None:
 def maven_command(project: Path) -> str:
     wrapper = project / "mvnw"
     return str(wrapper) if os.access(wrapper, os.X_OK) else "mvn"
+
+
+def tool_classpath(
+    project: Path,
+    pom: Path,
+    work: Path,
+    java_home: Path,
+    run: RunCommand,
+    environment: dict[str, str],
+    *properties: str,
+) -> str:
+    """用受測專案的 Maven 下載 `pom` 列出的檢查工具，回傳 classpath；不會改動專案。"""
+    output = work / "classpath.txt"
+    for delay in (*ENVIRONMENT_RETRY_DELAYS, None):
+        result = run(
+            [
+                maven_command(project),
+                "-B",
+                "-f",
+                str(pom),
+                CLASSPATH_GOAL,
+                f"-Dmdep.outputFile={output}",
+                *properties,
+            ],
+            cwd=project,
+            timeout=MAVEN_TIMEOUT_SECONDS,
+            env={**environment, "JAVA_HOME": str(java_home)},
+        )
+        if result.returncode == 0:
+            return output.read_text(encoding="utf-8").strip()
+        log = result.stdout + "\n" + result.stderr
+        problem = environment_problem(log)
+        # 124 是逾時、130 是取消，都不重試。
+        if result.returncode in (124, 130) or problem is None:
+            raise ToolDownloadError(log.strip()[-2_000:])
+        if delay is None:
+            raise ToolNetworkError(problem)
+        time.sleep(delay)
+    raise AssertionError("重試迴圈一定會結束")
 
 
 def inspect_project(
