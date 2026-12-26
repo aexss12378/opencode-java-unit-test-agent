@@ -12,6 +12,7 @@
     "prepare_unit_test_workspaces": "deny",
     "read_unit_test_context": "deny",
     "validate_unit_test": "deny",
+    "submit_unit_test": "deny",
     "publish_unit_test": "deny"
   }
 }

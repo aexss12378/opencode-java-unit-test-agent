@@ -11,13 +11,16 @@ import shutil
 import subprocess
 import sys
 import uuid
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
 from java_environment import JavaEnvironmentError, resolve_java
+from unit_test_worktree import WorktreeError, git_directory, run_file, write_record
 
 GIT_TIMEOUT_SECONDS = 120
 WORKTREE_DIRECTORY = "unit-test-worktrees"
+RANKING_NAME = "opencode-unit-test-ranking.json"
 
 _ACTIVE_PROCESS: subprocess.Popen[str] | None = None
 _CANCEL_REQUESTED = False
@@ -165,6 +168,18 @@ def ignore_worktrees(repo: Path) -> None:
         raise RequestError(f"專案的 Git 設定不允許排除 {WORKTREE_DIRECTORY}/")
 
 
+def skipped_reasons(repo: Path, head: str) -> dict[str, int]:
+    """讀取排序工具留下的略過清單；不是針對目前提交產生的清單不採用。"""
+    path = git_directory(repo, "--git-common-dir") / RANKING_NAME
+    try:
+        ranking = json.loads(path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, json.JSONDecodeError):
+        return {}
+    if ranking.get("head") != head:
+        return {}
+    return dict(Counter(item["reason"] for item in ranking["skipped"]))
+
+
 def prepare(repo: Path, targets: list[str]) -> dict[str, Any]:
     status = git(repo, "status", "--porcelain=v1", "--untracked-files=all")
     if status:
@@ -175,6 +190,7 @@ def prepare(repo: Path, targets: list[str]) -> dict[str, Any]:
     # 缺少 JDK 時在這裡就停止，不要等子代理寫完測試才發現無法驗證。
     java = resolve_java(repo, run_command)
 
+    head = git(repo, "rev-parse", "HEAD")
     root = repo / WORKTREE_DIRECTORY
     planned = [
         (target_class, *worktree_path(repo, target_class))
@@ -196,7 +212,7 @@ def prepare(repo: Path, targets: list[str]) -> dict[str, Any]:
                     "--detach",
                     "--quiet",
                     str(worktree),
-                    "HEAD",
+                    head,
                 ],
                 cwd=repo,
             )
@@ -209,13 +225,21 @@ def prepare(repo: Path, targets: list[str]) -> dict[str, Any]:
             remove_worktree(repo, worktree)
         raise
 
-    return {
-        "java": java.summary(),
-        "worktrees": [
-            {"target_class": target_class, "worktree": relative}
-            for target_class, _, relative in planned
-        ],
-    }
+    worktrees = [
+        {"target_class": target_class, "worktree": relative}
+        for target_class, _, relative in planned
+    ]
+    run_id = uuid.uuid4().hex[:8]
+    write_record(
+        run_file(repo, run_id),
+        {
+            "base_commit": head,
+            "worktrees": worktrees,
+            "skipped": skipped_reasons(repo, head),
+            "pull_requests": [],
+        },
+    )
+    return {"run_id": run_id, "java": java.summary(), "worktrees": worktrees}
 
 
 def main() -> int:
@@ -227,7 +251,7 @@ def main() -> int:
     try:
         result = prepare(repo_root(args.repo), read_targets())
         successful = True
-    except (RequestError, JavaEnvironmentError, OSError, UnicodeError) as exc:
+    except (RequestError, JavaEnvironmentError, WorktreeError, OSError, UnicodeError) as exc:
         result = {
             "status": "cancelled" if _CANCEL_REQUESTED else "preparation-failed",
             "message": str(exc),

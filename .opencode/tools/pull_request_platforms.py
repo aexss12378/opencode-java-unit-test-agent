@@ -24,6 +24,7 @@ CLI_TIMEOUT_SECONDS = 180
 VERIFY_ATTEMPTS = 5
 VERIFY_DELAY_SECONDS = 2
 AZURE_DESCRIPTION_LIMIT = 4_000
+GITHUB_DESCRIPTION_LIMIT = 65_536
 AZURE_TRUNCATION_NOTICE = "\n\n（內容超過 Azure DevOps 的 4000 字元上限，其餘已省略）"
 
 Runner = Callable[..., subprocess.CompletedProcess[str]]
@@ -57,6 +58,8 @@ def run_process(
 class PullRequestPublisher(ABC):
     name: str
     executable: str
+    # 平台的描述長度上限（UTF-16 單位）；None 表示不需要顧慮。
+    description_limit: int | None = None
 
     def __init__(self, run: Runner = run_process) -> None:
         self._run = run
@@ -128,6 +131,7 @@ def last_url(output: str, message: str) -> str:
 class GitHubPublisher(PullRequestPublisher):
     name = "github"
     executable = "gh"
+    description_limit = GITHUB_DESCRIPTION_LIMIT
     _env = {"GH_PROMPT_DISABLED": "1", "GH_PAGER": "cat"}
 
     def create_draft(
@@ -209,6 +213,7 @@ class AzureRepository:
 class AzureDevOpsPublisher(PullRequestPublisher):
     name = "azure-devops"
     executable = "az"
+    description_limit = AZURE_DESCRIPTION_LIMIT
 
     def __init__(self, repository: AzureRepository, run: Runner = run_process) -> None:
         super().__init__(run)
@@ -266,10 +271,14 @@ class AzureDevOpsPublisher(PullRequestPublisher):
         return value.get("isDraft") is True, commit.get("commitId")
 
 
+def description_length(body: str) -> int:
+    return len(body.encode("utf-16-le")) // 2
+
+
 def azure_description(body: str) -> str:
     """Azure DevOps 以 UTF-16 單位計算描述長度。"""
     encoded = body.encode("utf-16-le")
-    if len(encoded) // 2 <= AZURE_DESCRIPTION_LIMIT:
+    if description_length(body) <= AZURE_DESCRIPTION_LIMIT:
         return body
     keep = AZURE_DESCRIPTION_LIMIT - len(AZURE_TRUNCATION_NOTICE)
     return encoded[: keep * 2].decode("utf-16-le", errors="ignore") + AZURE_TRUNCATION_NOTICE

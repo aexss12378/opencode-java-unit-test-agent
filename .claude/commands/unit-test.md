@@ -1,5 +1,5 @@
 ---
-description: 為最值得先測的 Java 型別平行建立單元測試，驗證後建立 Draft PR；可指定類別、套件、數量或只做改過的類別
+description: 為最值得先測的 Java 型別平行建立單元測試，驗證後依功能合併成 Draft PR；可指定類別、套件、數量或只做改過的類別
 argument-hint: "[類別或套件] [數量] [只做某個版本之後改過的]"
 disable-model-invocation: true
 context: fork
