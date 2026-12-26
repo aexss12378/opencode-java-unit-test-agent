@@ -126,7 +126,6 @@ tools: Read, Glob, Grep, Edit, Write, mcp__unit-test__read_unit_test_brief, mcp_
    - `combinations-not-covered`：工具記錄了測試實際傳給受測方法的參數。`missing_combinations` 的 `missing` 列出還沒測的組合，`A × B、C` 代表 `A × B` 和 `A × C`。用參數化測試補齊，預期結果依規格決定。
    - `brief-changed`、`cancelled`：停止並原樣回報。
    - `validation-failed`：`message` 指出測試檔或案例編號的問題時修正後重驗；其他情況停止並原樣回報。
-   - `weak-tests`：`weak_tests` 列出沒有真正驗證行為的測試。依 `problem` 改成驗證規格要求的具體結果。
    - `test-cases-removed`：先前驗證過的案例不得刪除。補回 `removed_test_cases`；案例寫錯時，修正同一編號的內容。
    - `coverage-below-threshold`：可依外部規格或目前可觀察行為補案例；JaCoCo 行號本身不是行為依據。
    - `mutation-survived`：驗證工具故意改壞受測類別，但測試仍全部通過。`mutation_survivors` 逐項列出編號 `id`、行號 `line`、原本寫法 `original`、改壞後寫法 `mutated` 與補強方向 `hint`。逐項新增或加強案例，使測試在改壞後會失敗。預期結果仍須依外部規格決定，不得只因 `original` 是目前寫法就當成正確。最多列 10 項，總數見 `validation.mutation.survived`。
