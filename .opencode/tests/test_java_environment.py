@@ -16,6 +16,8 @@ sys.path.insert(0, str(REPOSITORY / ".opencode/tools"))
 
 import java_environment
 from java_environment import (
+    JACOCO_PLUGIN,
+    SUREFIRE_PLUGIN,
     JavaEnvironment,
     JavaEnvironmentError,
     jacoco_minimum,
@@ -58,17 +60,17 @@ class EffectivePomTest(unittest.TestCase):
             (8, "", "<source>1.7</source><target>1.7</target>"),
         ):
             with self.subTest(properties=properties, configuration=configuration):
-                self.assertEqual(self.read(properties, configuration), (expected, None))
+                self.assertEqual(self.read(properties, configuration), (expected, {}))
 
     def test_jacoco_version(self) -> None:
         plugin = "<plugin><artifactId>jacoco-maven-plugin</artifactId><version>0.8.3</version></plugin>"
-        self.assertEqual(self.read(plugins=plugin), (None, "0.8.3"))
+        self.assertEqual(self.read(plugins=plugin), (None, {JACOCO_PLUGIN: "0.8.3"}))
 
     def test_project_without_plugins(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             pom = Path(temporary) / "pom.xml"
             write(pom, "<project/>")
-            self.assertEqual(read_effective_pom(pom), (None, None))
+            self.assertEqual(read_effective_pom(pom), (None, {}))
 
 
 class JacocoVersionTest(unittest.TestCase):
@@ -80,12 +82,22 @@ class JacocoVersionTest(unittest.TestCase):
 
     def test_upgrades_only_when_too_old(self) -> None:
         def upgrade(java: int, jacoco: str | None) -> str | None:
-            return JavaEnvironment(Path("/jdk"), java, java, jacoco).jacoco_upgrade
+            versions = {JACOCO_PLUGIN: jacoco} if jacoco else {}
+            environment = JavaEnvironment(Path("/jdk"), java, java, versions)
+            return environment.plugin_upgrades.get(JACOCO_PLUGIN)
 
         self.assertEqual(upgrade(25, "0.8.9"), "0.8.14")
         self.assertIsNone(upgrade(25, "0.8.15"))
         self.assertIsNone(upgrade(8, "0.7.9"))
         self.assertIsNone(upgrade(25, None))
+
+    def test_old_surefire_is_upgraded(self) -> None:
+        def upgrades(surefire: str) -> dict[tuple[str, str], str]:
+            return JavaEnvironment(Path("/jdk"), 8, 8, {SUREFIRE_PLUGIN: surefire}).plugin_upgrades
+
+        self.assertEqual(upgrades("2.12.4"), {SUREFIRE_PLUGIN: "2.22.2"})
+        self.assertEqual(upgrades("2.22.2"), {})
+        self.assertEqual(upgrades("3.0.0-M5"), {})
 
 
 class ResolveJavaTest(unittest.TestCase):
@@ -100,7 +112,7 @@ class ResolveJavaTest(unittest.TestCase):
                 "configured_java_home",
                 return_value=jdk(configured) if configured else None,
             ),
-            patch.object(java_environment, "inspect_project", return_value=(required, None)),
+            patch.object(java_environment, "inspect_project", return_value=(required, {})),
         ):
             return resolve_java(Path("/project"), run_command)
 
@@ -142,7 +154,7 @@ def create_project(root: Path, version: int, junit4: bool = False) -> None:
     dependency = JUNIT_4_DEPENDENCY if junit4 else JUNIT_5_DEPENDENCY
     junit = "4.12" if junit4 else JUNIT[version]
     # JUnit 4 的老專案通常也使用較舊的 Surefire。
-    surefire = "2.22.2" if junit4 else "3.5.3"
+    surefire = "2.20" if junit4 else "3.5.3"
     shutil.copy2(REPOSITORY / "mvnw", root / "mvnw")
     shutil.copytree(REPOSITORY / ".mvn", root / ".mvn")
     write(root / ".gitignore", "target/\nunit-test-worktrees/\n")
@@ -236,9 +248,11 @@ class LtsProjectsTest(unittest.TestCase):
             result = validate(target, data)
             self.assertEqual(result["status"], "validation-passed", result)
             self.assertGreater(result["validation"]["mutation"]["total"], 0)
-            self.assertEqual(
-                "jacoco" in result["validation"]["java"], version in (11, 25)
-            )
+            upgraded = {
+                item["plugin"] for item in result["validation"]["java"].get("plugin_upgrades", [])
+            }
+            self.assertEqual("jacoco-maven-plugin" in upgraded, version in (11, 25))
+            self.assertEqual("maven-surefire-plugin" in upgraded, junit4)
 
             write(test_file, test_source.replace("ASSERTIONS", WEAK))
             self.assertEqual(validate(target, data)["status"], "mutation-survived")

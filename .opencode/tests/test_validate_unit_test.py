@@ -12,18 +12,24 @@ from unittest.mock import patch
 TOOLS = Path(__file__).resolve().parents[1] / "tools"
 sys.path.insert(0, str(TOOLS))
 
+from java_environment import JavaEnvironment
 from validate_unit_test import (
+    MAXIMUM_ATTEMPTS_VARIABLE,
     MUTATION_HINTS,
-    MUTATION_TOOLS,
+    JAVA_TOOLS,
     RequestError,
     Target,
     run_mutation_tests,
     surefire_failures,
-    test_runtime,
+    maven_test_environment,
+    unexecuted_cases,
     unexpected_changes,
     validate,
+    validate_attempt,
 )
+from unit_test_worktree import WorktreeError, read_validations, resolve_worktree
 
+JAVA = JavaEnvironment(Path("/jdk"), 17, 17, {})
 CASES = {
     "test_cases": [
         {"id": "UT-001", "scenario": "s", "expected": "e", "evidence": "目前實作：x"}
@@ -49,9 +55,10 @@ def write(path: Path, content: str) -> None:
 class ValidateUnitTestDiagnosticsTest(unittest.TestCase):
     def setUp(self) -> None:
         # 這組測試只看 Maven 失敗診斷，暫存目錄不是 Git 工作樹。
-        patcher = patch("validate_unit_test.unexpected_changes", return_value=[])
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        for name, value in (("unexpected_changes", []), ("resolve_java", JAVA)):
+            patcher = patch(f"validate_unit_test.{name}", return_value=value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def write_report(self, root: Path) -> None:
         report_directory = root / "target/surefire-reports"
@@ -231,6 +238,7 @@ class MutationStatusTest(unittest.TestCase):
             )
             with (
                 patch("validate_unit_test.unexpected_changes", return_value=[]),
+                patch("validate_unit_test.resolve_java", return_value=JAVA),
                 patch(
                     "validate_unit_test.run_maven",
                     return_value={"command": "mvn test", "exit_code": 0, "timed_out": False, "maven_errors": ""},
@@ -239,6 +247,7 @@ class MutationStatusTest(unittest.TestCase):
                     "validate_unit_test.test_summary",
                     return_value={"tests": 1, "skipped": 0, "reports": ["TEST-example.FooTest.xml"]},
                 ),
+                patch("validate_unit_test.unexecuted_cases", return_value=[]),
                 patch("validate_unit_test.coverage_summary", return_value={"passed": True}),
                 patch("validate_unit_test.run_mutation_tests", **behavior),
             ):
@@ -265,6 +274,138 @@ class MutationStatusTest(unittest.TestCase):
         self.assertEqual(
             self.validate_with(RequestError("x"))["status"], "mutation-tool-failed"
         )
+
+
+class AttemptLimitTest(unittest.TestCase):
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        subprocess.run(["git", "init", "--quiet"], cwd=root, check=True)
+        self.target = foo_target(root)
+
+    def attempt(self, outcome: object, maximum: str = "2") -> tuple[dict[str, object], int]:
+        behavior = (
+            {"side_effect": outcome} if isinstance(outcome, Exception) else {"return_value": outcome}
+        )
+        with (
+            patch.dict(os.environ, {MAXIMUM_ATTEMPTS_VARIABLE: maximum}),
+            patch("validate_unit_test.validate", **behavior) as mocked,
+        ):
+            return validate_attempt(self.target, CASES), mocked.call_count
+
+    def records(self) -> list[dict[str, object]]:
+        return read_validations(self.target.worktree)
+
+    def test_stops_before_validating_once_the_limit_is_reached(self) -> None:
+        first, _ = self.attempt({"status": "maven-failed"})
+        second, _ = self.attempt(RequestError("候選測試缺少案例編號"))
+        third, calls = self.attempt({"status": "validation-passed"})
+
+        self.assertEqual(first["attempts"], {"used": 1, "maximum": 2, "remaining": 1})
+        self.assertEqual(second["status"], "validation-failed")
+        self.assertEqual(second["attempts"]["remaining"], 0)
+        self.assertEqual(third["status"], "attempt-limit-reached")
+        self.assertEqual(calls, 0)
+        self.assertEqual(
+            [(item["attempt"], item["status"]) for item in self.records()],
+            [(1, "maven-failed"), (2, "validation-failed")],
+        )
+
+        raised, calls = self.attempt({"status": "validation-passed"}, maximum="3")
+        self.assertEqual((raised["status"], calls), ("validation-passed", 1))
+
+    def test_cancelled_run_does_not_use_an_attempt(self) -> None:
+        self.attempt({"status": "cancelled"})
+        result, _ = self.attempt({"status": "test-failed"})
+        self.assertEqual(result["attempts"]["used"], 1)
+
+    def test_record_keeps_measurements_for_comparison(self) -> None:
+        mutation = {"total": 5, "detected": 4, "timed_out": 0, "survived": 1}
+        self.attempt(
+            {
+                "status": "mutation-survived",
+                "validation": {
+                    "candidate_tests": {"tests": 9},
+                    "coverage": {"percent": 95.5},
+                    "mutation": mutation,
+                },
+            }
+        )
+        record = self.records()[0]
+        self.assertEqual(record["tests"], 9)
+        self.assertEqual(record["line_coverage_percent"], 95.5)
+        self.assertEqual(record["mutation"], mutation)
+
+    def test_invalid_limit_is_rejected(self) -> None:
+        for value in ("0", "-1", "many"):
+            with self.assertRaisesRegex(RequestError, MAXIMUM_ATTEMPTS_VARIABLE):
+                self.attempt({"status": "validation-passed"}, maximum=value)
+
+
+class ResolveWorktreeTest(unittest.TestCase):
+    def test_only_worktrees_directly_inside_the_directory_are_accepted(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            repo = Path(temporary).resolve()
+            root = repo / "unit-test-worktrees"
+            write(repo / ".git/config", "")
+            write(root / "foo-1/.git", "gitdir: x")
+            write(root / "plain/file", "")
+            (root / "link").symlink_to(repo)
+
+            self.assertEqual(
+                resolve_worktree(repo, "unit-test-worktrees/foo-1"), root / "foo-1"
+            )
+            for value in ("..", ".", "missing", "plain", "link", "foo-1/src", "../.."):
+                with self.subTest(value=value), self.assertRaises(WorktreeError):
+                    resolve_worktree(repo, f"unit-test-worktrees/{value}")
+
+
+@unittest.skipUnless(shutil.which("javac"), "需要 JDK")
+class CaseLocationTest(unittest.TestCase):
+    def test_case_id_must_be_next_to_an_executed_method(self) -> None:
+        source = """package example;
+            // UT-001
+            class FooTest {
+                // UT-002
+                private int field;
+
+                // UT-003: 註解
+                @Test
+                void commented() {}
+
+                @ParameterizedTest
+                @DisplayName("UT-004 名稱")
+                void named(int value) {}
+
+                // UT-005
+                void notATest() {}
+
+                @Nested
+                class Inner {
+                    @Test
+                    void inside() { /* UT-006 */ }
+                }
+                // UT-007
+            }
+            """
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            target = foo_target(root)
+            write(root / target.test_file, source)
+            java_home = Path(shutil.which("javac") or "").resolve().parents[1]
+            write(
+                root / "target/surefire-reports/r.xml",
+                f'<testsuite><properties><property name="java.home" value="{java_home}"/>'
+                '<property name="surefire.test.class.path" value="/m/junit-platform-launcher-1.jar"/>'
+                '</properties><testcase name="commented"/><testcase name="named(int)[1]"/>'
+                '<testcase name="inside"/></testsuite>',
+            )
+            cases = {"test_cases": [{"id": f"UT-00{number}"} for number in range(1, 9)]}
+            self.assertEqual(
+                unexecuted_cases(target, cases, ["r.xml"]),
+                ["UT-001", "UT-002", "UT-005", "UT-007", "UT-008"],
+            )
 
 
 def junit_jars() -> list[Path]:
@@ -416,20 +557,20 @@ class MutationToolTest(unittest.TestCase):
         self.assertGreater(result["total"], 0)
 
     def test_every_operator_has_a_hint(self) -> None:
-        source = (MUTATION_TOOLS / "MutationTester.java").read_text(encoding="utf-8")
+        source = (JAVA_TOOLS / "MutationTester.java").read_text(encoding="utf-8")
         for operator in MUTATION_HINTS:
             self.assertIn(f'"{operator}"', source)
 
-    def test_non_junit_platform_project_is_rejected(self) -> None:
+    def test_unsupported_test_framework_is_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             write(
                 root / "target/surefire-reports/r.xml",
                 '<testsuite><properties><property name="java.home" value="/jdk"/>'
-                '<property name="surefire.test.class.path" value="/m2/junit-4.13.2.jar"/></properties></testsuite>',
+                '<property name="surefire.test.class.path" value="/m2/testng-7.10.2.jar"/></properties></testsuite>',
             )
-            with self.assertRaisesRegex(RequestError, "JUnit 5"):
-                test_runtime(root, "r.xml")
+            with self.assertRaisesRegex(RequestError, "只支援 JUnit 4"):
+                maven_test_environment(root, "r.xml")
 
 
 if __name__ == "__main__":

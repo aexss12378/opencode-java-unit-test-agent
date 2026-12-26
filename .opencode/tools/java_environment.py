@@ -28,6 +28,10 @@ JACOCO_MINIMUM = {
     25: "0.8.14",
     26: "0.8.15",
 }
+# 較舊的 Surefire 不支援 JUnit 5，報告也沒有突變測試需要的測試 classpath。
+SUREFIRE_MINIMUM = "2.22.2"
+JACOCO_PLUGIN = ("org.jacoco", "jacoco-maven-plugin")
+SUREFIRE_PLUGIN = ("org.apache.maven.plugins", "maven-surefire-plugin")
 JDK_LOCATIONS = (
     "/usr/lib/jvm/*",
     "/usr/java/*",
@@ -53,15 +57,20 @@ class JavaEnvironment:
     version: int
     # 專案沒有宣告 Java 版本時為 None。
     required: int | None
-    jacoco_version: str | None
+    # 專案的 JaCoCo 與 Surefire 版本。
+    plugin_versions: dict[tuple[str, str], str]
 
     @property
-    def jacoco_upgrade(self) -> str | None:
-        """專案的 JaCoCo 太舊、無法分析這版 JDK 時，回傳最低可用版本。"""
-        minimum = jacoco_minimum(self.version)
-        if self.jacoco_version is None or minimum is None:
-            return None
-        return minimum if _numbers(self.jacoco_version) < _numbers(minimum) else None
+    def plugin_upgrades(self) -> dict[tuple[str, str], str]:
+        """專案的外掛太舊、無法用這版 JDK 驗證時，列出最低可用版本。"""
+        minimums = {JACOCO_PLUGIN: jacoco_minimum(self.version), SUREFIRE_PLUGIN: SUREFIRE_MINIMUM}
+        return {
+            plugin: minimum
+            for plugin, minimum in minimums.items()
+            if minimum is not None
+            and plugin in self.plugin_versions
+            and _numbers(self.plugin_versions[plugin]) < _numbers(minimum)
+        }
 
     def variables(self) -> dict[str, str]:
         return {**os.environ, "JAVA_HOME": str(self.home), "CI": "true", "TERM": "dumb"}
@@ -72,11 +81,15 @@ class JavaEnvironment:
             "jdk_version": self.version,
             "java_home": str(self.home),
         }
-        if self.jacoco_upgrade:
-            result["jacoco"] = {
-                "project_version": self.jacoco_version,
-                "validation_version": self.jacoco_upgrade,
-            }
+        if self.plugin_upgrades:
+            result["plugin_upgrades"] = [
+                {
+                    "plugin": plugin[1],
+                    "project_version": self.plugin_versions[plugin],
+                    "validation_version": minimum,
+                }
+                for plugin, minimum in self.plugin_upgrades.items()
+            ]
         return result
 
 
@@ -158,15 +171,16 @@ def _text(node: ET.Element | None, name: str) -> str | None:
     return child.text if child is not None else None
 
 
-def read_effective_pom(path: Path) -> tuple[int | None, str | None]:
-    """回傳專案需要的 Java 版本與使用的 JaCoCo 外掛版本；沒有宣告時為 None。"""
+def read_effective_pom(path: Path) -> tuple[int | None, dict[tuple[str, str], str]]:
+    """回傳專案需要的 Java 版本（沒有宣告時為 None），以及 JaCoCo 與 Surefire 的版本。"""
     root = ET.parse(path).getroot()
     properties = _child(root, "properties")
-    declared_plugins = _child(_child(root, "build"), "plugins")
-    plugins = {
-        _text(plugin, "artifactId"): plugin
-        for plugin in (declared_plugins if declared_plugins is not None else ())
-    }
+    build = _child(root, "build")
+    plugins: dict[str | None, ET.Element] = {}
+    # 後面的 plugins 是實際啟用的外掛，優先於 pluginManagement。
+    for container in (_child(_child(build, "pluginManagement"), "plugins"), _child(build, "plugins")):
+        for plugin in container if container is not None else ():
+            plugins[_text(plugin, "artifactId")] = plugin
     configuration = _child(plugins.get("maven-compiler-plugin"), "configuration")
 
     def declared(*names: str) -> int | None:
@@ -187,12 +201,17 @@ def read_effective_pom(path: Path) -> tuple[int | None, str | None]:
         if version is not None
     ]
     required = max(OLDEST_JAVA, *versions) if versions else None
-    return required, _text(plugins.get("jacoco-maven-plugin"), "version")
+    versions_by_plugin = {
+        plugin: version
+        for plugin in (JACOCO_PLUGIN, SUREFIRE_PLUGIN)
+        if (version := _text(plugins.get(plugin[1]), "version"))
+    }
+    return required, versions_by_plugin
 
 
 def inspect_project(
     project: Path, java_home: Path, run: RunCommand
-) -> tuple[int | None, str | None]:
+) -> tuple[int | None, dict[tuple[str, str], str]]:
     """由 Maven 展開 parent、profile 與屬性，避免自行猜測 pom.xml 的繼承結果。"""
     with tempfile.TemporaryDirectory(prefix="opencode-java-") as work:
         output = Path(work) / "effective-pom.xml"
@@ -240,9 +259,9 @@ def resolve_java(project: Path, run: RunCommand) -> JavaEnvironment:
     current = configured or next(jdks, None)
     if current is None:
         raise JavaEnvironmentError("本機找不到任何 JDK，請先安裝 JDK 並設定 JAVA_HOME")
-    required, jacoco_version = inspect_project(project, current[1], run)
+    required, plugin_versions = inspect_project(project, current[1], run)
     if configured or required is None:
-        return JavaEnvironment(current[1], current[0], required, jacoco_version)
+        return JavaEnvironment(current[1], current[0], required, plugin_versions)
 
     found = [current]
     if current[0] != required:
@@ -258,4 +277,4 @@ def resolve_java(project: Path, run: RunCommand) -> JavaEnvironment:
             f"請安裝 JDK {required}；若專案本來就用其他版本的 JDK 建置，"
             f"執行 git config {JAVA_HOME_SETTING} <JDK 路徑> 指定。"
         )
-    return JavaEnvironment(home, version, required, jacoco_version)
+    return JavaEnvironment(home, version, required, plugin_versions)
