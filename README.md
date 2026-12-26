@@ -58,7 +58,7 @@
 先確認目前位於乾淨的 `main`，而且本機 `main`、追蹤分支及遠端 SHA 完全一致，接著在專案根目錄開啟 OpenCode 並輸入：
 
 ```text
-/unit-test-all
+/unit-test
 ```
 
 此指令會盤點 `src/main/java` 中所有簡單類別名稱以 `Service` 結尾的具體頂層類別，並在同一輪平行觸發全部 `unit-test` 子代理。每個 Service 都使用獨立本機分支、Git worktree 與測試檔；驗證通過後會提交、推送並建立 Draft PR。
