@@ -308,7 +308,7 @@ const JavadocOrchestrator: Plugin = async ({ client, directory }) => ({
         const publication = await runBackend(
           root,
           "publish_javadocs.py",
-          { worktree, publisher: "github" },
+          { worktree },
           context.abort,
         )
         return JSON.stringify({
