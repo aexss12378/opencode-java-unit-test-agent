@@ -4,6 +4,7 @@ import asyncio
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -11,6 +12,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(ROOT / ".claude/hooks"), str(ROOT / ".opencode/tools")]
 WORKTREE = "unit-test-worktrees/orderid-1"
 TEST_FILE = f"{WORKTREE}/src/test/java/com/example/OrderIdTest.java"
 
@@ -149,10 +151,24 @@ def test_generated_prompts_are_up_to_date() -> None:
         )
 
 
-@pytest.fixture
-def mcp_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def test_agents_only_list_tools_the_mcp_server_provides() -> None:
     pytest.importorskip("mcp")
     module = load("unit_test_mcp", ".opencode/tools/unit_test_mcp.py")
+    provided = {f"mcp__unit-test__{tool.name}" for tool in asyncio.run(module.server.list_tools())}
+    listed = {
+        name
+        for agent in ("unit-test", "unit-test-orchestrator")
+        for name in re.findall(
+            r"mcp__unit-test__\w+",
+            (ROOT / f".claude/agents/{agent}.md").read_text("utf-8").split("---\n")[1],
+        )
+    }
+    assert listed == provided
+
+
+@pytest.fixture
+def mcp_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    module = load("mcp_backend", ".opencode/tools/mcp_backend.py")
     monkeypatch.setattr(module, "TOOLS", tmp_path)
     monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(tmp_path))
     return module

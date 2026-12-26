@@ -3,6 +3,7 @@
     "unit-test": {
       "command": "uv",
       "args": ["run", "--script", "${CLAUDE_PROJECT_DIR:-.}/.opencode/tools/unit_test_mcp.py"],
+      "env": { "PYTHONDONTWRITEBYTECODE": "1" },
       "timeout": 3600000,
       "alwaysLoad": true
     }
