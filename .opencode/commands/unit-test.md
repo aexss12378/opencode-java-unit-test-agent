@@ -4,4 +4,4 @@ agent: unit-test-orchestrator
 subtask: false
 ---
 
-請依 `/unit-test-all` 的固定流程完成所有派工並彙整結果。
+請依 `/unit-test` 的固定流程完成所有派工並彙整結果。
