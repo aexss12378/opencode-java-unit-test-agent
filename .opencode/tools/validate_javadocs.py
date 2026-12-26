@@ -25,6 +25,7 @@ from typing import Any
 
 import tree_sitter_java
 from java_environment import JavaEnvironmentError, maven_command, resolve_java
+from javadoc_records import BlockedDeclaration, CommandRun, FailedFile, State, Validation
 from tree_sitter import Language, Node, Parser
 
 TYPE_NODES = {
@@ -130,17 +131,17 @@ def state_file(repo: Path, worktree: str) -> Path:
     return common.resolve() / "opencode-javadoc" / f"{parts[1]}.json"
 
 
-def load_state(repo: Path, worktree: str) -> dict[str, Any]:
+def load_state(repo: Path, worktree: str) -> State:
     path = state_file(repo, worktree)
     if not path.is_file():
         raise ValidationError("找不到 Javadoc 執行狀態")
-    state = json.loads(path.read_text(encoding="utf-8"))
-    if state.get("worktree") != normalize_path(worktree):
+    state: State = json.loads(path.read_text(encoding="utf-8"))
+    if state["worktree"] != normalize_path(worktree):
         raise ValidationError("執行狀態與 worktree 不一致")
     return state
 
 
-def save_state(repo: Path, state: dict[str, Any]) -> None:
+def save_state(repo: Path, state: State) -> None:
     destination = state_file(repo, state["worktree"])
     descriptor, temporary_name = tempfile.mkstemp(dir=destination.parent)
     temporary = Path(temporary_name)
@@ -333,10 +334,10 @@ def strip_javadocs(source: bytes, path: str) -> bytes:
 
 def blocked_declarations(
     conflicts: list[Any], declarations: list[Declaration], path: str
-) -> list[dict[str, Any]]:
+) -> list[BlockedDeclaration]:
     """核對子代理回報的規格衝突，確認每一項都指向檔案中實際存在的宣告。"""
     identities = {(item.line, item.name) for item in declarations}
-    report = []
+    report: list[BlockedDeclaration] = []
     for conflict in conflicts:
         if not isinstance(conflict, dict):
             raise ValidationError(f"{path} 的衝突宣告格式不正確")
@@ -365,7 +366,7 @@ def validate(repo: Path, payload: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(worktree_name, str) or not isinstance(results, list):
         raise ValidationError("worktree 必須是字串，file_results 必須是陣列")
     state = load_state(repo, worktree_name)
-    if state.get("status") != "prepared":
+    if state["status"] != "prepared":
         raise ValidationError("目前執行狀態不可驗證")
     worktree = resolve_worktree(repo, worktree_name)
     expected = set(state["files"])
@@ -389,7 +390,9 @@ def validate(repo: Path, payload: dict[str, Any]) -> dict[str, Any]:
     if set(outcomes) != expected:
         raise ValidationError(f"尚未回報所有檔案：{sorted(expected - set(outcomes))[:10]}")
 
-    failed, blocked_report, completed = [], [], set()
+    failed: list[FailedFile] = []
+    blocked_report: list[BlockedDeclaration] = []
+    completed: set[str] = set()
 
     def reject_file(path: str, reason: str) -> None:
         git(
@@ -465,7 +468,7 @@ def validate(repo: Path, payload: dict[str, Any]) -> dict[str, Any]:
         message="Maven 編譯失敗",
         environment=environment,
     )
-    commands = [{"name": "compile", "command": " ".join(arguments), "output": output[-2_000:]}]
+    commands: list[CommandRun] = [{"name": "compile", "command": " ".join(arguments), "output": output[-2_000:]}]
     if any(
         "maven-javadoc-plugin" in pom.read_text(encoding="utf-8")
         for pom in worktree.rglob("pom.xml")
@@ -483,7 +486,7 @@ def validate(repo: Path, payload: dict[str, Any]) -> dict[str, Any]:
             {"name": "javadoc", "command": " ".join(arguments), "output": output[-2_000:]}
         )
 
-    validation = {
+    validation: Validation = {
         "changed_files": changed,
         "failed_files": failed,
         "blocked_declarations": blocked_report,

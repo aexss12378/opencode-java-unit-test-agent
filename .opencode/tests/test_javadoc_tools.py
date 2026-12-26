@@ -391,7 +391,7 @@ class JavadocToolsTest(unittest.TestCase):
             validation["blocked_declarations"],
             [{"path": path, **item} for item in blocked],
         )
-        self.assertIn("fixture conflict", pr_body({"validation": validation}))
+        self.assertIn("fixture conflict", pr_body(validation))
 
     def test_unreported_or_unknown_conflict_fails_the_file(self) -> None:
         for conflicts, reason in (

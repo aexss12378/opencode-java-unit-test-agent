@@ -23,6 +23,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 import tree_sitter_java
+from javadoc_records import State
 from tree_sitter import Language, Node, Parser
 
 DECLARATIONS = {
@@ -86,7 +87,7 @@ def normalize_path(value: str) -> str:
     return relative.as_posix()
 
 
-def load_state(repo: Path, worktree: str) -> dict[str, Any]:
+def load_state(repo: Path, worktree: str) -> State:
     relative = normalize_path(worktree)
     parts = PurePosixPath(relative).parts
     if len(parts) != 2 or parts[0] != "javadoc-worktrees":
@@ -97,8 +98,8 @@ def load_state(repo: Path, worktree: str) -> dict[str, Any]:
     state_file = common.resolve() / "opencode-javadoc" / f"{parts[1]}.json"
     if not state_file.is_file():
         raise ApplyError("找不到 Javadoc 執行狀態")
-    state = json.loads(state_file.read_text(encoding="utf-8"))
-    if state.get("worktree") != relative:
+    state: State = json.loads(state_file.read_text(encoding="utf-8"))
+    if state["worktree"] != relative:
         raise ApplyError("執行狀態與 worktree 不一致")
     return state
 
@@ -301,7 +302,7 @@ def apply(repo: Path, payload: dict[str, Any]) -> dict[str, Any]:
         raise ApplyError("changes 必須是非空陣列")
     state = load_state(repo, worktree_name)
     path = normalize_path(path_value)
-    if state.get("status") != "prepared" or path not in state["files"]:
+    if state["status"] != "prepared" or path not in state["files"]:
         raise ApplyError("此檔案不在可寫入範圍")
     worktree = resolve_worktree(repo, worktree_name)
     source_path = worktree / path
