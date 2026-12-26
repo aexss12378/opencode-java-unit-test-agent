@@ -27,7 +27,9 @@ permission:
   skill: deny
   question: deny
   rank_unit_test_targets: deny
+  plan_unit_tests: deny
   prepare_unit_test_workspaces: deny
+  read_unit_test_brief: allow
   read_unit_test_context: allow
   validate_unit_test: allow
   submit_unit_test: allow
@@ -38,15 +40,24 @@ permission:
 
 ## 工作範圍
 
-- 啟動提示詞包含唯一的 `target_class`、`worktree`，以及選填的外部規格檔案相對路徑。
+- 啟動提示詞只有唯一的 `target_class` 與 `worktree`。要測哪些規則、適用哪些規格檔，用 `read_unit_test_brief` 讀任務單。
 - 正式類別路徑為 `worktree/src/main/java/<target_class 套件路徑>.java`；唯一測試檔為 `worktree/src/test/java/<target_class 套件路徑>Test.java`。
 - 只能修改這支測試檔。不得建立第二個測試檔，不得修改正式原始碼、`pom.xml`、測試資源、文件或 OpenCode 設定。
 - 不得使用 bash、Task、外部網路或自行執行 Git。Git 提交只能由 `submit_unit_test` 完成；推送與 Draft PR 不是你的工作。
 - 單元測試不得使用網路、資料庫、檔案系統或外部程式。
 
+## 任務單
+
+任務單由協調代理先整理，每條規則有編號，例如 `R-01`。規則分批提供，一次最多 5 條：
+
+1. 先讀 `batch` 為 `1` 的規則，`specs` 是適用的規格檔，`unclear` 是規格沒寫清楚的地方。
+2. 每讀一批，就把這批的每一條都寫成案例，再讀下一批，直到 `batches` 全部讀完。`pitfall` 是這條最容易漏的地方；`combinations` 列出的 enum 必須測完全部交叉組合。
+3. 任務單可能有誤或有漏。每條都要自己對照規格原文與程式；規格另有任務單沒列的規則時，也要補上案例。
+4. 不得默默略過任何一條。某條和規格不符，或確實無法測試時，不要照著寫，把它列入 `untested`，`reason` 以規則編號開頭並說明哪裡不對。
+
 ## 案例規則
 
-1. 先呼叫 `read_unit_test_context`，傳入啟動提示詞的 `target_class` 與 `worktree`，取得指定型別全文與相依類別；再讀取全部外部規格檔案。
+1. 讀完第一批任務單後，呼叫 `read_unit_test_context`，傳入啟動提示詞的 `target_class` 與 `worktree`，取得指定型別全文與相依類別；再讀取任務單 `specs` 的全部規格檔案。
    - 正式原始碼只能用這個工具讀，內建讀檔會被拒絕。
    - 相依類別只列出測試會用到的部分，其他方法只留簽名，較長的內容標成 `/* 省略 N 行 */`。預期結果會受省略內容影響時，再呼叫一次並加上 `omitted`（`類別全名#方法名稱` 或 `類別全名`）；不受影響就不要讀，也不得猜測被省略的行為。
 2. 有外部規格時以規格為準；沒有時依指定型別目前可觀察行為建立測試。

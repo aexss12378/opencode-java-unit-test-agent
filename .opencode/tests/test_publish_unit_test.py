@@ -11,8 +11,24 @@ from pathlib import Path
 TOOLS = Path(__file__).resolve().parents[1] / "tools"
 sys.path.insert(0, str(TOOLS))
 
+from unit_test_fixtures import (
+    inventory_item,
+    plan_classes,
+    save_inventory,
+    workspace_targets,
+)
+from plan_unit_tests import plan_tests
 from submit_unit_test import declaration_line
 from unit_test_groups import group_by_feature
+from unit_test_plan import (
+    BLOCKED,
+    DONE,
+    PENDING,
+    classify,
+    read_inventory,
+    read_plan,
+    unpublished_runs,
+)
 from unit_test_pr_body import ClassReport, plain, pull_request_body
 from unit_test_worktree import append_validation, content_hash, submission_file
 from pull_request_platforms import (
@@ -154,7 +170,7 @@ class SubmitAndPublishTest(unittest.TestCase):
         )
         (self.repo / "mvnw").chmod(0o755)
         for name in ("order.OrderPolicy", "order.dao.OrderDao", "checkout.Checkout", "App"):
-            self.write(f"src/main/java/shop/{name.replace('.', '/')}.java", "class X {}\n")
+            self.write(f"src/main/java/shop/{name.replace('.', '/')}.java", "class X { void run() {} }\n")
         self.git("add", ".")
         self.git("commit", "-qm", "fixture")
         self.git("remote", "add", "origin", str(self.bare))
@@ -198,10 +214,11 @@ class SubmitAndPublishTest(unittest.TestCase):
         )
         return json.loads(result.stdout)
 
-    def prepare(self, *classes: str) -> None:
+    def prepare(self, *classes: str, plan: bool = True) -> None:
+        if plan:
+            plan_classes(self.repo, *classes)
         result = self.tool(
-            "prepare_unit_test_workspaces.py",
-            {"targets": [{"target_class": name} for name in classes]},
+            "prepare_unit_test_workspaces.py", workspace_targets(*classes)
         )
         self.run_id = result["run_id"]
         self.worktrees = {
@@ -506,16 +523,53 @@ class SubmitAndPublishTest(unittest.TestCase):
                 self.assert_nothing_was_published()
                 self.assertEqual(self.calls(), [])
 
-    def test_skipped_classes_are_counted_only_for_the_same_commit(self) -> None:
-        ranking = self.repo / ".git/opencode-unit-test-ranking.json"
-        skipped = [{"target_class": f"shop.A{i}", "reason": "超過本次名額"} for i in range(3)]
-        for head, shown in (("0" * 40, False), (self.git("rev-parse", "HEAD"), True)):
-            with self.subTest(shown=shown):
-                ranking.write_text(json.dumps({"head": head, "skipped": skipped}))
-                self.prepare("shop.checkout.Checkout")
-                self.passed("shop.checkout.Checkout")
-                self.publish("gh")
-                self.assertEqual("超過本次名額 3 個" in self.bodies()[-1], shown)
+    def test_pull_request_counts_classes_left_out(self) -> None:
+        names = ["shop.checkout.Checkout", "shop.order.OrderPolicy", "shop.App"]
+        types = {name: inventory_item(self.repo, name) for name in names}
+        types["shop.order.dao.OrderDao"] = inventory_item(
+            self.repo, "shop.order.dao.OrderDao", excluded="純介面"
+        )
+        save_inventory(self.repo, types)
+        plan_tests(
+            self.repo,
+            {
+                "targets": names[:2],
+                "skipped": [{"target_class": "App", "reason": "只負責啟動"}],
+            },
+        )
+        self.prepare("shop.checkout.Checkout", plan=False)
+        self.passed("shop.checkout.Checkout")
+        self.publish("gh")
+        for text in ("排在後面的批次 1 個", "AI 判斷不需要測試 1 個", "純介面 1 個"):
+            self.assertIn(text, self.bodies()[-1])
+
+    def states(self) -> dict[str, str]:
+        inventory = read_inventory(self.repo, self.git("rev-parse", "HEAD"))
+        states = classify(self.repo, inventory, read_plan(self.repo))
+        return {name: state.status for name, state in states.items()}
+
+    def test_interrupted_run_continues_from_recorded_progress(self) -> None:
+        done, stopped, silent = names = (
+            "shop.checkout.Checkout",
+            "shop.order.OrderPolicy",
+            "shop.order.dao.OrderDao",
+        )
+        self.prepare(*names)
+        self.assertEqual(set(self.states().values()), {PENDING})
+        self.passed(done)
+        self.submit(stopped, outcome="blocked", blocked_reason="規格互相矛盾")
+        self.assertEqual(
+            self.states(), {done: DONE, stopped: BLOCKED, silent: PENDING}
+        )
+        # 測試寫好但還沒發布就中斷，下次要先補發；補發後不再出現。
+        self.assertEqual(unpublished_runs(self.repo), [self.run_id])
+        self.publish("gh")
+        self.assertEqual(unpublished_runs(self.repo), [])
+        self.assertEqual(self.states()[done], DONE)
+
+        # 沒回報的再派一次；兩次都沒回報就停，不會無限重派。
+        self.prepare(silent, plan=False)
+        self.assertEqual(self.states()[silent], BLOCKED)
 
 
 class DeclarationLineTest(unittest.TestCase):

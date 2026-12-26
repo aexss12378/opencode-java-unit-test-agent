@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import io
 import json
 import os
 import signal
@@ -15,11 +14,12 @@ from unittest.mock import patch
 TOOLS = Path(__file__).resolve().parents[1] / "tools"
 sys.path.insert(0, str(TOOLS))
 
+from unit_test_fixtures import plan_classes, workspace_targets
 from prepare_unit_test_workspaces import (
     WORKTREE_DIRECTORY,
     RequestError,
     prepare,
-    read_targets,
+    prepare_batch,
     repo_root,
 )
 
@@ -55,6 +55,13 @@ class PrepareUnitTestWorkspacesTest(unittest.TestCase):
         (self.repo / ".gitignore").write_text(
             f"{WORKTREE_DIRECTORY}/\n", encoding="utf-8"
         )
+        for name in TARGETS:
+            simple_name = name.rsplit(".", 1)[-1]
+            source = self.repo / f"src/main/java/example/{simple_name}.java"
+            source.parent.mkdir(parents=True, exist_ok=True)
+            source.write_text(
+                f"class {simple_name} {{\n    void run() {{}}\n}}\n", encoding="utf-8"
+            )
         self.git("init", "-q")
         self.git("config", "user.name", "Test")
         self.git("config", "user.email", "test@example.com")
@@ -156,6 +163,7 @@ class PrepareUnitTestWorkspacesTest(unittest.TestCase):
         self.assertEqual(draft.read_text(encoding="utf-8"), "class Draft {}\n")
 
     def test_cancel_midway_removes_worktrees_and_reports_cancelled(self) -> None:
+        plan_classes(self.repo, *TARGETS)
         self.on_second_worktree(f"touch '{self.marker}'; sleep 60")
         process = subprocess.Popen(
             [sys.executable, str(SCRIPT), "--repo", str(self.repo)],
@@ -167,7 +175,7 @@ class PrepareUnitTestWorkspacesTest(unittest.TestCase):
         )
         self.addCleanup(process.kill)
         process.stdin.write(
-            json.dumps({"targets": [{"target_class": name} for name in TARGETS]})
+            json.dumps(workspace_targets(*TARGETS))
         )
         process.stdin.close()
         process.stdin = None
@@ -194,10 +202,9 @@ class PrepareUnitTestWorkspacesTest(unittest.TestCase):
                 self.git("stash", "-q", "--include-untracked")
 
     def test_refuses_duplicate_targets(self) -> None:
-        payload = {"targets": [{"target_class": "a.Foo"}, {"target_class": "a.Foo"}]}
-        with patch("sys.stdin", io.StringIO(json.dumps(payload))):
-            with self.assertRaisesRegex(RequestError, "不得重複"):
-                read_targets()
+        targets = workspace_targets("example.Foo", "example.Foo")["targets"]
+        with self.assertRaisesRegex(RequestError, "不得重複"):
+            prepare_batch(self.repo, targets)
 
     def test_repo_root_requires_pom_and_executable_wrapper(self) -> None:
         self.assertEqual(repo_root(str(self.repo)), self.repo)

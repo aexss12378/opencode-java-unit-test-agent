@@ -16,6 +16,7 @@ from typing import Any
 WORKTREE_DIRECTORY = "unit-test-worktrees"
 VALIDATION_LOG_NAME = "opencode-unit-test-validations.jsonl"
 SUBMISSION_NAME = "opencode-unit-test-submission.json"
+BRIEF_NAME = "opencode-unit-test-brief.json"
 RUN_DIRECTORY = "opencode-unit-test-runs"
 GIT_TIMEOUT_SECONDS = 120
 
@@ -92,6 +93,10 @@ def write_record(path: Path, record: dict[str, Any]) -> None:
 
 def submission_file(worktree: Path) -> Path:
     return git_directory(worktree) / SUBMISSION_NAME
+
+
+def brief_file(worktree: Path) -> Path:
+    return git_directory(worktree) / BRIEF_NAME
 
 
 def run_file(repo: Path, run_id: str) -> Path:

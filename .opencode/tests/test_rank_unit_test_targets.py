@@ -19,6 +19,7 @@ tool = importlib.util.module_from_spec(SPEC)
 # dataclass 要從 sys.modules 找到模組，才能解析型別註記。
 sys.modules[SPEC.name] = tool
 SPEC.loader.exec_module(tool)
+import unit_test_plan as tool_plan  # noqa: E402 - 載入盤點工具後才在匯入路徑上
 
 RULE = """
     public int apply(int age) {
@@ -70,14 +71,18 @@ def repo(tmp_path: Path) -> Path:
 
 
 def names(result: dict) -> list[str]:
-    return [target["target_class"] for target in result["selected"]]
+    """還沒決定的候選；每個套件內依分數排列。"""
+    return [
+        f"{package}.{line.split('｜')[0]}"
+        for package, lines in result["to_decide"].items()
+        for line in lines
+    ]
 
 
-def skipped(repo: Path) -> dict[str, str]:
-    report = json.loads(
-        (repo / ".git/opencode-unit-test-ranking.json").read_text("utf-8")
-    )
-    return {item["target_class"]: item["reason"] for item in report["skipped"]}
+def states(repo: Path) -> dict[str, tuple[str, str]]:
+    inventory = tool_plan.read_inventory(repo, git(repo, "rev-parse", "HEAD"))
+    result = tool_plan.classify(repo, inventory, tool_plan.read_plan(repo))
+    return {name: tuple(state) for name, state in result.items()}
 
 
 def score(repo: Path, name: str, code: str) -> float:
@@ -160,11 +165,14 @@ def test_every_skipped_type_has_a_reason(repo: Path) -> None:
     write(repo, "app.Second", f"class Second {{{RULE}}}")
     commit(repo)
 
-    result = tool.rank(repo, {"limit": 1})
+    result = tool.rank(repo, {})
 
-    assert names(result) == ["app.Rule"]
-    assert skipped(repo) == {
-        "app.Second": tool.SKIPPED_LIMIT,
+    assert names(result) == ["app.Rule", "app.Second"]
+    assert {
+        name: detail
+        for name, (status, detail) in states(repo).items()
+        if status == tool.EXCLUDED
+    } == {
         "app.Point": tool.EXCLUDED_NO_LOGIC,
         "app.Port": tool.EXCLUDED_INTERFACE,
         "app.Rows": tool.EXCLUDED_REPOSITORY,
@@ -174,22 +182,37 @@ def test_every_skipped_type_has_a_reason(repo: Path) -> None:
         "app.Host": tool.EXCLUDED_NO_LOGIC,
         "app.Guest": tool.EXCLUDED_SHARED_FILE,
     }
-    assert result["scanned"] == 1 + len(skipped(repo))
-    assert sum(result["skipped"]["excluded"].values()) == 8
+    assert result["scanned"] == len(states(repo)) == 10
+    assert sum(group["count"] for group in result["excluded"].values()) == 8
+    # 可能誤判的理由要附名稱，協調代理才能改列為要測。
+    assert set(result["excluded"][tool.EXCLUDED_NO_LOGIC]["classes"]) == {
+        "Point",
+        "Host",
+    }
     assert git(repo, "status", "--porcelain") == ""
-    report = json.loads(
-        (repo / ".git/opencode-unit-test-ranking.json").read_text("utf-8")
-    )
-    assert report["head"] == git(repo, "rev-parse", "HEAD")
+    report = Path(result["report"]).read_text("utf-8")
+    assert all(f"`{name}`" in report for name in states(repo))
+
+
+def test_long_list_is_split_but_counted(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write(repo, "app.Second", f"class Second {{{RULE}}}")
+    commit(repo)
+    monkeypatch.setattr(tool, "MAX_SHOWN", 1)
+    result = tool.rank(repo, {})
+    assert names(result) == ["app.Rule"]
+    assert result["to_decide_later"] == 1
 
 
 def test_existing_test_is_skipped_unless_named(repo: Path) -> None:
     write(repo, "app.RuleTest", "class RuleTest {}", test=True)
     commit(repo)
     assert names(tool.rank(repo, {})) == []
-    assert skipped(repo)["app.Rule"] == tool.SKIPPED_TESTED
+    assert states(repo)["app.Rule"][0] == tool.TESTED
     result = tool.rank(repo, {"scope": ["Rule"]})
-    assert result["selected"][0]["existing_test"] == "src/test/java/app/RuleTest.java"
+    assert names(result) == ["app.Rule"]
+    assert "已有測試" in result["to_decide"]["app"][0]
 
 
 def test_unmerged_test_branch_is_not_redone(repo: Path) -> None:
@@ -198,7 +221,7 @@ def test_unmerged_test_branch_is_not_redone(repo: Path) -> None:
     commit(repo)
     git(repo, "checkout", "-q", "main")
     assert names(tool.rank(repo, {})) == []
-    assert skipped(repo)["app.Rule"] == tool.SKIPPED_BRANCH
+    assert states(repo)["app.Rule"] == (tool.ON_BRANCH, "opencode/unit-test/anything")
 
 
 def test_changed_since_only_ranks_changed_types_even_with_tests(repo: Path) -> None:
@@ -218,12 +241,11 @@ def test_scope_accepts_class_and_package(repo: Path) -> None:
     write(repo, "app.sub.B", f"class B {{{RULE}}}")
     write(repo, "app.subway.C", f"class C {{{RULE}}}")
     commit(repo)
-    assert names(tool.rank(repo, {"scope": ["app.sub"], "limit": 1})) == ["app.sub.A"]
     assert names(tool.rank(repo, {"scope": ["app.sub"]})) == ["app.sub.A", "app.sub.B"]
     # 直接指定的類別就算沒有規則也照做，並附上原因。
     result = tool.rank(repo, {"scope": ["Point"]})
     assert names(result) == ["app.Point"]
-    assert result["selected"][0]["reason"] == tool.EXCLUDED_NO_LOGIC
+    assert tool.EXCLUDED_NO_LOGIC in result["to_decide"]["app"][0]
 
 
 @pytest.mark.parametrize(
@@ -232,7 +254,6 @@ def test_scope_accepts_class_and_package(repo: Path) -> None:
         {"scope": ["Missing"]},
         {"changed_since": "missing"},
         {"changed_since": "--output=x"},
-        {"limit": 51},
     ],
 )
 def test_invalid_requests_are_rejected(repo: Path, request_data: dict) -> None:
