@@ -19,7 +19,6 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * 由 {@code CombinationChecker} 插入受測類別的呼叫，把實際收到的值寫到檔案。
@@ -34,9 +33,6 @@ public final class Recorder {
     /** 只看這個套件底下的物件；沒有設定就不看物件的狀態。 */
     private static final String PROJECT = System.getProperty("opencodecombinations.project");
     private static final int DETAIL_DEPTH = 8;
-    /** 不同的呼叫超過這個數量就不核對結果，避免紀錄檔過大。 */
-    private static final int MAXIMUM_CALLS = 5_000;
-    private static final AtomicInteger CALLS = new AtomicInteger();
     /** 這次呼叫出現過的識別碼，依出現順序編號。 */
     private static final ThreadLocal<Map<Object, Integer>> IDENTIFIERS = ThreadLocal.withInitial(HashMap::new);
     private static final Instant STARTED = Instant.now();
@@ -110,11 +106,8 @@ public final class Recorder {
     private static void outcome(Object states, String outcome) {
         // 同一次呼叫的狀態寫在同一行，才知道哪些狀態一起出現過。
         String call = (String) states;
-        if (call.isEmpty() || CALLS.get() > MAXIMUM_CALLS) {
-            return;
-        }
-        if (write("call\t" + call.replace("%s", outcome)) && CALLS.incrementAndGet() > MAXIMUM_CALLS) {
-            write("overflow");
+        if (!call.isEmpty()) {
+            write("call\t" + call.replace("%s", outcome));
         }
     }
 
@@ -284,10 +277,10 @@ public final class Recorder {
         return value instanceof Enum ? ((Enum<?>) value).name() : value.toString();
     }
 
-    /** 第一次出現的內容才寫入，並回傳 {@code true}。 */
-    private static synchronized boolean write(String line) {
+    /** 第一次出現的內容才寫入。 */
+    private static synchronized void write(String line) {
         if (!SEEN.add(line)) {
-            return false;
+            return;
         }
         try {
             // 測試執行程式會直接結束 JVM，因此每筆都立即寫入。
@@ -296,6 +289,5 @@ public final class Recorder {
         } catch (IOException exception) {
             throw new UncheckedIOException(exception);
         }
-        return true;
     }
 }

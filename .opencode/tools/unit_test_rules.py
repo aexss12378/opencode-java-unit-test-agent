@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import re
+from hashlib import sha256
 from itertools import product
 from math import prod
 from typing import Any
@@ -62,10 +63,12 @@ def described_issues(
     rules = {rule_id: rule["rule"] for rule_id, rule in brief_rules(brief).items()}
     rules.update(
         {
-            item["rule_id"]: f"{item['name']} 的全部{'狀態' if item['rule_id'].startswith('S-') else '組合'}"
+            item["rule_id"]: f"{item['name']} 的全部組合"
             for item in (combinations["checked"] if combinations else [])
         }
     )
+    explained = combinations.get("explained", {}) if combinations else {}
+    rules.update(explained)
     return [
         {
             "rule_id": issue["rule_id"],
@@ -74,6 +77,8 @@ def described_issues(
             "rule": rules.get(issue["rule_id"], ""),
         }
         for issue in data.get("rule_issues", [])
+        # 補測之後就不再缺的物件狀態，先前的說明已經不適用。
+        if not issue["rule_id"].startswith("S-") or issue["rule_id"] in explained
     ]
 
 
@@ -139,7 +144,7 @@ def missing_outcomes(method: dict[str, Any], skip_parameters: bool) -> dict[str,
             },
             dict(zip(call["details"][::2], call["details"][1::2], strict=True)),
         )
-        for call in method.get("calls", [])
+        for call in method.get("calls") or []
     ]
     outcomes = sorted({outcome for outcome, _, _ in calls})
     # 同一個物件裡永遠一起變動的狀態是同一件事，例如 type 欄位和 isRegular()，只核對一次；優先顯示欄位。
@@ -201,11 +206,21 @@ def check_states(
     只有一個 enum 或 boolean 參數時也在這裡核對；`combined` 的方法已核對過參數組合。
     """
     if any(method.get("states", []) is None for method in methods):
-        reason = "讀取物件狀態時無法編譯或執行候選測試"
-        return {"checked": [], "unchecked": [{"rule_id": "S-00", "name": "物件狀態", "reason": reason}]}, []
+        reason = "讀取物件狀態時候選測試無法編譯、沒有通過或逾時"
+        name = "物件狀態與各狀態的結果"
+        return {"checked": [], "unchecked": [{"rule_id": "S-00", "name": name, "reason": reason}]}, []
+    unchecked: list[UncheckedCombination] = [
+        {
+            "rule_id": "S-00",
+            "name": f"第 {method['line']} 行 {method['method']} 各狀態的結果",
+            "reason": "這個方法的寫法無法加上記錄結果的程式",
+        }
+        for method in methods
+        if method.get("calls", []) is None
+    ]
     checked: list[CheckedCombination] = []
     missing: list[MissingCombination] = []
-    # 編號依原始碼順序，補測試之後不會改變，才能在 rule_issues 引用。
+    released: dict[str, str] = {}
     entries = [
         (index, method, name)
         for index, method in enumerate(methods)
@@ -228,16 +243,27 @@ def check_states(
         lines = []
         for property_name, values in constants.items():
             untested = [value for value in values if value not in seen[property_name]]
-            if untested:
-                lines.append(" = ".join(filter(None, (property_name, "、".join(untested)))))
+            lines += [f"{property_name} = {value}" if property_name else value for value in untested]
         covered = sum(map(len, seen.values()))
         # 沒出現過的狀態先補；結果等狀態齊了才知道缺哪些，所以只算進目前缺的項數。
         lines += outcomes[index].get(target, [])
         total += len(outcomes[index].get(target, []))
         checked.append({"rule_id": rule_id, "name": name, "total": total, "covered": covered})
-        if lines and rule_id not in explained:
-            missing.append(missing_item(rule_id, name, total, total - covered, lines))
-    return {"checked": checked, "unchecked": []}, missing
+        # 每一項各有編號，而且只由內容決定；補了別的測試也不會改變，才能在 rule_issues 引用。
+        numbered = {line_id(f"{number} {line}"): line for line in lines}
+        released.update(
+            {key: f"{name}：{line}" for key, line in numbered.items() if key in explained}
+        )
+        remaining = [f"{key}：{line}" for key, line in numbered.items() if key not in explained]
+        if remaining:
+            item = missing_item(rule_id, name, total, len(remaining), remaining)
+            del item["rule_id"]
+            missing.append(item)
+    return {"checked": checked, "unchecked": unchecked, "explained": released}, missing
+
+
+def line_id(text: str) -> str:
+    return f"S-{int(sha256(text.encode()).hexdigest(), 16) % 10**8:08d}"
 
 
 def missing_item(
@@ -324,6 +350,7 @@ def check_combinations(
     return {
         "checked": checked + states["checked"],
         "unchecked": unchecked + states["unchecked"],
+        "explained": states.get("explained", {}),
     }, missing + missing_states
 
 

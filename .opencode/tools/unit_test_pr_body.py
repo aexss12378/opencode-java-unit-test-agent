@@ -143,7 +143,8 @@ def expected_change_lines(reports: list[ClassReport]) -> list[str]:
 
 def unchecked_combination_lines(included: list[ClassReport]) -> list[str]:
     return [
-        f"- {report.name}：{plain(item['name'])} 的組合沒有由工具核對（{plain(item['reason'])}）"
+        f"- {report.name}：{plain(item['name'])}{'' if item['rule_id'] == 'S-00' else ' 的組合'}"
+        f"沒有由工具核對（{plain(item['reason'])}）"
         for report in included
         if report.latest and "combinations" in report.latest
         for item in report.latest["combinations"]["unchecked"]

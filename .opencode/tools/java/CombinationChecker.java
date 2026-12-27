@@ -60,7 +60,7 @@ public final class CombinationChecker {
         private String packageName;
         private long line;
         private int bodyStart;
-        /** 本體右大括號的位置；{@code -1} 表示不核對結果。 */
+        /** 本體右大括號的位置；{@code -1} 表示無法加上記錄結果的程式，不核對結果。 */
         private int bodyEnd = -1;
         /** 每個 {@code return} 的運算式起訖位置。 */
         private final List<int[]> returns = new ArrayList<>();
@@ -99,12 +99,11 @@ public final class CombinationChecker {
             error = compile(recorderSource, read(recorderSource), classpath, classes);
         }
         if (error == null) {
-            error = compile(
-                    sourceFile, instrument(source, methods, true), classes + separator + classpath, classes);
+            error = compile(sourceFile, instrument(source, methods), classes + separator + classpath, classes);
             if (error != null) {
-                // 少數寫法包住回傳值後無法編譯，例如回傳 byte 常數；這時不核對結果。
-                error = compile(
-                        sourceFile, instrument(source, methods, false), classes + separator + classpath, classes);
+                // 少數寫法包住回傳值後無法編譯，例如回傳 byte 常數；找出是哪些方法，其他方法照樣核對結果。
+                dropUnwrappable(sourceFile, source, methods, classes + separator + classpath, classes);
+                error = compile(sourceFile, instrument(source, methods), classes + separator + classpath, classes);
             }
         }
         // 只有物件狀態要核對的類別，讀不到狀態時照樣驗證其他項目。
@@ -134,14 +133,9 @@ public final class CombinationChecker {
             states.add(new ArrayList<>());
             calls.add(new ArrayList<>());
         }
-        boolean overflow = false;
         if (Files.exists(recorded)) {
             for (String line : Files.readAllLines(recorded, StandardCharsets.UTF_8)) {
                 List<String> values = Arrays.asList(line.split("\t", -1));
-                if (values.get(0).equals("overflow")) {
-                    overflow = true;
-                    continue;
-                }
                 int index = Integer.parseInt(values.get(1));
                 if (values.get(0).equals("values")) {
                     observed.get(index).add(array(values.subList(2, values.size())));
@@ -175,13 +169,33 @@ public final class CombinationChecker {
                     + ",\"objects\":" + array(method.objects)
                     + ",\"states\":"
                     + (statesRead ? "[" + String.join(",", states.get(index)) + "]" : "null")
-                    + ",\"calls\":[" + (overflow ? "" : String.join(",", calls.get(index))) + "]}");
+                    + ",\"calls\":"
+                    + (method.bodyEnd < 0 ? "null" : "[" + String.join(",", calls.get(index)) + "]") + "}");
         }
         System.out.println("{\"methods\":[" + String.join(",", results) + "]}");
     }
 
-    /** 插入記錄程式；{@code outcomes} 為真時連每次呼叫的結果一起記錄。 */
-    private static String instrument(String source, List<Method> methods, boolean outcomes) {
+    /** 逐一確認每個方法包住回傳值後能不能編譯，不能的就不核對結果。 */
+    private static void dropUnwrappable(
+            Path file, String source, List<Method> methods, String classpath, Path output) throws IOException {
+        List<Integer> ends = methods.stream().map(method -> method.bodyEnd).collect(Collectors.toList());
+        for (int index = 0; index < methods.size(); index++) {
+            for (Method method : methods) {
+                method.bodyEnd = -1;
+            }
+            methods.get(index).bodyEnd = ends.get(index);
+            if (ends.get(index) >= 0
+                    && compile(file, instrument(source, methods), classpath, output) != null) {
+                ends.set(index, -1);
+            }
+        }
+        for (int index = 0; index < methods.size(); index++) {
+            methods.get(index).bodyEnd = ends.get(index);
+        }
+    }
+
+    /** 插入記錄程式；能包住回傳值的方法連每次呼叫的結果一起記錄。 */
+    private static String instrument(String source, List<Method> methods) {
         // 由後往前插入，前面的位置才不會移動。
         TreeMap<Integer, String> insertions = new TreeMap<>(Collections.reverseOrder());
         for (int index = 0; index < methods.size(); index++) {
@@ -195,7 +209,7 @@ public final class CombinationChecker {
                     .map(name -> "\"" + name + "\"").collect(Collectors.joining(", "));
             String call = RECORDER_PACKAGE + ".Recorder.states(" + index + ", new String[] {" + names
                     + "}, new Object[] {" + String.join(", ", method.objects) + "});";
-            if (outcomes && method.bodyEnd >= 0) {
+            if (method.bodyEnd >= 0) {
                 String variable = "opencodeStates" + index;
                 calls.append("final Object ").append(variable).append(" = ").append(call).append("try {");
                 for (int[] range : method.returns) {
