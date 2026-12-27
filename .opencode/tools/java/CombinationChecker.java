@@ -3,6 +3,7 @@ import com.sun.source.tree.ClassTree;
 import com.sun.source.tree.CompilationUnitTree;
 import com.sun.source.tree.LambdaExpressionTree;
 import com.sun.source.tree.MethodTree;
+import com.sun.source.tree.ReturnTree;
 import com.sun.source.tree.Tree;
 import com.sun.source.tree.VariableTree;
 import com.sun.source.util.JavacTask;
@@ -22,6 +23,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.TreeMap;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import javax.lang.model.element.Element;
@@ -58,6 +60,10 @@ public final class CombinationChecker {
         private String packageName;
         private long line;
         private int bodyStart;
+        /** 本體右大括號的位置；{@code -1} 表示不核對結果。 */
+        private int bodyEnd = -1;
+        /** 每個 {@code return} 的運算式起訖位置。 */
+        private final List<int[]> returns = new ArrayList<>();
         /** 要記錄狀態的變數；非靜態方法包含 {@code this}。 */
         private final List<String> objects = new ArrayList<>();
         private final List<String> parameters = new ArrayList<>();
@@ -83,20 +89,6 @@ public final class CombinationChecker {
             return;
         }
 
-        StringBuilder instrumented = new StringBuilder(source);
-        for (int index = methods.size() - 1; index >= 0; index--) {
-            Method method = methods.get(index);
-            StringBuilder calls = new StringBuilder();
-            if (!method.parameters.isEmpty()) {
-                calls.append(RECORDER_PACKAGE).append(".Recorder.record(").append(index).append(", ")
-                        .append(String.join(", ", method.parameters)).append(");");
-            }
-            for (String name : method.objects) {
-                calls.append(RECORDER_PACKAGE).append(".Recorder.state(").append(index)
-                        .append(", \"").append(name).append("\", ").append(name).append(");");
-            }
-            instrumented.insert(method.bodyStart, calls);
-        }
         Path runner = Files.createDirectories(work.resolve("runner"));
         Path classes = Files.createDirectories(work.resolve("classes"));
         Path recorded = work.resolve("recorded.txt");
@@ -108,7 +100,12 @@ public final class CombinationChecker {
         }
         if (error == null) {
             error = compile(
-                    sourceFile, instrumented.toString(), classes + separator + classpath, classes);
+                    sourceFile, instrument(source, methods, true), classes + separator + classpath, classes);
+            if (error != null) {
+                // 少數寫法包住回傳值後無法編譯，例如回傳 byte 常數；這時不核對結果。
+                error = compile(
+                        sourceFile, instrument(source, methods, false), classes + separator + classpath, classes);
+            }
         }
         // 只有物件狀態要核對的類別，讀不到狀態時照樣驗證其他項目。
         boolean required = methods.stream().anyMatch(method -> !method.parameters.isEmpty());
@@ -131,16 +128,32 @@ public final class CombinationChecker {
 
         List<List<String>> observed = new ArrayList<>();
         List<List<String>> states = new ArrayList<>();
+        List<List<String>> calls = new ArrayList<>();
         for (int index = 0; index < methods.size(); index++) {
             observed.add(new ArrayList<>());
             states.add(new ArrayList<>());
+            calls.add(new ArrayList<>());
         }
+        boolean overflow = false;
         if (Files.exists(recorded)) {
             for (String line : Files.readAllLines(recorded, StandardCharsets.UTF_8)) {
-                List<String> values = Arrays.asList(line.split("\t"));
+                List<String> values = Arrays.asList(line.split("\t", -1));
+                if (values.get(0).equals("overflow")) {
+                    overflow = true;
+                    continue;
+                }
                 int index = Integer.parseInt(values.get(1));
                 if (values.get(0).equals("values")) {
                     observed.get(index).add(array(values.subList(2, values.size())));
+                } else if (values.get(0).equals("call")) {
+                    List<String> seen = new ArrayList<>();
+                    int details = 4 + 3 * Integer.parseInt(values.get(3));
+                    for (int position = 4; position < details; position += 3) {
+                        seen.add(array(values.subList(position, position + 3)));
+                    }
+                    calls.get(index).add("{\"outcome\":" + quote(values.get(2))
+                            + ",\"states\":[" + String.join(",", seen)
+                            + "],\"details\":" + array(values.subList(details, values.size())) + "}");
                 } else {
                     states.get(index).add("{\"object\":" + quote(values.get(2))
                             + ",\"property\":" + quote(values.get(3))
@@ -161,9 +174,45 @@ public final class CombinationChecker {
                     + ",\"observed\":[" + String.join(",", observed.get(index)) + "]"
                     + ",\"objects\":" + array(method.objects)
                     + ",\"states\":"
-                    + (statesRead ? "[" + String.join(",", states.get(index)) + "]" : "null") + "}");
+                    + (statesRead ? "[" + String.join(",", states.get(index)) + "]" : "null")
+                    + ",\"calls\":[" + (overflow ? "" : String.join(",", calls.get(index))) + "]}");
         }
         System.out.println("{\"methods\":[" + String.join(",", results) + "]}");
+    }
+
+    /** 插入記錄程式；{@code outcomes} 為真時連每次呼叫的結果一起記錄。 */
+    private static String instrument(String source, List<Method> methods, boolean outcomes) {
+        // 由後往前插入，前面的位置才不會移動。
+        TreeMap<Integer, String> insertions = new TreeMap<>(Collections.reverseOrder());
+        for (int index = 0; index < methods.size(); index++) {
+            Method method = methods.get(index);
+            StringBuilder calls = new StringBuilder();
+            if (!method.parameters.isEmpty()) {
+                calls.append(RECORDER_PACKAGE).append(".Recorder.record(").append(index).append(", ")
+                        .append(String.join(", ", method.parameters)).append(");");
+            }
+            String names = method.objects.stream()
+                    .map(name -> "\"" + name + "\"").collect(Collectors.joining(", "));
+            String call = RECORDER_PACKAGE + ".Recorder.states(" + index + ", new String[] {" + names
+                    + "}, new Object[] {" + String.join(", ", method.objects) + "});";
+            if (outcomes && method.bodyEnd >= 0) {
+                String variable = "opencodeStates" + index;
+                calls.append("final Object ").append(variable).append(" = ").append(call).append("try {");
+                for (int[] range : method.returns) {
+                    insertions.merge(range[0],
+                            RECORDER_PACKAGE + ".Recorder.returned(" + variable + ", ", String::concat);
+                    insertions.merge(range[1], ")", String::concat);
+                }
+                insertions.merge(method.bodyEnd, "} catch (Throwable opencodeThrown" + index + ") {"
+                        + RECORDER_PACKAGE + ".Recorder.thrown(" + variable + "); throw opencodeThrown" + index + ";}", String::concat);
+            } else {
+                calls.append(call);
+            }
+            insertions.merge(method.bodyStart, calls.toString(), String::concat);
+        }
+        StringBuilder result = new StringBuilder(source);
+        insertions.forEach(result::insert);
+        return result.toString();
     }
 
     /** 專案自己的套件開頭，例如 {@code com.example.}；第三方物件的狀態不核對。 */
@@ -242,6 +291,32 @@ public final class CombinationChecker {
             if (isMethod && !element.getModifiers().contains(Modifier.STATIC)) {
                 method.objects.add("this");
             }
+            method.bodyEnd = (int) positions.getEndPosition(unit, body) - 1;
+            new TreePathScanner<Void, Void>() {
+                @Override
+                public Void visitReturn(ReturnTree returned, Void unused) {
+                    if (returned.getExpression() != null) {
+                        int[] range = {(int) positions.getStartPosition(unit, returned.getExpression()),
+                                (int) positions.getEndPosition(unit, returned.getExpression())};
+                        if (range[0] < 0 || range[1] < 0) {
+                            // Lombok 改寫過的運算式沒有位置。
+                            method.bodyEnd = -1;
+                        }
+                        method.returns.add(range);
+                    }
+                    return null;
+                }
+
+                @Override
+                public Void visitLambdaExpression(LambdaExpressionTree inner, Void unused) {
+                    return null;
+                }
+
+                @Override
+                public Void visitClass(ClassTree inner, Void unused) {
+                    return null;
+                }
+            }.scan(new TreePath(path, body), null);
             if (!method.objects.isEmpty()) {
                 methods.add(method);
             }

@@ -26,6 +26,7 @@ from unit_test_mutation import (
     MutationError,
     MutationNetworkError,
 )
+from unit_test_rules import check_combinations
 from validate_unit_test import (
     MAXIMUM_ATTEMPTS_VARIABLE,
     RequestError,
@@ -832,7 +833,7 @@ class FooTest {
         with patch.dict(globals(), {"FOO": source}):
             methods = self.run_tool(recorded_combinations, test)
         self.assertEqual(
-            [{key: method[key] for key in method if key not in ("objects", "states")} for method in methods[:1]],
+            [{key: method[key] for key in method if key not in ("objects", "states", "calls")} for method in methods[:1]],
             [
                 {
                     "method": "next",
@@ -917,6 +918,116 @@ class FooTest {
                 ("lend", "this", "open", "false"),
             },
         )
+
+    def lending(self, body: str) -> list[str]:
+        source = """package example;
+
+import java.time.Instant;
+import java.util.UUID;
+import java.util.function.Supplier;
+
+public final class Foo {
+    public enum Kind { PLAIN, RARE }
+
+    public static final class Book {
+        private final UUID id = UUID.randomUUID();
+        private final Instant created = Instant.now();
+        private final Kind kind;
+        private final int copies;
+
+        public Book(Kind kind, int copies) { this.kind = kind; this.copies = copies; }
+    }
+
+    public boolean lend(Book book) {
+        Supplier<Boolean> rare = () -> { return book.kind == Kind.RARE; };
+        if (book.copies < 0) {
+            throw new IllegalArgumentException();
+        }
+        if (book.copies == 0) return false;
+        return (!rare.get() || book.copies > 1);
+    }
+
+    public void check(Book book) { lend(book); }
+}
+"""
+        test = """package example;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+import org.junit.jupiter.api.Test;
+
+class FooTest {
+    private static Foo.Book plain(int copies) { return new Foo.Book(Foo.Kind.PLAIN, copies); }
+
+    private static Foo.Book rare(int copies) { return new Foo.Book(Foo.Kind.RARE, copies); }
+
+    @Test
+    void lend() {
+        BODY
+    }
+}
+""".replace("BODY", body)
+        with patch.dict(globals(), {"FOO": source}):
+            methods = self.run_tool(recorded_combinations, test)
+        return [line for item in check_combinations(None, methods, [])[1] for line in item["missing"]]
+
+    def test_state_seen_with_only_some_outcomes_is_reported(self) -> None:
+        self.assertEqual(
+            self.lending(
+                """assertEquals(true, new Foo().lend(plain(2)));
+        assertEquals(false, new Foo().lend(plain(0)));
+        assertEquals(false, new Foo().lend(rare(0)));"""
+            ),
+            ["kind = RARE 時沒有出現過「回傳 true」"],
+        )
+
+    def test_contrast_differing_only_in_the_state_is_accepted(self) -> None:
+        # 一般書只剩一本仍可借，所以不可能因為剩一本而得到 false；有只差種類的對照就夠了。
+        # 識別碼是隨機的、時間是現在，仍要認得出其餘內容相同。
+        self.assertEqual(
+            self.lending(
+                """assertEquals(true, new Foo().lend(plain(1)));
+        assertEquals(false, new Foo().lend(rare(1)));
+        assertEquals(true, new Foo().lend(rare(2)));"""
+            ),
+            [],
+        )
+
+    def test_exceptions_are_one_outcome_and_still_reach_the_test(self) -> None:
+        self.assertEqual(
+            self.lending(
+                """assertEquals(true, new Foo().lend(plain(2)));
+        assertEquals(true, new Foo().lend(rare(2)));
+        assertThrows(IllegalArgumentException.class, () -> new Foo().lend(plain(-1)));"""
+            ),
+            ["kind = RARE 時沒有出現過「拋出例外」"],
+        )
+
+    def test_methods_whose_result_cannot_be_wrapped_are_still_checked(self) -> None:
+        source = """package example;
+
+public final class Foo {
+    public byte code(boolean late) { return 1; }
+}
+"""
+        test = """package example;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+import org.junit.jupiter.api.Test;
+
+class FooTest {
+    @Test
+    void code() {
+        assertEquals(1, new Foo().code(true));
+    }
+}
+"""
+        with patch.dict(globals(), {"FOO": source}):
+            methods = self.run_tool(recorded_combinations, test)
+        self.assertEqual(methods[0]["calls"], [])
+        self.assertEqual(methods[0]["observed"], [["true"]])
 
     def test_reading_states_never_makes_validation_fail(self) -> None:
         source = """package example;

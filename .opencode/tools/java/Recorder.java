@@ -7,8 +7,19 @@ import java.lang.reflect.Modifier;
 import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.nio.file.StandardOpenOption;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * 由 {@code CombinationChecker} 插入受測類別的呼叫，把實際收到的值寫到檔案。
@@ -22,6 +33,13 @@ public final class Recorder {
     private static final String FILE = System.getProperty("opencodecombinations");
     /** 只看這個套件底下的物件；沒有設定就不看物件的狀態。 */
     private static final String PROJECT = System.getProperty("opencodecombinations.project");
+    private static final int DETAIL_DEPTH = 8;
+    /** 不同的呼叫超過這個數量就不核對結果，避免紀錄檔過大。 */
+    private static final int MAXIMUM_CALLS = 5_000;
+    private static final AtomicInteger CALLS = new AtomicInteger();
+    /** 這次呼叫出現過的識別碼，依出現順序編號。 */
+    private static final ThreadLocal<Map<Object, Integer>> IDENTIFIERS = ThreadLocal.withInitial(HashMap::new);
+    private static final Instant STARTED = Instant.now();
     private static final Set<String> SEEN = new HashSet<>();
     /** 讀取狀態時會呼叫專案的方法，那些呼叫不是測試做的，不能記錄。 */
     private static final ThreadLocal<Boolean> READING = new ThreadLocal<>();
@@ -44,25 +62,161 @@ public final class Recorder {
         write(line.toString());
     }
 
-    /** 記錄物件的狀態：自己與內部物件的 enum、boolean 欄位，以及 {@code isXxx()}、{@code hasXxx()}。 */
-    public static void state(int method, String name, Object value) {
+    /**
+     * 記錄物件的狀態：自己與內部物件的 enum、boolean 欄位，以及 {@code isXxx()}、{@code hasXxx()}。
+     *
+     * @return 這次呼叫看到的狀態，交給 {@link #returned} 或 {@link #thrown} 和結果一起記錄
+     */
+    public static Object states(int method, String[] names, Object[] values) {
+        List<String> lines = new ArrayList<>();
         if (PROJECT == null || READING.get() != null) {
-            return;
+            return "";
         }
+        StringBuilder call = new StringBuilder();
         READING.set(true);
         try {
-            read("state\t" + method + "\t" + name + "\t", "", value, 1);
+            for (int index = 0; index < names.length; index++) {
+                read(lines, method + "\t" + names[index] + "\t", "", values[index], 1);
+            }
+            call.append('\t').append(lines.size());
+            for (String line : lines) {
+                String[] parts = line.split("\t", -1);
+                call.append('\t').append(String.join("\t", parts[1], parts[2], parts[3]));
+            }
+            IDENTIFIERS.get().clear();
+            for (int index = 0; index < names.length; index++) {
+                details(call, names[index], values[index], 0);
+            }
         } finally {
             READING.remove();
         }
+        for (String line : lines) {
+            write("state\t" + line);
+        }
+        return lines.isEmpty() ? "" : method + "\t%s" + call;
     }
 
-    private static void read(String prefix, String path, Object value, int depth) {
+    /** 記錄回傳的結果，並原封不動交回。 */
+    public static <T> T returned(Object states, T value) {
+        outcome(states, describe(value));
+        return value;
+    }
+
+    /** 記錄拋出例外；不分種類，否則每種輸入檢查都會變成一種結果。 */
+    public static void thrown(Object states) {
+        outcome(states, "拋出例外");
+    }
+
+    private static void outcome(Object states, String outcome) {
+        // 同一次呼叫的狀態寫在同一行，才知道哪些狀態一起出現過。
+        String call = (String) states;
+        if (call.isEmpty() || CALLS.get() > MAXIMUM_CALLS) {
+            return;
+        }
+        if (write("call\t" + call.replace("%s", outcome)) && CALLS.incrementAndGet() > MAXIMUM_CALLS) {
+            write("overflow");
+        }
+    }
+
+    /** 記錄每個欄位內容的摘要，用來判斷兩次呼叫是不是只差一個狀態。 */
+    private static void details(StringBuilder call, String path, Object value, int depth) {
+        if (value != null && !(value instanceof Enum) && depth < DETAIL_DEPTH
+                && value.getClass().getName().startsWith(PROJECT) && !isMock(value)) {
+            for (Class<?> type = value.getClass();
+                    type != null && type.getName().startsWith(PROJECT);
+                    type = type.getSuperclass()) {
+                for (Field field : type.getDeclaredFields()) {
+                    if (!Modifier.isStatic(field.getModifiers()) && !field.isSynthetic()) {
+                        details(call, path + "." + field.getName(), content(field, value), depth + 1);
+                    }
+                }
+            }
+            return;
+        }
+        call.append('\t').append(path).append('\t')
+                .append(Integer.toHexString(summary(value, depth).hashCode()));
+    }
+
+    private static Object content(Field field, Object owner) {
+        try {
+            field.setAccessible(true);
+            return field.get(owner);
+        } catch (IllegalAccessException | RuntimeException exception) {
+            return "讀不到";
+        }
+    }
+
+    private static String summary(Object value, int depth) {
+        if (value == null) {
+            return "null";
+        }
+        if (depth >= DETAIL_DEPTH) {
+            return "太深";
+        }
+        if (value instanceof Collection) {
+            List<String> items = new ArrayList<>();
+            for (Object item : (Collection<?>) value) {
+                items.add(summary(item, depth + 1));
+            }
+            if (!(value instanceof List)) {
+                Collections.sort(items);
+            }
+            return items.toString();
+        }
+        if (value instanceof Map) {
+            List<String> items = new ArrayList<>();
+            for (Map.Entry<?, ?> entry : ((Map<?, ?>) value).entrySet()) {
+                items.add(summary(entry.getKey(), depth + 1) + "=" + summary(entry.getValue(), depth + 1));
+            }
+            Collections.sort(items);
+            return items.toString();
+        }
+        if (value instanceof UUID) {
+            // 測試常用隨機識別碼；只看是不是同一個，不看內容。
+            Map<Object, Integer> seen = IDENTIFIERS.get();
+            seen.putIfAbsent(value, seen.size());
+            return "識別碼 " + seen.get(value);
+        }
+        if (value instanceof Instant) {
+            // 測試常用 Instant.now()；差幾毫秒不算不同。
+            return "時間 " + Math.round(Duration.between(STARTED, (Instant) value).getSeconds() / 3600.0);
+        }
+        String type = value.getClass().getName();
+        if (value instanceof Enum || type.startsWith("java.")) {
+            return value.toString();
+        }
+        if (!type.startsWith(PROJECT) || isMock(value) || value.getClass().isSynthetic()) {
+            return type;
+        }
+        StringBuilder fields = new StringBuilder();
+        details(fields, "", value, depth);
+        return fields.toString();
+    }
+
+    /** 只分辨結果的種類，不看內容；否則每個不同的金額都會變成一種結果。 */
+    private static String describe(Object value) {
+        if (value == null) {
+            return "回傳 null";
+        }
+        if (value instanceof Boolean || value instanceof Enum) {
+            return "回傳 " + text(value);
+        }
+        if (value instanceof Optional) {
+            return ((Optional<?>) value).isPresent() ? "回傳有值的 Optional" : "回傳空的 Optional";
+        }
+        Class<?> type = value.getClass();
+        if (type.getName().startsWith("java.") || type.isArray() || type.isSynthetic() || isMock(value)) {
+            return "正常回傳";
+        }
+        return "回傳 " + type.getSimpleName();
+    }
+
+    private static void read(List<String> lines, String prefix, String path, Object value, int depth) {
         if (value == null) {
             return;
         }
         if (value instanceof Boolean) {
-            write(prefix + path + "\t" + value + "\tfalse\ttrue");
+            lines.add(prefix + path + "\t" + value + "\tfalse\ttrue");
             return;
         }
         if (!value.getClass().getName().startsWith(PROJECT)) {
@@ -73,7 +227,7 @@ public final class Recorder {
             for (Object constant : ((Enum<?>) value).getDeclaringClass().getEnumConstants()) {
                 line.append('\t').append(text(constant));
             }
-            write(line.toString());
+            lines.add(line.toString());
             return;
         }
         if (depth > MAXIMUM_DEPTH || isMock(value)) {
@@ -89,7 +243,7 @@ public final class Recorder {
                 }
                 try {
                     field.setAccessible(true);
-                    read(prefix, inner + field.getName(), field.get(value), depth + 1);
+                    read(lines, prefix, inner + field.getName(), field.get(value), depth + 1);
                 } catch (IllegalAccessException | RuntimeException exception) {
                     // 讀不到的欄位就不核對。
                     continue;
@@ -105,7 +259,7 @@ public final class Recorder {
                 }
                 try {
                     method.setAccessible(true);
-                    read(prefix, inner + method.getName() + "()", method.invoke(value), depth + 1);
+                    read(lines, prefix, inner + method.getName() + "()", method.invoke(value), depth + 1);
                 } catch (ReflectiveOperationException | RuntimeException exception) {
                     // 目前的狀態不能呼叫這個方法，就不核對。
                     continue;
@@ -130,9 +284,10 @@ public final class Recorder {
         return value instanceof Enum ? ((Enum<?>) value).name() : value.toString();
     }
 
-    private static synchronized void write(String line) {
+    /** 第一次出現的內容才寫入，並回傳 {@code true}。 */
+    private static synchronized boolean write(String line) {
         if (!SEEN.add(line)) {
-            return;
+            return false;
         }
         try {
             // 測試執行程式會直接結束 JVM，因此每筆都立即寫入。
@@ -141,5 +296,6 @@ public final class Recorder {
         } catch (IOException exception) {
             throw new UncheckedIOException(exception);
         }
+        return true;
     }
 }
