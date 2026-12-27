@@ -142,13 +142,14 @@ def missing_outcomes(method: dict[str, Any], skip_parameters: bool) -> dict[str,
         for call in method.get("calls", [])
     ]
     outcomes = sorted({outcome for outcome, _, _ in calls})
-    # 永遠一起變動的狀態是同一件事，例如 type 欄位和 isRegular()，只核對一次；優先顯示欄位。
-    groups: dict[frozenset[frozenset[int]], list[tuple[str, str]]] = {}
+    # 同一個物件裡永遠一起變動的狀態是同一件事，例如 type 欄位和 isRegular()，只核對一次；優先顯示欄位。
+    # 不同物件碰巧一起變動時要分開，否則會看不出其中一個沒有單獨測過。
+    groups: dict[tuple[str, frozenset[frozenset[int]]], list[tuple[str, str]]] = {}
     for key in sorted({key for _, states, _ in calls for key in states}, key=lambda key: (key[1].endswith("()"), key)):
         members: dict[str | None, set[int]] = {}
         for index, (_, states, _) in enumerate(calls):
             members.setdefault(states.get(key), set()).add(index)
-        groups.setdefault(frozenset(map(frozenset, members.values())), []).append(key)
+        groups.setdefault((key[0], frozenset(map(frozenset, members.values()))), []).append(key)
 
     missing: dict[str, list[str]] = {}
     for same in groups.values():

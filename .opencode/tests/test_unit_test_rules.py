@@ -145,6 +145,20 @@ class StateTest(unittest.TestCase):
         self.assertEqual(self.lending(*calls, ("no", "RARE", "1")), [])
         self.assertNotEqual(self.lending(*calls, ("no", "RARE", "2")), [])
 
+    def test_states_of_different_objects_changing_together_are_both_reported(self) -> None:
+        value = self.methods("PLAIN", "RARE")[0]
+        value["states"].append({"object": "note", "property": "late", "value": "true", "constants": ["true"]})
+        value["calls"] = [
+            {
+                "outcome": outcome,
+                "states": [["book", "info.kind", kind], ["note", "late", late]],
+                "details": ["book.info.kind", kind, "note.late", late, "note.size", size],
+            }
+            for outcome, kind, late, size in (("no", "PLAIN", "false", "0"), ("yes", "PLAIN", "false", "1"), ("no", "RARE", "true", "0"))
+        ]
+        missing = check_combinations(None, [value], [])[1]
+        self.assertEqual([item["rule_id"] for item in missing], ["S-01", "S-02"])
+
     def test_unreadable_states_are_disclosed(self) -> None:
         record, missing = check_combinations(None, [{**method([]), "objects": ["book"], "states": None}], [])
         self.assertEqual(missing, [])
