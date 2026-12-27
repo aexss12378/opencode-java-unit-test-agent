@@ -130,6 +130,11 @@ def last_url(output: str, message: str) -> str:
     return urls[-1].rstrip(".,)")
 
 
+def graphql_blocked(error: PlatformError) -> bool:
+    """Claude Code 雲端只開放 GitHub 的 REST API，`gh pr` 使用的 GraphQL 會回 403。"""
+    return "HTTP 403" in str(error) and "GraphQL" in str(error)
+
+
 class GitHubPublisher(PullRequestPublisher):
     name = "github"
     executable = "gh"
@@ -139,27 +144,60 @@ class GitHubPublisher(PullRequestPublisher):
     def create_draft(
         self, *, worktree: Path, base: str, head: str, title: str, body: str
     ) -> str:
-        output = self._output(
-            [
-                "gh", "pr", "create", "--draft",
-                "--base", base,
-                "--head", head,
-                "--title", title,
-                "--body", body,
-            ],
-            worktree=worktree,
-            env=self._env,
-            message="無法建立 GitHub Draft PR",
-        )
-        return last_url(output, "gh pr create 沒有回傳 PR URL")
+        message = "無法建立 GitHub Draft PR"
+        try:
+            output = self._output(
+                [
+                    "gh", "pr", "create", "--draft",
+                    "--base", base,
+                    "--head", head,
+                    "--title", title,
+                    "--body", body,
+                ],
+                worktree=worktree,
+                env=self._env,
+                message=message,
+            )
+        except PlatformError as error:
+            if not graphql_blocked(error):
+                raise
+            output = self._output(
+                [
+                    "gh", "api", "repos/{owner}/{repo}/pulls",
+                    "-F", "draft=true",
+                    "-f", f"base={base}",
+                    "-f", f"head={head}",
+                    "-f", f"title={title}",
+                    "-f", f"body={body}",
+                    "--jq", ".html_url",
+                ],
+                worktree=worktree,
+                env=self._env,
+                message=message,
+            )
+        return last_url(output, "GitHub 沒有回傳 PR 網址")
 
     def _pull_request(self, *, worktree: Path, url: str) -> tuple[bool, str | None]:
-        value = self._json(
-            ["gh", "pr", "view", url, "--json", "url,isDraft,headRefOid"],
-            worktree=worktree,
-            env=self._env,
-            message="無法驗證 GitHub Draft PR",
-        )
+        message = "無法驗證 GitHub Draft PR"
+        try:
+            value = self._json(
+                ["gh", "pr", "view", url, "--json", "url,isDraft,headRefOid"],
+                worktree=worktree,
+                env=self._env,
+                message=message,
+            )
+        except PlatformError as error:
+            if not graphql_blocked(error):
+                raise
+            value = self._json(
+                [
+                    "gh", "api", f"repos/{{owner}}/{{repo}}/pulls/{url.rsplit('/', 1)[-1]}",
+                    "--jq", "{isDraft: .draft, headRefOid: .head.sha}",
+                ],
+                worktree=worktree,
+                env=self._env,
+                message=message,
+            )
         return value.get("isDraft") is True, value.get("headRefOid")
 
 

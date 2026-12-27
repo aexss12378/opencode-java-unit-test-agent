@@ -74,6 +74,32 @@ class PullRequestVerificationTest(unittest.TestCase):
                     with self.assertRaisesRegex(PlatformError, message):
                         self.verify(factory, response(draft, sha))
 
+    def test_github_uses_rest_only_when_graphql_is_blocked(self) -> None:
+        def publisher(error: str, commands: list[list[str]]) -> GitHubPublisher:
+            def run(command, **_):
+                commands.append(command)
+                if command[1] == "pr":
+                    return subprocess.CompletedProcess(command, 1, "", error)
+                output = "https://github.com/o/r/pull/7" if "draft=true" in command else json.dumps(github(True, SHA))
+                return subprocess.CompletedProcess(command, 0, output, "")
+
+            return GitHubPublisher(run)
+
+        draft = {"worktree": Path("."), "base": "main", "head": "test/a", "title": "標題", "body": "@內容"}
+        commands: list[list[str]] = []
+        blocked = publisher("HTTP 403: GitHub GraphQL is not available", commands)
+        url = blocked.create_draft(**draft)
+        self.assertEqual(url, "https://github.com/o/r/pull/7")
+        self.assertTrue(blocked.verify(worktree=Path("."), url=url, expected_sha=SHA)["isDraft"])
+        # -f 會原樣傳送；-F 會把 @ 開頭的內容當成檔名。
+        self.assertEqual(commands[1][commands[1].index("body=@內容") - 1], "-f")
+        self.assertEqual(commands[3][2], "repos/{owner}/{repo}/pulls/7")
+
+        commands = []
+        with self.assertRaisesRegex(PlatformError, "No commits"):
+            publisher("GraphQL: No commits between main and test/a", commands).create_draft(**draft)
+        self.assertEqual(len(commands), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
