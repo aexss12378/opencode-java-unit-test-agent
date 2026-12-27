@@ -61,12 +61,6 @@ def described_issues(
 ) -> list[DescribedRuleIssue]:
     """補上規則內容，讓工程師不必回頭查編號。"""
     rules = {rule_id: rule["rule"] for rule_id, rule in brief_rules(brief).items()}
-    rules.update(
-        {
-            item["rule_id"]: f"{item['name']} 的全部組合"
-            for item in (combinations["checked"] if combinations else [])
-        }
-    )
     explained = combinations.get("explained", {}) if combinations else {}
     rules.update(explained)
     return [
@@ -77,8 +71,8 @@ def described_issues(
             "rule": rules.get(issue["rule_id"], ""),
         }
         for issue in data.get("rule_issues", [])
-        # 補測之後就不再缺的物件狀態，先前的說明已經不適用。
-        if not issue["rule_id"].startswith("S-") or issue["rule_id"] in explained
+        # 補測之後就不再缺的組合或物件狀態，先前的說明已經不適用。
+        if not issue["rule_id"].startswith(("C-", "S-")) or issue["rule_id"] in explained
     ]
 
 
@@ -113,15 +107,30 @@ def parameter_positions(method_types: list[str], wanted: list[str]) -> list[int]
 
 
 def grouped(combinations: list[tuple[str, ...]]) -> list[str]:
-    """把只有最後一項不同的組合合併成一行。"""
-    groups: dict[tuple[str, ...], list[str]] = {}
-    for values in combinations:
-        groups.setdefault(values[:-1], []).append(values[-1])
-    return [" × ".join((*prefix, "、".join(last))) for prefix, last in groups.items()]
+    """把只差一個參數的組合合併成一行；選行數最少的參數合併，需要寫的說明也最少。"""
+    choices: list[list[str]] = []
+    for position in reversed(range(len(combinations[0]) if combinations else 0)):
+        groups: dict[tuple[str, ...], list[str]] = {}
+        for values in combinations:
+            others = values[:position] + values[position + 1 :]
+            groups.setdefault(others, []).append(values[position])
+        choices.append(
+            [
+                " × ".join((*others[:position], "、".join(merged), *others[position:]))
+                for others, merged in groups.items()
+            ]
+        )
+    return min(choices, key=len, default=[])
 
 
 def dotted(*parts: str) -> str:
     return ".".join(filter(None, parts))
+
+
+def signature(method: dict[str, Any]) -> str:
+    """寫出行號和全部參數；只寫方法名稱時，同名方法會分不出要補測哪一個。"""
+    parameters = [name for name in method.get("objects", method["parameters"]) if name != "this"]
+    return f"第 {method['line']} 行 {method['method']}({', '.join(parameters)})"
 
 
 def missing_outcomes(method: dict[str, Any], skip_parameters: bool) -> dict[str, list[str]]:
@@ -212,7 +221,7 @@ def check_states(
     unchecked: list[UncheckedCombination] = [
         {
             "rule_id": "S-00",
-            "name": f"第 {method['line']} 行 {method['method']} 各狀態的結果",
+            "name": f"{signature(method)} 各狀態的結果",
             "reason": "這個方法的寫法無法加上記錄結果的程式",
         }
         for method in methods
@@ -238,7 +247,7 @@ def check_states(
         if not seen:
             continue
         rule_id = f"S-{number:02d}"
-        name = f"{method['method']} 的 {target}"
+        name = f"{signature(method)} 的 {target}"
         total = sum(map(len, constants.values()))
         lines = []
         for property_name, values in constants.items():
@@ -249,28 +258,28 @@ def check_states(
         lines += outcomes[index].get(target, [])
         total += len(outcomes[index].get(target, []))
         checked.append({"rule_id": rule_id, "name": name, "total": total, "covered": covered})
-        # 每一項各有編號，而且只由內容決定；補了別的測試也不會改變，才能在 rule_issues 引用。
-        numbered = {line_id(f"{number} {line}"): line for line in lines}
-        released.update(
-            {key: f"{name}：{line}" for key, line in numbered.items() if key in explained}
-        )
-        remaining = [f"{key}：{line}" for key, line in numbered.items() if key not in explained]
+        numbered = {line_id("S", f"{number} {line}"): line for line in lines}
+        remaining = release(name, numbered, explained, released)
         if remaining:
-            item = missing_item(rule_id, name, total, len(remaining), remaining)
-            del item["rule_id"]
-            missing.append(item)
+            missing.append(missing_item(name, total, len(remaining), remaining))
     return {"checked": checked, "unchecked": unchecked, "explained": released}, missing
 
 
-def line_id(text: str) -> str:
-    return f"S-{int(sha256(text.encode()).hexdigest(), 16) % 10**8:08d}"
+def line_id(prefix: str, text: str) -> str:
+    """編號只由內容決定；補了別的測試也不會變成指向另一項，才能在 rule_issues 引用。"""
+    return f"{prefix}-{int(sha256(text.encode()).hexdigest(), 16) % 10**8:08d}"
 
 
-def missing_item(
-    rule_id: str, name: str, total: int, count: int, lines: list[str]
-) -> MissingCombination:
+def release(
+    name: str, numbered: dict[str, str], explained: set[str], released: dict[str, str]
+) -> list[str]:
+    """把說明過的項目記進 `released`，回傳還沒說明的行。一個說明只放行它寫的那一行。"""
+    released.update({key: f"{name}：{line}" for key, line in numbered.items() if key in explained})
+    return [f"{key}：{line}" for key, line in numbered.items() if key not in explained]
+
+
+def missing_item(name: str, total: int, count: int, lines: list[str]) -> MissingCombination:
     item: MissingCombination = {
-        "rule_id": rule_id,
         "name": name,
         "total": total,
         "missing_count": count,
@@ -313,14 +322,13 @@ def check_combinations(
     ]
     for number, (index, method) in enumerate(automatic, start=1):
         if index not in handled:
-            name = f"{method['method']}({', '.join(method['parameters'])})"
-            requirements.append(
-                (f"C-{number:02d}", name, [(method, list(range(len(method["types"]))))])
-            )
+            positions = list(range(len(method["types"])))
+            requirements.append((f"C-{number:02d}", signature(method), [(method, positions)]))
 
     explained = {issue["rule_id"] for issue in issues}
     checked: list[CheckedCombination] = []
     missing: list[MissingCombination] = []
+    released: dict[str, str] = {}
     for rule_id, name, matches in requirements:
         first, positions = matches[0]
         constants = [first["constants"][position] for position in positions]
@@ -343,14 +351,17 @@ def check_combinations(
         checked.append(
             {"rule_id": rule_id, "name": name, "total": total, "covered": total - len(untested)}
         )
-        if untested and rule_id not in explained:
-            missing.append(missing_item(rule_id, name, total, len(untested), grouped(untested)))
+        # 任務單規則的說明只針對規則本身，沒測的組合仍要逐行說明。
+        numbered = {line_id("C", f"{rule_id} {name} {row}"): row for row in grouped(untested)}
+        remaining = release(name, numbered, explained, released)
+        if remaining:
+            missing.append(missing_item(name, total, len(untested), remaining))
     combined = handled | {index for index, _ in automatic}
     states, missing_states = check_states(methods, combined, explained)
     return {
         "checked": checked + states["checked"],
         "unchecked": unchecked + states["unchecked"],
-        "explained": states.get("explained", {}),
+        "explained": released | states.get("explained", {}),
     }, missing + missing_states
 
 

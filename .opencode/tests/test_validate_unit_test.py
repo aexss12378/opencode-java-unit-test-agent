@@ -306,7 +306,7 @@ class MutationStatusTest(unittest.TestCase):
 
     def test_ci_lists_missing_combinations_and_still_runs_mutation_tests(self) -> None:
         method = {
-            "method": "move",
+            "method": "move", "line": 3,
             "parameters": ["boolean", "boolean"],
             "types": ["boolean", "boolean"],
             "constants": [["false", "true"]] * 2,

@@ -82,7 +82,7 @@ tools: Read, Glob, Grep, Edit, Write, mcp__unit-test__read_unit_test_brief, mcp_
 - 還有其他條件會改變結果時（例如是否逾期），條件成立與不成立各跑一次全部組合，包含不合法的組合。
 - 一個參數化方法算一個案例，用一個案例編號；`scenario` 寫明組數。每組的顯示名稱要看得出輸入值。
 - 專案沒有 `junit-jupiter-params` 時，在一個測試方法內逐組斷言，並用 `as(...)` 標出輸入值。
-- 規格沒有定義結果，或確實無法測試的組合，不得猜預期結果，逐組列入 `submit_unit_test` 的 `untested`；驗證工具仍要求該組合時，另以該項的 `rule_id`（物件狀態用該行開頭的 `S-` 編號）寫入 `rule_issues`。
+- 規格沒有定義結果，或確實無法測試的組合，不得猜預期結果，逐組列入 `submit_unit_test` 的 `untested`；驗證工具仍要求該組合時，另以該行開頭的 `C-` 或 `S-` 編號當 `rule_id`，逐行寫入 `rule_issues`。
 
 ### 斷言與 Mockito
 
@@ -126,7 +126,7 @@ tools: Read, Glob, Grep, Edit, Write, mcp__unit-test__read_unit_test_brief, mcp_
    - `candidate-not-executed`：修正測試發現或跳過問題。
    - `test-case-not-executed`：`missing_test_cases` 的編號沒有標在任何實際執行的測試方法旁。為每個編號補上真正的測試，並把編號寫在該方法的 `@DisplayName` 或緊鄰方法的註解中。
    - `rules-not-covered`：還沒執行測試，也不計次。為 `missing_rules` 的每條規則補案例並標上 `rule_ids`；`unknown_rule_ids` 是任務單沒有的編號，改成正確編號。
-   - `combinations-not-covered`：工具記錄了測試實際傳給受測方法的參數。`missing_combinations` 的 `missing` 列出還沒測的組合，`A × B、C` 代表 `A × B` 和 `A × C`。用參數化測試補齊，預期結果依規格決定。`S-` 開頭的每一行是一種物件狀態，各有自己的編號，說明某一行不會放行其他行：`info.kind = RARE` 代表該方法從沒收到過 `info.kind` 是 `RARE` 的物件，`this` 是受測物件自己。`info.kind = RARE 時沒有出現過「回傳 true」` 代表只在其他結果的案例用過 `RARE`：把已得到該結果的案例換成 `RARE` 再測一次。依規格得不到該結果時也照樣換，其餘內容不變，並斷言規格要求的結果，工具會接受這種只差一個狀態的對照；不必寫 `rule_issues`。優先在既有的重要案例換成這種物件再測一次並斷言確切結果，不得只呼叫而不斷言。
+   - `combinations-not-covered`：工具記錄了測試實際傳給受測方法的參數。`missing_combinations` 的 `name` 寫明行號與參數；有同名方法時，要呼叫參數相同的那一個，測了另一個不算。`missing` 每一行各有編號，寫進 `rule_issues` 的理由只放行那一行；補測其中幾組後，剩下的會換新編號。`C-` 開頭的是還沒測的組合，`A × B、C` 代表 `A × B` 和 `A × C`。用參數化測試補齊，預期結果依規格決定。`S-` 開頭的是物件狀態：`info.kind = RARE` 代表該方法從沒收到過 `info.kind` 是 `RARE` 的物件，`this` 是受測物件自己。`info.kind = RARE 時沒有出現過「回傳 true」` 代表只在其他結果的案例用過 `RARE`：把已得到該結果的案例換成 `RARE` 再測一次。依規格得不到該結果時也照樣換，其餘內容不變，並斷言規格要求的結果，工具會接受這種只差一個狀態的對照；不必寫 `rule_issues`。優先在既有的重要案例換成這種物件再測一次並斷言確切結果，不得只呼叫而不斷言。
    - `brief-changed`、`cancelled`：停止並原樣回報。
    - `validation-failed`：`message` 指出測試檔或案例編號的問題時修正後重驗；其他情況停止並原樣回報。
    - `test-cases-removed`：先前驗證過的案例不得刪除。補回 `removed_test_cases`；案例寫錯時，修正同一編號的內容。

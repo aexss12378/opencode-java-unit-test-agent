@@ -33,23 +33,18 @@ def brief(*combinations: str) -> dict[str, Any]:
     }
 
 
+def rows(missing: list[Any]) -> list[str]:
+    return [line.split("：", 1)[1] for item in missing for line in item["missing"]]
+
+
 class CombinationTest(unittest.TestCase):
     def test_without_a_brief_every_combination_is_required(self) -> None:
         record, missing = check_combinations(
             None, [method([STATUS, EVENT], ["OPEN", "PAY"], ["OPEN", "SHIP"]), method([STATUS])], []
         )
-        self.assertEqual(
-            missing,
-            [
-                {
-                    "rule_id": "C-01",
-                    "name": "next(p0, p1)",
-                    "total": 6,
-                    "missing_count": 4,
-                    "missing": ["OPEN × STOP", "CLOSED × PAY、SHIP、STOP"],
-                }
-            ],
-        )
+        [item] = missing
+        self.assertEqual((item["name"], item["total"], item["missing_count"]), ("第 1 行 next(p0, p1)", 6, 4))
+        self.assertEqual(rows(missing), ["OPEN × STOP", "CLOSED × PAY、SHIP、STOP"])
         self.assertEqual(record["checked"][0]["covered"], 2)
 
     def test_brief_decides_which_parameters_matter(self) -> None:
@@ -64,13 +59,37 @@ class CombinationTest(unittest.TestCase):
     def test_same_type_twice_uses_both_parameters(self) -> None:
         methods = [method([STATUS, STATUS], ["OPEN", "CLOSED"])]
         _, missing = check_combinations(brief(STATUS, STATUS), methods, [])
-        self.assertEqual(missing[0]["missing"], ["OPEN × OPEN", "CLOSED × OPEN、CLOSED"])
+        self.assertEqual(rows(missing), ["OPEN × OPEN", "CLOSED × OPEN、CLOSED"])
 
-    def test_explained_combinations_are_recorded_but_do_not_block(self) -> None:
-        issue = {"rule_id": "C-01", "kind": "cannot-test", "reason": "x"}
-        record, missing = check_combinations(None, [method([STATUS, EVENT])], [issue])
-        self.assertEqual(missing, [])
-        self.assertEqual((record["checked"][0]["covered"], record["checked"][0]["total"]), (0, 6))
+    def test_reason_releases_only_the_row_it_names(self) -> None:
+        methods = [method([STATUS, EVENT], ["OPEN", "PAY"], ["OPEN", "SHIP"])]
+        for rules in (None, brief(STATUS, EVENT)):
+            _, missing = check_combinations(rules, methods, [])
+            first = missing[0]["missing"][0].split("：")[0]
+            self.assertRegex(first, r"^C-[0-9]{8}$")
+            issue = {"rule_id": first, "kind": "cannot-test", "reason": "x"}
+            record, rest = check_combinations(rules, methods, [issue])
+            self.assertEqual(rows(rest), ["CLOSED × PAY、SHIP、STOP"])
+            self.assertEqual((record["checked"][0]["covered"], record["checked"][0]["total"]), (2, 6))
+            [described] = described_issues(rules, {"rule_issues": [issue]}, record)
+            self.assertTrue(described["rule"].endswith("：OPEN × STOP"))
+            # 方法或規則的編號不能一次放行全部。
+            for whole in ("C-01", "R-01"):
+                rest = check_combinations(rules, methods, [{**issue, "rule_id": whole}])[1]
+                self.assertEqual(rest, missing)
+
+    def test_reason_does_not_cover_a_row_that_changed(self) -> None:
+        _, missing = check_combinations(None, [method([STATUS, EVENT], ["OPEN", "PAY"])], [])
+        issue = {"rule_id": missing[0]["missing"][0].split("：")[0], "kind": "cannot-test", "reason": "x"}
+        methods = [method([STATUS, EVENT], ["OPEN", "PAY"], ["OPEN", "SHIP"])]
+        record, missing = check_combinations(None, methods, [issue])
+        self.assertEqual(rows(missing), ["OPEN × STOP", "CLOSED × PAY、SHIP、STOP"])
+        self.assertEqual(described_issues(None, {"rule_issues": [issue]}, record), [])
+
+    def test_rows_are_merged_along_the_parameter_that_needs_fewest(self) -> None:
+        tested = [[status, event] for status in CONSTANTS[STATUS] for event in ("PAY", "SHIP")]
+        _, missing = check_combinations(None, [method([STATUS, EVENT], *tested)], [])
+        self.assertEqual(rows(missing), ["OPEN、CLOSED × STOP"])
 
     def test_combinations_that_cannot_be_observed_are_disclosed(self) -> None:
         record, missing = check_combinations(brief(STATUS, EVENT), [method([STATUS])], [])
@@ -97,7 +116,7 @@ class StateTest(unittest.TestCase):
             missing,
             [
                 {
-                    "name": "next 的 book",
+                    "name": "第 1 行 next(note, book) 的 book",
                     "total": 2,
                     "missing_count": 1,
                     "missing": [f"{self.first_id(missing)}：info.kind = RARE"],
@@ -121,10 +140,19 @@ class StateTest(unittest.TestCase):
         record, rest = check_combinations(None, value, [issue])
         self.assertEqual([line.split("：")[1] for line in rest[0]["missing"]], ["info.kind = LOST"])
         [described] = described_issues(None, {"rule_issues": [issue]}, record)
-        self.assertEqual(described["rule"], "next 的 book：info.kind = RARE")
+        self.assertEqual(described["rule"], "第 1 行 next(note, book) 的 book：info.kind = RARE")
         # 整個物件的編號不能一次放行全部。
         whole = {**issue, "rule_id": "S-02"}
         self.assertEqual(check_combinations(None, value, [whole])[1], missing)
+
+    def test_overloads_are_told_apart(self) -> None:
+        short, long = self.methods("PLAIN")[0], self.methods("PLAIN")[0]
+        short.update(objects=["book", "this"], line=3)
+        long.update(objects=["book", "days", "this"], line=7)
+        self.assertEqual(
+            [item["name"] for item in check_combinations(None, [short, long], [])[1]],
+            ["第 3 行 next(book) 的 book", "第 7 行 next(book, days) 的 book"],
+        )
 
     def test_reason_is_dropped_once_the_state_is_tested(self) -> None:
         _, missing = check_combinations(None, self.methods("PLAIN"), [])
@@ -145,7 +173,7 @@ class StateTest(unittest.TestCase):
         self.assertEqual([line.split("：")[1] for line in missing[0]["missing"]], ["CLOSED"])
         both = {**method([STATUS, EVENT]), "objects": ["p0", "p1"], "states": [state]}
         _, missing = check_combinations(None, [both], [])
-        self.assertEqual([item["rule_id"] for item in missing], ["C-01"])
+        self.assertEqual([item["name"] for item in missing], ["第 1 行 next(p0, p1)"])
 
     def lending(self, *calls: tuple[str, str, str]) -> list[str]:
         """每次呼叫是（結果、書的種類、其餘內容）。"""
@@ -187,7 +215,7 @@ class StateTest(unittest.TestCase):
             for outcome, kind, late, size in (("no", "PLAIN", "false", "0"), ("yes", "PLAIN", "false", "1"), ("no", "RARE", "true", "0"))
         ]
         missing = check_combinations(None, [value], [])[1]
-        self.assertEqual([item["name"] for item in missing], ["next 的 note", "next 的 book"])
+        self.assertEqual([item["name"] for item in missing], ["第 1 行 next(note, book) 的 note", "第 1 行 next(note, book) 的 book"])
 
     def test_unreadable_states_are_disclosed(self) -> None:
         record, missing = check_combinations(None, [{**method([]), "objects": ["book"], "states": None}], [])
