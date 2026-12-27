@@ -269,6 +269,8 @@ git config opencode.javaHome /path/to/jdk-17
 | GitLab（含自架） | `glab`；自架需先 `glab auth login --hostname <主機>` | Draft MR |
 | Azure DevOps Services（雲端） | `az` 加上 `az extension add --name azure-devops` | Draft PR |
 
+Claude Code 雲端不開放 `gh pr` 使用的 GraphQL，遇到時自動改用 GitHub REST API 開 PR。
+
 主機名稱看不出平台時（例如自架 GitLab 使用 `git.example.com`），在該專案執行一次：
 
 ```bash
