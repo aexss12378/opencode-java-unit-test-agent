@@ -121,6 +121,30 @@ class StateTest(unittest.TestCase):
         _, missing = check_combinations(None, [both], [])
         self.assertEqual([item["rule_id"] for item in missing], ["C-01"])
 
+    def lending(self, *calls: tuple[str, str, str]) -> list[str]:
+        """每次呼叫是（結果、書的種類、其餘內容）。"""
+        value = self.methods("PLAIN", "RARE")[0]
+        value["calls"] = [
+            {
+                "outcome": outcome,
+                "states": [["book", "info.kind", kind], ["book", "isRare()", str(kind == "RARE")]],
+                "details": ["book.info.kind", kind, "book.copies", copies],
+            }
+            for outcome, kind, copies in calls
+        ]
+        return [line for item in check_combinations(None, [value], [])[1] for line in item["missing"]]
+
+    def test_every_state_must_be_seen_with_every_outcome(self) -> None:
+        no, yes = ("no", "PLAIN", "0"), ("yes", "PLAIN", "1")
+        # 兩個一起變動的狀態只列一次。
+        self.assertEqual(self.lending(no, yes, ("no", "RARE", "0")), ["info.kind = RARE 時沒有出現過「yes」"])
+        self.assertEqual(self.lending(no, yes, ("no", "RARE", "0"), ("yes", "RARE", "5")), [])
+
+    def test_impossible_outcome_is_waived_only_by_an_exact_contrast(self) -> None:
+        calls = [("no", "PLAIN", "0"), ("yes", "PLAIN", "1"), ("no", "RARE", "0")]
+        self.assertEqual(self.lending(*calls, ("no", "RARE", "1")), [])
+        self.assertNotEqual(self.lending(*calls, ("no", "RARE", "2")), [])
+
     def test_unreadable_states_are_disclosed(self) -> None:
         record, missing = check_combinations(None, [{**method([]), "objects": ["book"], "states": None}], [])
         self.assertEqual(missing, [])

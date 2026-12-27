@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import re
 from itertools import product
 from math import prod
 from typing import Any
@@ -114,10 +115,87 @@ def grouped(combinations: list[tuple[str, ...]]) -> list[str]:
     return [" × ".join((*prefix, "、".join(last))) for prefix, last in groups.items()]
 
 
+def dotted(*parts: str) -> str:
+    return ".".join(filter(None, parts))
+
+
+def missing_outcomes(method: dict[str, Any], skip_parameters: bool) -> dict[str, list[str]]:
+    """每種狀態都要和方法出現過的每種結果一起出現過，回傳各物件還缺的項目。
+
+    例如限閱書只在被拒絕的案例出現過，就不知道該成功時對不對。有些狀態本來就不可能得到某種結果，
+    所以也接受對照：結果出現過的每種情況，都有另一次呼叫只差這個狀態，實際得到別的結果。
+    """
+    objects = method.get("objects", [])
+    if objects == ["this"] and re.match(r"(is|has)[A-Z]", method["method"]):
+        return {}  # 方法本身就是在回報狀態。
+    # 每次呼叫的結果、enum 與 boolean 狀態、所有欄位內容的摘要。
+    calls: list[tuple[str, dict[tuple[str, str], str], dict[str, str]]] = [
+        (
+            call["outcome"],
+            {
+                (target, name): value
+                for target, name, value in call["states"]
+                if name or not skip_parameters
+            },
+            dict(zip(call["details"][::2], call["details"][1::2], strict=True)),
+        )
+        for call in method.get("calls", [])
+    ]
+    outcomes = sorted({outcome for outcome, _, _ in calls})
+    # 永遠一起變動的狀態是同一件事，例如 type 欄位和 isRegular()，只核對一次；優先顯示欄位。
+    groups: dict[frozenset[frozenset[int]], list[tuple[str, str]]] = {}
+    for key in sorted({key for _, states, _ in calls for key in states}, key=lambda key: (key[1].endswith("()"), key)):
+        members: dict[str | None, set[int]] = {}
+        for index, (_, states, _) in enumerate(calls):
+            members.setdefault(states.get(key), set()).add(index)
+        groups.setdefault(frozenset(map(frozenset, members.values())), []).append(key)
+
+    missing: dict[str, list[str]] = {}
+    for same in groups.values():
+        key = same[0]
+        values = sorted({states[key] for _, states, _ in calls if key in states})
+        if len(values) < 2:
+            continue
+        # isXxx() 是由所屬物件的欄位算出來的，換狀態時那些欄位一定會跟著變。
+        owners = [
+            dotted(target, name.rpartition(".")[0] if name.endswith("()") else name)
+            for target, name in same
+            if name.endswith("()") == key[1].endswith("()")
+        ]
+
+        def rest(details: dict[str, str], owners: list[str] = owners) -> frozenset[tuple[str, str]]:
+            return frozenset(
+                item
+                for item in details.items()
+                if not any(item[0] == owner or item[0].startswith(owner + ".") for owner in owners)
+            )
+
+        def situation(
+            states: dict[tuple[str, str], str], same: list[tuple[str, str]] = same
+        ) -> frozenset[tuple[tuple[str, str], str]]:
+            return frozenset(item for item in states.items() if item[0] not in same)
+
+        for value in values:
+            mine = [call for call in calls if call[1].get(key) == value]
+            seen = {outcome for outcome, _, _ in mine}
+            contrasts = {rest(details) for _, _, details in mine}
+            for outcome in outcomes:
+                if outcome in seen:
+                    continue
+                others = [call for call in calls if call[0] == outcome]
+                contrasted = {
+                    situation(states) for _, states, details in others if rest(details) in contrasts
+                }
+                if any(situation(states) not in contrasted for _, states, _ in others):
+                    subject = f"{key[1]} = {value}" if key[1] else value
+                    missing.setdefault(key[0], []).append(f"{subject} 時沒有出現過「{outcome}」")
+    return missing
+
+
 def check_states(
     methods: list[dict[str, Any]], combined: set[int], explained: set[str]
 ) -> tuple[Combinations, list[MissingCombination]]:
-    """核對每個方法收到的物件，enum 與 boolean 狀態是否每個值都出現過；不要求交叉組合。
+    """核對每個方法收到的物件，enum 與 boolean 狀態是否每個值都出現過，並和每種結果一起出現過。
 
     只有一個 enum 或 boolean 參數時也在這裡核對；`combined` 的方法已核對過參數組合。
     """
@@ -132,6 +210,7 @@ def check_states(
         for index, method in enumerate(methods)
         for name in method.get("objects", [])
     ]
+    outcomes = [missing_outcomes(method, index in combined) for index, method in enumerate(methods)]
     for number, (index, method, target) in enumerate(entries, start=1):
         seen: dict[str, set[str]] = {}
         constants: dict[str, list[str]] = {}
@@ -151,6 +230,9 @@ def check_states(
             if untested:
                 lines.append(" = ".join(filter(None, (property_name, "、".join(untested)))))
         covered = sum(map(len, seen.values()))
+        # 沒出現過的狀態先補；結果等狀態齊了才知道缺哪些，所以只算進目前缺的項數。
+        lines += outcomes[index].get(target, [])
+        total += len(outcomes[index].get(target, []))
         checked.append({"rule_id": rule_id, "name": name, "total": total, "covered": covered})
         if lines and rule_id not in explained:
             missing.append(missing_item(rule_id, name, total, total - covered, lines))
