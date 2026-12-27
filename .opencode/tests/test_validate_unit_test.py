@@ -970,7 +970,11 @@ class FooTest {
 """.replace("BODY", body)
         with patch.dict(globals(), {"FOO": source}):
             methods = self.run_tool(recorded_combinations, test)
-        return [line for item in check_combinations(None, methods, [])[1] for line in item["missing"]]
+        return [
+            line.split("：")[1]
+            for item in check_combinations(None, methods, [])[1]
+            for line in item["missing"]
+        ]
 
     def test_state_seen_with_only_some_outcomes_is_reported(self) -> None:
         self.assertEqual(
@@ -1009,6 +1013,8 @@ class FooTest {
 
 public final class Foo {
     public byte code(boolean late) { return 1; }
+
+    public int size(boolean late) { return 2; }
 }
 """
         test = """package example;
@@ -1021,12 +1027,15 @@ class FooTest {
     @Test
     void code() {
         assertEquals(1, new Foo().code(true));
+        assertEquals(2, new Foo().size(true));
     }
 }
 """
         with patch.dict(globals(), {"FOO": source}):
             methods = self.run_tool(recorded_combinations, test)
-        self.assertEqual(methods[0]["calls"], [])
+        # 只略過無法編譯的那一個方法。
+        self.assertIsNone(methods[0]["calls"])
+        self.assertEqual(methods[1]["calls"][0]["outcome"], "正常回傳")
         self.assertEqual(methods[0]["observed"], [["true"]])
 
     def test_reading_states_never_makes_validation_fail(self) -> None:
