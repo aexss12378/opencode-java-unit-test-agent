@@ -83,8 +83,7 @@ class UncheckedCombination(TypedDict):
 
 
 class MissingCombination(TypedDict):
-    # 物件狀態的編號寫在 missing 的每一行，說明一項不會連帶放行其他項。
-    rule_id: NotRequired[str]
+    # 編號寫在 missing 的每一行，說明一行不會連帶放行其他行。
     name: str
     total: int
     missing_count: int
@@ -95,7 +94,7 @@ class MissingCombination(TypedDict):
 class Combinations(TypedDict):
     checked: list[CheckedCombination]
     unchecked: list[UncheckedCombination]
-    # AI 說明過而放行的物件狀態：編號對應內容。
+    # AI 說明過而放行的組合與物件狀態：編號對應內容。
     explained: NotRequired[dict[str, str]]
     # 只有 CI 會填：本機缺組合時直接不通過。
     missing: NotRequired[list[MissingCombination]]
