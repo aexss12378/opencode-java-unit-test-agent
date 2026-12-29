@@ -10,7 +10,7 @@ import pytest
 import read_unit_test_specs as specs
 from prepare_unit_test_workspaces import RequestError, prepare_batch
 from read_unit_test_specs import class_name_in, read_part
-from unit_test_fixtures import brief, plan_classes, skip_probe, source_path
+from unit_test_fixtures import add_upstream, brief, plan_classes, skip_probe, source_path
 from unit_test_worktree import WorktreeError, read_run, run_file
 
 PATRON = "app.Patron"
@@ -50,6 +50,7 @@ def repo(tmp_path: Path) -> Path:
         path.write_text(content, "utf-8")
     (tmp_path / "mvnw").chmod(0o755)
     git(tmp_path, "init", "-q", "-b", "main")
+    add_upstream(tmp_path)
     commit(tmp_path)
     plan_classes(tmp_path, PATRON)
     return tmp_path

@@ -17,6 +17,7 @@ from check_unit_test_pull_request import check_pull_request
 from prepare_unit_test_workspaces import RequestError, prepare, repo_root
 from publish_unit_test import combine
 from rank_unit_test_targets import scan
+from unit_test_fixtures import add_upstream
 from unit_test_pr_body import ClassReport
 from validate_unit_test import load_target, validate
 
@@ -110,6 +111,7 @@ class ProjectShapesTest(unittest.TestCase):
         self.git("init", "--quiet")
         self.git("add", "--all")
         self.git("commit", "--quiet", "-m", "base")
+        add_upstream(self.root)
 
     def validate(
         self, test_file: str, source: str, target_class: str = "example.Fee"

@@ -24,7 +24,7 @@ from maven_layout import (
 )
 from probe_build import probe_once
 from read_unit_test_specs import check_specs
-from submit_unit_test import command_error, git, location_problem
+from submit_unit_test import command_error, git, location_problem, publish_target
 from unit_test_brief import build_brief, write_brief
 from unit_test_plan import (
     PlanError,
@@ -122,6 +122,8 @@ def prepare(repo: Path, targets: list[str]) -> Prepared:
         preview = "；".join(status.splitlines()[:5])
         raise RequestError(f"建立工作樹前，主工作目錄必須乾淨：{preview}")
     ignore_worktrees(repo)
+    # 不能發布時在這裡就停止，不要等測試寫完才發現開不了 PR。
+    remote, base_branch = publish_target(repo)
 
     # 缺少 JDK 時在這裡就停止，不要等子代理寫完測試才發現無法驗證。
     modules = {name: find_module(repo, name) for name in targets}
@@ -187,6 +189,8 @@ def prepare(repo: Path, targets: list[str]) -> Prepared:
             "skipped": {},
             "pull_requests": [],
             "finished": False,
+            "remote": remote,
+            "base_branch": base_branch,
         },
     )
     return {"run_id": run_id, "java": [

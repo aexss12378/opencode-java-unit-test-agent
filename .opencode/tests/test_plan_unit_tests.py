@@ -16,6 +16,7 @@ from unit_test_fixtures import (
     inventory_item,
     plan_classes,
     save_inventory,
+    add_upstream,
     skip_probe,
     source_path,
     workspace_targets,
@@ -63,6 +64,7 @@ def repo(tmp_path: Path) -> Path:
     )
     (tmp_path / "mvnw").chmod(0o755)
     git(tmp_path, "init", "-q", "-b", "main")
+    add_upstream(tmp_path)
     git(tmp_path, "add", "-A")
     git(tmp_path, "commit", "-qm", "test")
     skip_probe(tmp_path)

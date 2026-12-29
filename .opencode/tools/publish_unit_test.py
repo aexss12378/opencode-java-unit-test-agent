@@ -26,6 +26,7 @@ from submit_unit_test import (
     class_validations,
     command_error,
     git,
+    publish_target,
     passed_validation,
 )
 from unit_test_groups import OTHER, group_by_feature, split
@@ -73,21 +74,6 @@ def maximum_classes() -> int:
     if not value.isdecimal() or int(value) < 1:
         raise RequestError(f"{MAXIMUM_CLASSES_VARIABLE} 必須是大於 0 的整數：{value}")
     return int(value)
-
-
-def upstream(repo: Path) -> tuple[str, str]:
-    value = git(
-        repo,
-        "rev-parse",
-        "--abbrev-ref",
-        "--symbolic-full-name",
-        "@{upstream}",
-        message="目前分支沒有 upstream，無法決定推送 remote 與 PR base",
-    )
-    remote, separator, base_branch = value.partition("/")
-    if not separator or not remote or not base_branch:
-        raise RequestError(f"無法解析目前分支 upstream：{value}")
-    return remote, base_branch
 
 
 def verify_submission(
@@ -341,7 +327,10 @@ def publish(repo: Path, run_id: str) -> dict[str, Any]:
     if run is None:
         raise RequestError(f"找不到 run_id：{run_id}")
     size = maximum_classes()
-    remote, base_branch = upstream(repo)
+    # 舊版紀錄沒有這兩個欄位。
+    if "remote" not in run or "base_branch" not in run:
+        run["remote"], run["base_branch"] = publish_target(repo)
+    remote, base_branch = run["remote"], run["base_branch"]
     publisher = select_publisher(repo, remote, run=run_command)
     publisher.check_ready(repo)
 

@@ -16,6 +16,7 @@ REPOSITORY = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPOSITORY / ".opencode/tools"))
 
 import java_environment
+from unit_test_fixtures import add_upstream
 from java_environment import (
     JACOCO_PLUGIN,
     SUREFIRE_PLUGIN,
@@ -310,6 +311,7 @@ def create_project(root: Path, version: int, junit4: bool = False) -> None:
     git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgSign=false"]
     for arguments in (["init", "--quiet"], ["add", "--all"], ["commit", "--quiet", "-m", "base"]):
         subprocess.run([*git, *arguments], cwd=root, check=True)
+    add_upstream(root)
 
 
 JUNIT_5_TEST = """package example;

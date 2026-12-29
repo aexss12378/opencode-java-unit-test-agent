@@ -88,6 +88,21 @@ def account_for_specs(repo: Path, targets: list[dict[str, Any]]) -> list[dict[st
     ]
 
 
+def add_upstream(repo: Path) -> None:
+    """讓目前分支有 upstream；準備工具會先確認 PR 有地方可以開。"""
+    branch = subprocess.run(
+        ["git", "-C", str(repo), "branch", "--show-current"], check=True, capture_output=True, text=True
+    ).stdout.strip()
+    # 只用 config：同一個專案重複呼叫也不會失敗。
+    for arguments in (
+        ["config", "remote.origin.url", str(repo)],
+        ["config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"],
+        ["config", f"branch.{branch}.remote", "origin"],
+        ["config", f"branch.{branch}.merge", f"refs/heads/{branch}"],
+    ):
+        subprocess.run(["git", "-C", str(repo), *arguments], check=True)
+
+
 def skip_probe(repo: Path) -> None:
     """當作這個提交已經試跑過建置；使用假 Maven 的測試不需要真的建置。"""
     head = subprocess.run(

@@ -346,6 +346,8 @@ class Run(TypedDict):
     pull_requests: list[PullRequest]
     # 舊版紀錄沒有這個欄位。
     finished: NotRequired[bool]
+    remote: NotRequired[str]
+    base_branch: NotRequired[str]
     unused_specs: NotRequired[list[UnusedSpec]]
     unreadable_specs: NotRequired[list[str]]
 

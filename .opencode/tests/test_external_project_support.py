@@ -13,7 +13,7 @@ from unittest.mock import patch
 TOOLS = Path(__file__).resolve().parents[1] / "tools"
 sys.path.insert(0, str(TOOLS))
 
-from unit_test_fixtures import skip_probe
+from unit_test_fixtures import add_upstream, skip_probe
 from java_environment import JavaEnvironment
 from prepare_unit_test_workspaces import prepare
 from java_environment import DEFAULT_JACOCO_VERSION, JACOCO_PLUGIN
@@ -128,6 +128,7 @@ class PrepareWorktreeTest(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.repo = Path(temporary.name).resolve()
         self.git("init", "-q")
+        add_upstream(self.repo)
         # 這組測試只看工作樹。
         patcher = patch("prepare_unit_test_workspaces.resolve_java", return_value=JAVA)
         patcher.start()
