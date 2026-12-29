@@ -14,7 +14,7 @@ from unittest.mock import patch
 TOOLS = Path(__file__).resolve().parents[1] / "tools"
 sys.path.insert(0, str(TOOLS))
 
-from unit_test_fixtures import plan_classes, skip_probe, workspace_targets
+from unit_test_fixtures import add_upstream, plan_classes, skip_probe, workspace_targets
 from prepare_unit_test_workspaces import (
     WORKTREE_DIRECTORY,
     RequestError,
@@ -61,6 +61,7 @@ class PrepareUnitTestWorkspacesTest(unittest.TestCase):
         self.git("config", "user.name", "Test")
         self.git("config", "user.email", "test@example.com")
         self.commit()
+        add_upstream(self.repo)
 
     def git(self, *arguments: str) -> str:
         return subprocess.run(

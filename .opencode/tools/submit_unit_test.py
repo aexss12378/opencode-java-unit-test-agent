@@ -68,6 +68,56 @@ def git(repo: Path, *arguments: str, message: str = "Git 指令失敗") -> str:
     return result.stdout.strip()
 
 
+def publish_target(repo: Path) -> tuple[str, str]:
+    """決定推送到哪個 remote、PR 要合併回哪個分支。
+
+    雲端對話會從選定的分支另開一個沒有 upstream 的工作分支；這時改找和目前提交相同的遠端分支。
+    """
+    current = git(repo, "branch", "--show-current")
+    tracked = "" if not current else git(
+        repo, "for-each-ref", "--format=%(upstream:lstrip=2)", f"refs/heads/{current}"
+    )
+    if tracked:
+        remote, separator, branch = tracked.partition("/")
+        if not separator or not remote or not branch:
+            raise RequestError(f"無法解析目前分支 upstream：{tracked}")
+        return remote, branch
+
+    remotes = git(repo, "remote").splitlines()
+    remote = "origin" if "origin" in remotes else remotes[0] if len(remotes) == 1 else ""
+    if not remote:
+        raise RequestError("目前分支沒有 upstream，也沒有名為 origin 的 remote，無法決定 PR 要合併回哪裡")
+    prefix = f"refs/remotes/{remote}/"
+    branches = [
+        ref.removeprefix(prefix)
+        for ref in git(
+            repo, "for-each-ref", "--points-at", "HEAD", "--format=%(refname)", prefix
+        ).splitlines()
+        if ref != f"{prefix}HEAD"
+    ]
+    # 雲端對話的工作分支可能已經推送過；真正的來源分支優先。
+    others = [name for name in branches if name != current]
+    if len(others) == 1:
+        return remote, others[0]
+    if others:
+        # 雲端的 clone 沒有記錄預設分支，所以直接問遠端。
+        answer = git(repo, "ls-remote", "--symref", remote, "HEAD", message="無法查詢遠端的預設分支")
+        default = answer.partition("\t")[0].removeprefix("ref: refs/heads/")
+        if default in others:
+            return remote, default
+    if not others and branches:
+        return remote, current
+    reason = (
+        f"有多個遠端分支和目前提交相同：{'、'.join(others[:5])}"
+        if others
+        else "遠端也沒有分支和目前提交相同，可能還有沒推送的提交"
+    )
+    raise RequestError(
+        f"目前分支沒有 upstream，{reason}。無法決定 PR 要合併回哪裡，"
+        f"請先執行 git branch --set-upstream-to={remote}/<要合併回去的分支>"
+    )
+
+
 def class_validations(worktree: Path, target_class: str) -> list[ValidationRecord]:
     return [
         record

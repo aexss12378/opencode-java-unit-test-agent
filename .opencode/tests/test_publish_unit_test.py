@@ -20,7 +20,7 @@ from unit_test_fixtures import (
     workspace_targets,
 )
 from plan_unit_tests import plan_tests
-from submit_unit_test import declaration_line
+from submit_unit_test import declaration_line, publish_target
 from unit_test_groups import group_by_feature
 from unit_test_plan import (
     BLOCKED,
@@ -40,6 +40,7 @@ from unit_test_worktree import (
     submission_file,
     write_record,
 )
+from validate_unit_test import RequestError
 from pull_request_platforms import (
     AZURE_DESCRIPTION_LIMIT,
     AzureRepository,
@@ -308,6 +309,44 @@ class SubmitAndPublishTest(unittest.TestCase):
     def assert_nothing_was_published(self) -> None:
         self.assertEqual(self.remote_branches(), ["main"])
         self.assertEqual(self.git("branch", "--list", "opencode/*"), "")
+
+    def test_cloud_branch_without_upstream_targets_its_source_branch(self) -> None:
+        # 雲端對話：工作分支沒有 upstream，但可能已經推送過。
+        self.git("switch", "-q", "--no-track", "-c", "claude/work")
+        self.assertEqual(publish_target(self.repo), ("origin", "main"))
+        self.git("push", "-q", "origin", "claude/work")
+        self.assertEqual(publish_target(self.repo), ("origin", "main"))
+        # 有多個分支指向同一個提交時，用遠端的預設分支。
+        self.git("push", "-q", "origin", "HEAD:refs/heads/release")
+        self.assertEqual(publish_target(self.repo), ("origin", "main"))
+        self.git("commit", "-q", "--allow-empty", "-m", "next")
+        self.git("push", "-q", "origin", "HEAD:refs/heads/release", "HEAD:refs/heads/hotfix")
+        with self.assertRaisesRegex(RequestError, "多個遠端分支.*hotfix、release"):
+            publish_target(self.repo)
+
+        self.git("branch", "-q", "--set-upstream-to", "origin/release")
+        self.assertEqual(publish_target(self.repo), ("origin", "release"))
+
+    def test_unpublishable_branch_stops_before_any_test_is_written(self) -> None:
+        self.git("switch", "-q", "--no-track", "-c", "claude/work")
+        self.git("commit", "-q", "--allow-empty", "-m", "local only")
+        plan_classes(self.repo, "shop.order.OrderPolicy")
+        request = workspace_targets("shop.order.OrderPolicy")
+        request["unused_specs"] = account_for_specs(self.repo, request["targets"])
+        result = self.tool("prepare_unit_test_workspaces.py", request)
+        self.assertEqual(result["status"], "preparation-failed")
+        self.assertIn("沒推送的提交", result["message"])
+        self.assertFalse((self.repo / "unit-test-worktrees").exists())
+
+    def test_pull_request_from_branch_without_upstream(self) -> None:
+        self.git("switch", "-q", "--no-track", "-c", "claude/work")
+        self.prepare("shop.order.OrderPolicy")
+        self.validated("shop.order.OrderPolicy")
+        self.submit("shop.order.OrderPolicy")
+        result = self.publish("gh")
+        self.assertEqual(result["pull_requests"][0]["status"], "draft-pr-created", result)
+        create = next(call for call in self.calls() if "--base" in call)
+        self.assertEqual(create[create.index("--base") + 1], "main")
 
     def test_classes_of_one_feature_share_one_pull_request(self) -> None:
         self.prepare("shop.order.OrderPolicy", "shop.order.dao.OrderDao", "shop.checkout.Checkout")
