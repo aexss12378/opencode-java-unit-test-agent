@@ -1,104 +1,63 @@
-# 用 Claude Code 替 Java 專案補單元測試和 Javadoc
+# DDDSample
+[![Java CI with Maven](https://github.com/citerus/dddsample-core/actions/workflows/pipeline.yml/badge.svg)](https://github.com/citerus/dddsample-core/actions/workflows/pipeline.yml)
 
-給 Maven 專案使用的 Claude Code 指令：
+This is the new home of the original DDD Sample app hosted at SourceForge. 
 
-- `/unit-test`：AI 先看懂專案、決定要測什麼，再寫單元測試。
-- `/unit-test-spec`：規格沒寫清楚時，AI 出選擇題請你決定。
-- `/unit-test-why`：改掉規則時，留下原因給下一個接手的人。
-- `/javadoc`：AI 補齊或修正公開 API 的 Javadoc。
+Our intention is to move everything from SourceForge to GitHub in due time while starting upgrading both the technical aspects as well as the DDD aspects of the DDD Sample.
 
-`/unit-test` 和 `/javadoc` 都會開 Draft PR，不會改你正在編輯的檔案，也不會自動合併。
+This project is a joint effort by Eric Evans' company [Domain Language](https://www.domainlanguage.com/) and the [Swedish software consulting company Citerus](https://www.citerus.se/).
 
-AI 說「寫好了」不算數，要通過程式檢查才會開 PR。`/unit-test` 會故意把受測程式改壞，看測試抓不抓得到，避免只有涵蓋率、抓不到錯的測試。
+The application uses Spring Boot. To start it go to the root directory and type `mvn spring-boot:run` or run the `main` method of the `Application` class from your IDE.  
+Then open http://localhost:8080/dddsample in your browser (and make sure that no firewall is blocking the communication and that Javascript for localhost is not blocked).
 
-## 安裝
+Discussion group: https://groups.google.com/forum/#!forum/dddsample
 
-需要：
+Development blog: https://citerus.github.io/dddsample-core/
 
-- [Claude Code](https://code.claude.com/docs)、`python3` 和 [`uv`](https://docs.astral.sh/uv/)
-- 專案宣告的那一版 JDK，支援 Java 8、11、17、21、25
-- Git 平台的指令工具，先登入：GitHub 用 `gh`，GitLab 用 `glab`，Azure DevOps 雲端版用 `az`
+Trello board: https://trello.com/b/PTDFRyxd
 
-這個儲存庫已經裝好，可以直接試。要用在自己的專案：
+## How to build
 
-1. 確認是 Maven 專案，`pom.xml` 可以在子資料夾。專案沒有 `mvnw` 時，電腦要先裝好 `mvn`。
-2. 把 `.claude/`、`.opencode/` 和 `.mcp.json` 複製到專案根目錄。專案原本就有 `.claude/settings.json` 或 `.mcp.json` 時，要合併內容，不要覆蓋。
-3. 在 `.gitignore` 加上 `unit-test-worktrees/` 和 `javadoc-worktrees/`。
-4. 提交並推送到遠端。
+Using Maven (we recommend using the included Maven wrapper), run this command to compile and run all the tests:
 
-## 使用
+    ./mvnw verify
+    
+If you want to compile without running the tests, run the following command:
 
-先切到要合併回去的分支（通常是 `main`），更新到最新，而且沒有未提交的修改。在專案根目錄執行 `claude`，第一次會詢問是否信任專案、是否啟用 `unit-test` 和 `javadoc` 工具，都要同意。
+    ./mvnw compile
+    
+For Windows users, use the included `mvnw.cmd` file instead, without the `./` but using the same arguments.
 
-### 補單元測試
+Use this command to generate the site's documentation
 
-```text
-/unit-test                               整個專案，重要的先做
-/unit-test OrderPlacementService         只做這個類別
-/unit-test com.example.order 做 10 個    只做這個套件，最多 10 個
-/unit-test 只做 v1.2 之後改過的類別      v1.2 可換成任何 Git 標籤、提交或分支
-```
+    ./mvnw site:run
 
-中途停止沒關係，再執行一次 `/unit-test` 會接著做。每個類別的進度，以及不測的理由，都在這份清單：
+The site can then be accessed at [`http://localhost:8080`](http://localhost:8080).
 
-```bash
-cat "$(git rev-parse --git-common-dir)/opencode-unit-test-plan.md"
-```
+## How to run
 
-同一個功能的測試會放在同一個 PR。審查時先看 PR 最上方「要工程師決定的事」，例如規格互相矛盾。
+To start the app using the included application server and in-process HSQL database, run this command:
 
-專案有規格時，放在根目錄的 `README`、`docs/` 或 `openspec/specs/`，AI 會依規格寫測試。要用 Markdown 這類純文字檔，PDF、Word 和 Excel 讀不到。**沒有規格時，測試只記錄程式現在怎麼做，不代表這樣做是對的。**
+    ./mvnw spring-boot:run
+    
+For Windows users, use the included `mvnw.cmd` file instead, without the `./` but using the same arguments.
 
-### 規格沒寫清楚時，先回答問題
+## Entity relationships
 
-```text
-/unit-test-spec OrderPlacementService    也可以指定功能；不填就是整個專案
-```
+![](./dddsample.drawio.png)
 
-AI 找出規格沒寫清楚的地方，一次問一題選擇題，例如「總額剛好等於上限，可以通過嗎？」。你的回答會寫進 `openspec/specs/`，提交後再執行 `/unit-test`，就會照著測。不確定可以跳過，按 `Esc` 隨時停止。
+The diagram was created with diagrams.net (formerly draw.io).
 
-### 改掉規則時，留下原因
+## Using the HandlingReport REST API
 
-`/unit-test` 寫的每個測試就是一條規則。之後改程式改掉了某條規則，卻沒寫原因，CI 就不通過，這樣換人接手也查得到為什麼改。改好程式和測試並提交後，開 PR 前執行：
+The HandlingReport API has one endpoint that takes a JSON request body:
 
-```text
-/unit-test-why
-```
+    POST /dddsample/handlingReport
 
-AI 起草原因，你確認或自己寫，再把產生的檔案一起提交。要先[設定 CI](.opencode/README.md#在-ci-強制把關)，才會擋下沒寫原因的 PR。
+You can use cURL to send the request using an JSON file for the body:
 
-### 補 Javadoc
+    curl --data-binary "@/path/to/project/src/test/resources/sampleHandlingReport.json" \
+    -H 'Content-Type: application/json;charset=UTF-8' \
+    http://localhost:8080/dddsample/handlingReport
 
-```text
-/javadoc                                             整個專案
-/javadoc src/main/java/com/example/OrderService.java 只處理這個檔案
-```
-
-這個指令從遠端的預設分支開始做，還沒推送的修改不會算進去。
-
-## 限制
-
-- **合併前一定要有人看。** 程式能檢查測試有沒有執行、抓不抓得到錯，無法判斷預期結果或 Javadoc 內容對不對。
-- **沒有測試的規則被改掉，不會發現。** 原因寫得敷衍也擋不住，要靠審 PR 的人。
-- **不是沙箱。** AI 寫的測試會用你的帳號執行，讀得到你的檔案，也能連網路。需要隔離時，請在沒有帳密的容器裡執行。
-- 只支援 Maven 和 Claude Code；Gradle 和 Ant 專案會直接停下。多模組專案可以用，但原始碼要在各模組的 `src/main/java`。
-- 專案要先能用 Maven 編譯，而且已經加入 JUnit。工具會在寫測試前試跑一次，跑不起來就說明原因並停下。
-- 測試框架支援 JUnit 4 和 JUnit 5 以上，不支援 TestNG 和 Spock。
-- 只寫單元測試。資料庫查詢這類要接外部系統才測得到的程式，需要另外寫整合測試。
-- 不支援自架的 Azure DevOps Server。
-
-## 更多說明
-
-[工具說明](.opencode/README.md)：更換模型、調整設定、在 CI 擋下不合格的測試、檢查規則，以及如何修改這些工具。
-
-## 附帶的範例專案
-
-`src/` 是用來試跑工具的 Spring Boot 訂單平台，包含報價、結帳、訂單放行和訂單狀態。使用 Java 17，用 `./mvnw spring-boot:run` 啟動，預設網址是 `http://localhost:8080`。
-
-規格如下，和程式衝突時以規格為準：
-
-- `docs/pricing-rules.md`：折扣計算與取位
-- `docs/order-placement-rules.md`：訂單放行、風險、庫存、付款與補償
-- `docs/order-lifecycle-rules.md`：訂單狀態轉移與付款期限
-- 公開 API 的 Javadoc：類別或方法特有的行為
-- Bean Validation 註記與 `src/main/resources/application.yml`：輸入限制與設定值
+See the [api-docs.yaml](/api-docs.yaml) file for a complete API definition.

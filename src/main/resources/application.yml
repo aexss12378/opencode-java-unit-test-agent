@@ -1,33 +1,28 @@
-spring:
-  application:
-    name: enterprise-order-platform
-  datasource:
-    url: jdbc:h2:mem:enterprise-orders;DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE
-    username: sa
-    password: ""
-  jpa:
-    open-in-view: false
-    hibernate:
-      ddl-auto: create-drop
-    properties:
-      hibernate:
-        jdbc:
-          time_zone: UTC
-
 server:
-  port: 8080
+    servlet:
+        context-path: /dddsample
 
-pricing:
-  standard-discount-percent: 10.00
-  vip-discount-percent: 15.00
-  tax-rate: 0.05
-  free-shipping-threshold: 500.00
-  standard-shipping-fee: 60.00
-  payment-window: PT30M
+logging:
+    level:
+        jdbc: debug
+        'se.citerus.dddsample': debug
 
-order-workflow:
-  manual-review-score: 60
-  rejection-score: 85
-  maximum-order-total: 250000.00
-  supported-currency: TWD
-  payment-authorization-window: PT20M
+uploadDirectory: /tmp/upload
+parseFailureDirectory: /tmp/failed
+
+brokerUrl: "vm://localhost?broker.persistent=false&broker.useJmx=false"
+
+spring:
+    dataSource:
+        url: jdbc:hsqldb:mem:dddsample
+        username: sa
+        password: ""
+
+jdbc:
+    datasource-proxy:
+        enabled: true
+        query:
+            logger-name: jdbc
+            enable-logging: true
+        multiline: false
+        include-parameter-values: true

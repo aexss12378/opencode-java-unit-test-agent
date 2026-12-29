@@ -30,6 +30,17 @@
           }
         ]
       }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/install_jdk17.sh\"",
+            "timeout": 300
+          }
+        ]
+      }
     ]
   }
 }

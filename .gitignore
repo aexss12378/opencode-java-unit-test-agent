@@ -1,9 +1,11 @@
-target/
-__pycache__/
+
+dddsample.iml
+.idea
+target
+/build/
+*~
+/.gradle/
 .DS_Store
 unit-test-worktrees/
 javadoc-worktrees/
-.venv/
-.mypy_cache/
-.ruff_cache/
-.pytest_cache/
+__pycache__/
