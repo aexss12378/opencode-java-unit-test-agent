@@ -174,7 +174,21 @@ def generated_by_lombok(mutation: Mutation, source: str) -> bool:
     return re.search(declaration, source) is None
 
 
+def returns_null_constant(line: str, source: str) -> bool:
+    """`return NONE;` 而 NONE 是值為 null 的常數時，改成回傳 null 和原本完全一樣。"""
+    returned = re.search(r"\breturn\s+(\w+)\s*;", line)
+    if returned is None:
+        return False
+    constant = rf"\bstatic\s+final\s[^;=(){{}}]*\b{returned.group(1)}\s*=\s*null\s*;"
+    return re.search(constant, source) is not None
+
+
 def ignored(mutation: Mutation, source: str) -> bool:
+    # 少算一個欄位的 hashCode 仍符合規定，只是比較容易碰撞，沒有測試該失敗。
+    if mutation.method == "hashCode":
+        return True
+    if mutation.description.startswith("replaced return value with null"):
+        return returns_null_constant(source.splitlines()[mutation.line - 1], source)
     called = mutation.description.partition(" call to ")[2]
     if called.startswith(IGNORED_CALLS):
         return True

@@ -1138,6 +1138,39 @@ class FooTest {
         self.assertNotIn("requireNonNull", str([item["mutated"] for item in survivors]))
         self.assertIn("removed call to java/util/Objects::equals", str(survivors))
 
+    def test_changes_without_a_wrong_result_are_not_reported(self) -> None:
+        source = """package example;
+
+public final class Foo {
+    private static final Thread NONE = null;
+    private static final Thread ONE = new Thread();
+    private int size;
+
+    public Foo(int size) { this.size = size; }
+
+    public Thread none() { return NONE; }
+
+    public Thread one() { return ONE; }
+
+    @Override
+    public int hashCode() { return size > 3 ? 31 * size : size; }
+}
+"""
+        test = """package example;
+
+import org.junit.jupiter.api.Test;
+
+class FooTest {
+    @Test
+    void runs() { new Foo(5).none(); new Foo(1).one(); new Foo(1).hashCode(); }
+}
+"""
+        with patch.dict(globals(), {"FOO": source}):
+            survivors = self.mutate(test).survivors
+        returned = [item["line"] for item in survivors if item["operator"] == "回傳值"]
+        self.assertEqual(returned, [12])
+        self.assertNotIn(15, {item["line"] for item in survivors})
+
     def test_array_size_is_mutated_only_when_written_in_the_source(self) -> None:
         source = """package example;
 
