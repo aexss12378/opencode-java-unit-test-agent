@@ -919,6 +919,50 @@ class FooTest {
             },
         )
 
+    def test_getters_and_field_comparisons_are_not_checked_for_states(self) -> None:
+        source = """package example;
+
+public final class Foo {
+    private final boolean open;
+
+    public Foo(boolean open) { this.open = open; }
+
+    public boolean open() { return open; }
+    public boolean isOpen() { return this.open; }
+    public String label() { return open ? "open" : "closed"; }
+    public boolean open(boolean other) { return open; }
+    public boolean sameValueAs(Foo other) { return other != null && open == other.open; }
+
+    @Override
+    public boolean equals(Object other) { return other instanceof Foo && sameValueAs((Foo) other); }
+
+    public boolean equals(Foo other) { return open; }
+
+    @Override
+    public int hashCode() { return open ? 1 : 0; }
+
+    @Override
+    public String toString() { return label(); }
+}
+"""
+        test = """package example;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+import org.junit.jupiter.api.Test;
+
+class FooTest {
+    @Test
+    void label() { assertEquals("open", new Foo(true).label()); }
+}
+"""
+        with patch.dict(globals(), {"FOO": source}):
+            methods = self.run_tool(recorded_combinations, test)
+        self.assertEqual(
+            [(method["method"], method["line"]) for method in methods],
+            [("label", 10), ("open", 11), ("equals", 17)],
+        )
+
     def lending(self, body: str) -> list[str]:
         source = """package example;
 

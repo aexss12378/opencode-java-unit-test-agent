@@ -1,7 +1,10 @@
 import com.sun.source.tree.BlockTree;
 import com.sun.source.tree.ClassTree;
 import com.sun.source.tree.CompilationUnitTree;
+import com.sun.source.tree.IdentifierTree;
 import com.sun.source.tree.LambdaExpressionTree;
+import com.sun.source.tree.MemberSelectTree;
+import com.sun.source.tree.MethodInvocationTree;
 import com.sun.source.tree.MethodTree;
 import com.sun.source.tree.ReturnTree;
 import com.sun.source.tree.Tree;
@@ -22,7 +25,9 @@ import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
@@ -278,6 +283,22 @@ public final class CombinationChecker {
 
         Trees trees = Trees.instance(task);
         SourcePositions positions = trees.getSourcePositions();
+        // equals 常把逐欄比對交給另一個方法，例如 sameValueAs；兩者一樣不核對。
+        Set<Element> comparisons = new HashSet<>();
+        for (TreePath path : written) {
+            if (path.getLeaf() instanceof MethodTree && isObjectMethod((MethodTree) path.getLeaf())
+                    && ((MethodTree) path.getLeaf()).getName().contentEquals("equals")) {
+                new TreePathScanner<Void, Void>() {
+                    @Override
+                    public Void visitMethodInvocation(MethodInvocationTree call, Void unused) {
+                        if (call.getMethodSelect() instanceof IdentifierTree && call.getArguments().size() == 1) {
+                            comparisons.add(trees.getElement(new TreePath(getCurrentPath(), call.getMethodSelect())));
+                        }
+                        return super.visitMethodInvocation(call, unused);
+                    }
+                }.scan(path, null);
+            }
+        }
         List<Method> methods = new ArrayList<>();
         for (TreePath path : written) {
             Element element = trees.getElement(path);
@@ -286,6 +307,10 @@ public final class CombinationChecker {
             }
             Tree tree = path.getLeaf();
             boolean isMethod = tree instanceof MethodTree;
+            if (isMethod && (isGetter((MethodTree) tree) || isObjectMethod((MethodTree) tree)
+                    || comparisons.contains(element))) {
+                continue;
+            }
             LambdaExpressionTree lambda =
                     isMethod ? null : (LambdaExpressionTree) ((VariableTree) tree).getInitializer();
             Tree body = isMethod ? ((MethodTree) tree).getBody() : lambda.getBody();
@@ -337,6 +362,30 @@ public final class CombinationChecker {
         }
         methods.sort((first, second) -> Integer.compare(first.bodyStart, second.bodyStart));
         return methods;
+    }
+
+    /**
+     * 只回傳欄位的方法沒有判斷：回傳值就是狀態本身，要求每種狀態配每種結果只會列出不可能的組合。
+     * 欄位的值由設定它的方法負責測試。
+     */
+    private static boolean isGetter(MethodTree method) {
+        if (!method.getParameters().isEmpty() || method.getBody().getStatements().size() != 1
+                || !(method.getBody().getStatements().get(0) instanceof ReturnTree)) {
+            return false;
+        }
+        Tree value = ((ReturnTree) method.getBody().getStatements().get(0)).getExpression();
+        return value instanceof IdentifierTree
+                || value instanceof MemberSelectTree
+                && ((MemberSelectTree) value).getExpression().toString().equals("this");
+    }
+
+    /** {@code equals}、{@code hashCode} 與 {@code toString} 逐欄比對或輸出，不是依狀態決定結果的規則。 */
+    private static boolean isObjectMethod(MethodTree method) {
+        String name = method.getName().toString();
+        int parameters = method.getParameters().size();
+        return parameters == 0 && (name.equals("hashCode") || name.equals("toString"))
+                || parameters == 1 && name.equals("equals")
+                && method.getParameters().get(0).getType().toString().matches("(java\\.lang\\.)?Object");
     }
 
     private static void addParameter(Method method, VariableTree parameter, TypeMirror type) {
