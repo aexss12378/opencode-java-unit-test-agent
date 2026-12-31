@@ -40,6 +40,7 @@ from maven_layout import (
 )
 from tree_sitter import Language, Node, Parser
 from read_unit_test_specs import forget_reading
+from submit_unit_test import publish_target
 from unit_test_plan import (
     BLOCKED,
     EXCLUDED,
@@ -60,6 +61,7 @@ from unit_test_plan import (
 )
 from unit_test_records import Inventory
 from unit_test_worktree import WorktreeError, content_hash
+from validate_unit_test import RequestError as TargetError
 
 BRANCH_PREFIX = "opencode/unit-test"
 # 一次列出的上限；其餘在這批決定後再盤點，避免清單太長而看漏。
@@ -593,7 +595,32 @@ def match_scope(
     return named, [t for t in packaged if t not in named]
 
 
+def check_latest(repo: Path) -> str:
+    """和遠端的實際版本比對。雲端對話可能還原到舊的快照，分支名稱對，內容卻是舊的。"""
+    try:
+        remote, branch = publish_target(repo)
+    except TargetError as exc:
+        return f"沒有核對：{exc}"
+    try:
+        answer = git(repo, "ls-remote", remote, f"refs/heads/{branch}")
+    except RequestError as exc:
+        return f"沒有核對，連不到遠端：{exc}"
+    latest = answer.partition("\t")[0]
+    if not latest:
+        return f"沒有核對：遠端沒有 {branch} 分支"
+    try:
+        # 本機沒有這個提交時也會失敗，同樣代表不是最新版。
+        git(repo, "merge-base", "--is-ancestor", latest, "HEAD")
+    except RequestError as exc:
+        raise RequestError(
+            f"程式不是最新版：遠端 {remote}/{branch} 是 {latest[:7]}，"
+            f"目前是 {git(repo, 'rev-parse', '--short=7', 'HEAD')}。請先更新再重新執行"
+        ) from exc
+    return f"已包含 {remote}/{branch} 的最新提交 {latest[:7]}"
+
+
 def rank(repo: Path, request: dict[str, Any]) -> dict[str, Any]:
+    version = check_latest(repo)
     types = scan(repo)
     mark_test_branches(repo, types)
     types.sort(key=lambda t: (-t.score, t.name))
@@ -651,6 +678,7 @@ def rank(repo: Path, request: dict[str, Any]) -> dict[str, Any]:
     covered = [n for n, state in states.items() if state.status in (TESTED, ON_BRANCH)]
     return {
         "status": "ranked",
+        "version": version,
         "scanned": len(types),
         "in_scope": len(in_scope),
         "to_decide": groups,

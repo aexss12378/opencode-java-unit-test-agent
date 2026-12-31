@@ -39,6 +39,8 @@ AI 說「寫好了」不算數，要通過程式檢查才會開 PR。`/unit-test
 /unit-test 只做 v1.2 之後改過的類別      v1.2 可換成任何 Git 標籤、提交或分支
 ```
 
+在 claude.ai 的專案討論串裡不能用 `/unit-test`，直接請 Claude「替 OrderPlacementService 補單元測試」就會走同樣的流程，不用另開對話。
+
 中途停止沒關係，再執行一次 `/unit-test` 會接著做。每個類別的進度，以及不測的理由，都在這份清單：
 
 ```bash

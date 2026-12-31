@@ -935,6 +935,19 @@ class PullRequestBodyTest(unittest.TestCase):
         self.assertNotIn("UT-002", decisions)
         self.assertIn("A × B 的組合沒有由工具核對（沒有這種參數）", body.split("## 5.")[1])
 
+    def test_impossible_states_do_not_need_a_decision(self) -> None:
+        report = self.report("Foo")
+        issue = {"kind": "cannot-test", "reason": "公開流程做不到", "rule": "status = UNKNOWN"}
+        report.validations[0]["rule_issues"] = [
+            {**issue, "rule_id": "S-07"},
+            {**issue, "rule_id": "C-02", "kind": "incorrect", "rule": "A × B"},
+        ]
+        body = pull_request_body([report], [], {}, 4, None)
+        decisions = body.split("## 2.")[0]
+        self.assertNotIn("UNKNOWN", decisions)
+        self.assertIn("A × B", decisions)
+        self.assertIn("status = UNKNOWN（AI 說測不到：公開流程做不到）", body.split("## 5.")[1])
+
     def test_text_from_the_model_cannot_change_the_page(self) -> None:
         self.assertEqual(
             plain("a | b\n<img> ![x](y) @team #12 `List<T>`"),

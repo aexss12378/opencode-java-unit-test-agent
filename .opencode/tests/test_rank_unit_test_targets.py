@@ -272,3 +272,26 @@ def test_sample_project_ranks_core_rules_first() -> None:
     ]
     policy = next(t for t in types if t.simple_name == "OrderLifecyclePolicy")
     assert "docs/order-lifecycle-rules.md" in policy.specs
+
+
+def test_stale_checkout_is_refused(tmp_path: Path) -> None:
+    """雲端對話可能還原到舊快照：分支名稱對，內容卻少了遠端的新提交。"""
+    remote, repo, other = tmp_path / "remote.git", tmp_path / "repo", tmp_path / "other"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(remote)], check=True)
+    subprocess.run(["git", "clone", "-q", str(remote), str(repo)], check=True, capture_output=True)
+    git(repo, "checkout", "-q", "-B", "main")
+    commit(repo)
+    git(repo, "push", "-q", "-u", "origin", "main")
+    assert "已包含 origin/main" in tool.check_latest(repo)
+    commit(repo)
+    assert "已包含 origin/main" in tool.check_latest(repo)
+
+    subprocess.run(["git", "clone", "-q", str(remote), str(other)], check=True)
+    (other / "new.txt").write_text("new", encoding="utf-8")
+    commit(other)
+    git(other, "push", "-q")
+    with pytest.raises(tool.RequestError, match="不是最新版"):
+        tool.check_latest(repo)
+
+    git(repo, "remote", "set-url", "origin", str(tmp_path / "missing"))
+    assert "沒有核對" in tool.check_latest(repo)
