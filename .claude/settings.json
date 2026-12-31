@@ -38,6 +38,11 @@
             "type": "command",
             "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/install_jdk17.sh\"",
             "timeout": 300
+          },
+          {
+            "type": "command",
+            "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/prepare_maven.sh\"",
+            "timeout": 300
           }
         ]
       }
