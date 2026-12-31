@@ -118,12 +118,27 @@ def validation_status(report: ClassReport) -> str:
     return f"驗證 {len(report.validations)} 次，最後結果：{STATUS_TEXT[report.latest['status']]}"
 
 
+def unreachable(issue: DescribedRuleIssue) -> bool:
+    """工具列出的組合與物件狀態多半不可能發生，不需要工程師決定；任務單的規則才需要。"""
+    return issue["kind"] == "cannot-test" and not issue["rule_id"].startswith("R-")
+
+
 def rule_issue_lines(reports: list[ClassReport]) -> list[str]:
     return [
         f"- **{report.name}** 的規則「{plain(issue['rule'] or issue['rule_id'])}」："
         f"{ISSUE_TEXT[issue['kind']]}，理由是「{plain(issue['reason'])}」"
         for report in reports
         for issue in report.rule_issues
+        if not unreachable(issue)
+    ]
+
+
+def unreachable_lines(reports: list[ClassReport]) -> list[str]:
+    return [
+        f"- {report.name}：{plain(issue['rule'] or issue['rule_id'])}（AI 說測不到：{plain(issue['reason'])}）"
+        for report in reports
+        for issue in report.rule_issues
+        if unreachable(issue)
     ]
 
 
@@ -242,7 +257,7 @@ def untested_lines(reports: list[ClassReport]) -> list[str]:
         if report.submission
         for item in report.submission["untested"]
     ]
-    return lines + unchecked_combination_lines(reports) or ["無"]
+    return lines + unreachable_lines(reports) + unchecked_combination_lines(reports) or ["無"]
 
 
 def mutation_lines(included: list[ClassReport], excluded: list[ClassReport]) -> list[str]:
