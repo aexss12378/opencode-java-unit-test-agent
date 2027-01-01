@@ -325,26 +325,6 @@ async def read_unit_test_brief(
 
 
 @server.tool(structured_output=False)
-async def read_unit_test_context(
-    target_class: TargetClass,
-    worktree: Worktree,
-    omitted: Annotated[
-        str,
-        Field(
-            max_length=500,
-            description="選填。要補讀的內容：`類別全名#方法名稱` 或 `類別全名`",
-        ),
-    ] = "",
-) -> str:
-    """讀取受測類別全文，以及相依類別中寫測試會用到的部分；加上 omitted 可補讀被省略的內容。"""
-    result = await run_backend(
-        "read_unit_test_context.py",
-        {"target_class": target_class, "worktree": worktree, "omitted": omitted},
-    )
-    return str(json.loads(result).get("context", result))
-
-
-@server.tool(structured_output=False)
 async def validate_unit_test(
     target_class: TargetClass,
     worktree: Worktree,

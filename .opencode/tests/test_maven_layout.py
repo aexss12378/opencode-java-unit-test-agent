@@ -25,7 +25,6 @@ from maven_layout import (
     unsupported_modules,
 )
 from rank_unit_test_targets import EXCLUDED_DUPLICATE, EXCLUDED_NOT_MAVEN, RequestError, rank, scan
-from read_unit_test_context import build_context, Project
 from validate_unit_test import Target, unexpected_changes
 
 LOGIC = "int run(int x) { if (x > 1) { return x + 1; } return x; }"
@@ -87,17 +86,6 @@ def test_gradle_project_is_refused(tmp_path: Path) -> None:
     write(tmp_path / "src/main/java/app/A.java", f"package app;\nclass A {{ {LOGIC} }}\n")
     with pytest.raises(RequestError, match="使用 Gradle 建置；目前只支援 Maven"):
         rank(tmp_path, {})
-
-
-def test_context_prefers_the_module_of_the_target(repo: Path) -> None:
-    write(repo / "group/web/src/main/java/app/Web.java", "package app;\nclass Web { Rate rate; Core core; }\n")
-    write(repo / "core/src/main/java/app/Rate.java", "package app;\nclass Rate { int wrong; }\n")
-    write(repo / "group/web/src/main/java/app/Rate.java", "package app;\nclass Rate { int right; }\n")
-    project = Project(repo, find_module(repo, "app.Web"))
-    context = build_context(project, project.load("app.Web"), "compact")
-    assert "int right" in context and "int wrong" not in context
-    # 其他模組的相依類別也讀得到。
-    assert "相依類別 app.Core" in context
 
 
 @pytest.mark.parametrize(

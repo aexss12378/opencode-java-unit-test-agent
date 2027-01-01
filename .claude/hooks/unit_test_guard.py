@@ -25,7 +25,6 @@ COORDINATION_TOOLS = {
 }
 WORKER_TOOLS = {
     f"{MCP_PREFIX}read_unit_test_brief",
-    f"{MCP_PREFIX}read_unit_test_context",
     f"{MCP_PREFIX}validate_unit_test",
     f"{MCP_PREFIX}submit_unit_test",
 }
@@ -35,7 +34,6 @@ ASKING_TOOLS = {
     f"{MCP_PREFIX}find_rule_changes": "unit-test-why",
     f"{MCP_PREFIX}record_rule_change": "unit-test-why",
 }
-SOURCE_PATH = re.compile(r"(?:.+/)?src/main/java/.+")
 TEST_PATH = re.compile(r"unit-test-worktrees/[^/]+/(?:(?!src/)[^/]+/)*src/test/.+")
 
 
@@ -84,10 +82,6 @@ def decide(data: dict[str, Any], root: Path) -> tuple[str, str] | None:
                 return "deny", "不得直接修改 .git 裡的紀錄。"
         return None
 
-    if tool == "Read":
-        path = relative_path(root, cwd, arguments["file_path"])
-        if path and SOURCE_PATH.fullmatch(path):
-            return "deny", "正式原始碼請改用 read_unit_test_context 讀取。"
     if tool in ("Read", "Glob", "Grep"):
         return decide_read(tool, arguments, root, cwd)
     if tool in ("Edit", "Write"):

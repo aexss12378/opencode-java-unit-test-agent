@@ -70,7 +70,6 @@ GUIDE = """# 用檔案代替工具
 | 原本的工具 | 改成 |
 |---|---|
 | `read_unit_test_brief` | 依序讀 `brief-1.json` 到 `brief-{batches}.json`；每讀一批就先寫完那批的案例 |
-| `read_unit_test_context` | 讀 `context.txt`；要補讀被省略的內容時，把需要的一次列完，寫 `context.json`：`{{"omitted": ["類別全名", "類別全名#方法名稱"]}}` |
 | `validate_unit_test` | 寫 `validate.json`：`{{"test_cases": [...], "rule_issues": []}}` |
 | `submit_unit_test` | 寫 `submit.json`：`{{"outcome": "passed", "decisions": [], "rules": [], "assumptions": [], "untested": [], "blocked_reason": null, "survivors": []}}` |
 
@@ -121,7 +120,7 @@ def write_json(path: Path, value: Any) -> None:
 
 
 def write_packet(repo: Path, relative: str, target_class: str) -> str:
-    """把任務單和程式內容寫成檔案，回傳派工用的提示詞。退回重做時會覆寫成新的內容。"""
+    """把任務單寫成檔案，回傳派工用的提示詞。退回重做時會覆寫成新的內容。"""
     folder = exchange_folder(resolve_worktree(repo, relative))
     folder.mkdir(exist_ok=True)
     target = {"target_class": target_class, "worktree": relative}
@@ -133,7 +132,6 @@ def write_packet(repo: Path, relative: str, target_class: str) -> str:
         batches = brief["batches"]
         write_json(folder / f"brief-{number}.json", brief)
         number += 1
-    (folder / "context.txt").write_text(call("read_unit_test_context", target), encoding="utf-8")
     location = folder.relative_to(repo).as_posix()
     (folder / "guide.md").write_text(
         GUIDE.format(folder=location, batches=batches), encoding="utf-8"
@@ -160,7 +158,6 @@ def requested(folder: Path, test: Path) -> tuple[str, Path] | None:
     """回傳上次結果之後最新的請求。只改測試檔、沒改 validate.json，也算要重新驗證。"""
     validate = folder / "validate.json"
     requests = [
-        (modified(folder / "context.json"), "read_unit_test_context", folder / "context.json"),
         (modified(folder / "submit.json"), "submit_unit_test", folder / "submit.json"),
     ]
     if validate.is_file():
@@ -207,20 +204,11 @@ def run_round(repo: Path, relative: str) -> dict[str, Any]:
     tool, path = found
     try:
         request = {**read_request(path), "target_class": name, "worktree": relative}
-        omitted = request.get("omitted")
-        if tool == "read_unit_test_context" and isinstance(omitted, list):
-            # 每補讀一次就要多一個回合，所以檔案方式可以一次列出多項。
-            text = "\n\n".join(call(tool, {**request, "omitted": item}) for item in omitted)
-        else:
-            text = call(tool, request)
+        text = call(tool, request)
     except (ExchangeError, ToolError) as exc:
         write_json(response, {"status": "invalid-request", "file": path.name, "message": str(exc)})
         return {"status": "invalid-request", "next": "continue", "prompt": reply}
 
-    if tool == "read_unit_test_context":
-        path.unlink()
-        write_json(response, {"status": "context", "context": text})
-        return {"status": "context", "next": "continue", "prompt": reply}
     response.write_text(text, encoding="utf-8")
     result = json.loads(text)
     status = str(result["status"])

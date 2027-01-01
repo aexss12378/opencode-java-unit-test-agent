@@ -37,7 +37,6 @@
 | `UNIT_TEST_MAX_CLASSES_PER_PR` | 一個 PR 最多幾個類別 | `10` |
 | `UNIT_TEST_ENV_PASSTHROUGH` | 額外傳給測試的環境變數，用逗號分隔；測試程式讀得到內容 | 無 |
 | `UNIT_TEST_BRIEF` | 設為 `off` 時，子代理只拿到規格檔位置，拿不到規則清單 | 開啟 |
-| `UNIT_TEST_CONTEXT` | 設為 `full` 時，相依類別也給完整原始碼 | `compact` |
 | `UNIT_TEST_FEEDBACK` | 設為 `full` 時，錯誤訊息不精簡 | 精簡 |
 
 最後三項用來比較各種做法的效果，平常不用改。
@@ -83,7 +82,7 @@
 - **多模組**：找出受測類別所在的模組，從最上層連同相依的模組一起編譯，只執行候選測試。多個模組有同名類別時不處理。
 - **`pom.xml` 不在根目錄**，或沒有 `mvnw`：改用本機的 `mvn`。
 - **設定成略過測試、忽略測試失敗，或寫死 `argLine`**：只在驗證時改掉。
-- **原始碼不是 UTF-8**，例如 Big5：依 `pom.xml` 宣告的編碼讀取。測試檔裡的中文要寫成 `\uXXXX`，否則編譯後會變亂碼，工具會擋下。
+- **原始碼不是 UTF-8**，例如 Big5：依 `pom.xml` 宣告的編碼轉成 UTF-8 副本（`unit-test-worktrees/<名稱>.utf8/`）給子代理讀。測試檔裡的中文要寫成 `\uXXXX`，否則編譯後會變亂碼，工具會擋下。
 
 `pom.xml` 的調整只存在驗證期間：單一模組寫在暫存檔；多模組直接改工作樹裡的檔案，跑完立刻還原。
 
@@ -370,7 +369,6 @@ git -C unit-test-worktrees/<名稱> rev-parse --absolute-git-dir
 | --- | --- |
 | `opencode-unit-test-validations.jsonl` | 每次驗證的狀態、耗時、覆蓋率與突變測試結果 |
 | `opencode-unit-test-output/<序號>/` | 當時的測試檔、完整結果與 Surefire 報告；Maven 失敗時另有 `maven.log` |
-| `opencode-unit-test-context.jsonl` | 子代理讀了哪些原始碼、省略了什麼 |
 
 ## 修改這些工具時
 

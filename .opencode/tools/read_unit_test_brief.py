@@ -11,7 +11,7 @@ from typing import Any
 from maven_layout import find_module, source_path, candidate_file
 from unit_test_brief import brief_batch, read_brief
 from unit_test_survivors import REJECTED, reviewed
-from unit_test_worktree import WorktreeError, read_submission, resolve_worktree
+from unit_test_worktree import WorktreeError, read_submission, resolve_worktree, utf8_copies
 
 
 def read(repo: Path, data: dict[str, Any]) -> dict[str, Any]:
@@ -26,6 +26,9 @@ def read(repo: Path, data: dict[str, Any]) -> dict[str, Any]:
         module = find_module(worktree, name)
         result["source_file"] = source_path(worktree, name).as_posix()
         result["test_file"] = candidate_file(module, name).as_posix()
+        copies = utf8_copies(worktree)
+        if copies.is_dir():
+            result["utf8_sources"] = copies.relative_to(repo).as_posix()
     if data["batch"] == 1 and submission and submission["outcome"] == "passed":
         returned = [
             {name: item[name] for name in ("line", "original", "mutated", "reason")}

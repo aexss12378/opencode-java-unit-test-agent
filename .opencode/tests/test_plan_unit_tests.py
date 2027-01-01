@@ -168,6 +168,7 @@ def test_brief_is_numbered_stored_and_served_in_batches(repo: Path) -> None:
     assert first["batches"] == 2
     assert first["specs"] == ["docs/rules.md"]
     assert first["unclear"] == ["上限是否含稅"]
+    assert "utf8_sources" not in first
     second = read(repo, {**request, "batch": 2})
     assert second["rules"] == [{**data["rules"][5], "id": "R-06", "basis": "spec"}]
     with pytest.raises(ValueError, match="1 到 2"):
@@ -212,6 +213,22 @@ def test_brief_with_invented_references_is_rejected(
         prepare(repo, [{"target_class": A, "brief": brief(A, **changes)}])
     assert not (repo / "unit-test-worktrees").exists()
     assert status(repo, A) == PENDING
+
+
+def test_sources_that_are_not_utf8_get_a_readable_copy(repo: Path) -> None:
+    source = 'class A {\n    String run() { return "許功蓋"; }\n}\n'
+    (repo / source_path(A)).write_text(source, encoding="big5")
+    git(repo, "commit", "-qam", "big5")
+    skip_probe(repo)
+    plan_classes(repo, A, B)
+    worktrees = prepare(repo, workspace_targets(A, B)["targets"])["worktrees"]
+    for name, item in zip((A, B), worktrees, strict=True):
+        first = read(repo, {"target_class": name, "worktree": item["worktree"], "batch": 1})
+        copies = repo / first["utf8_sources"]
+        # 只複製需要轉換的檔案，原始檔不動。
+        assert [path.relative_to(copies).as_posix() for path in copies.rglob("*.java")] == [source_path(A)]
+        assert (copies / source_path(A)).read_text("utf-8") == source
+        assert git(repo / item["worktree"], "status", "--porcelain") == ""
 
 
 def test_brief_can_be_switched_off_for_comparison(
