@@ -11,25 +11,36 @@
 - `run <工具>`：協調用的工具，參數從標準輸入讀 JSON，格式檢查和 MCP 相同。
 - `round <worktree>`：子代理只能讀寫檔案，不能執行指令。它把請求寫成檔案後結束回合，
   由這個指令代為執行驗證或提交，再把結果寫回檔案。
+- `ask`、`answer`：沒有表單時，先登記規格問題，等本人在討論串回答後再寫進規格。
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import json
 import os
+import re
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from maven_layout import candidate_file, find_module
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp_backend import project_root
 from submit_unit_test import git
 from unit_test_brief import read_brief
-from unit_test_mcp import server
-from unit_test_worktree import WorktreeError, resolve_worktree
+from unit_test_mcp import Question, server
+from unit_test_spec import (
+    OWN_ANSWER,
+    SpecQuestion,
+    choices,
+    question_problems,
+    question_text,
+    save_answer,
+)
+from unit_test_worktree import WorktreeError, git_directory, resolve_worktree
 from validate_unit_test import RequestError
 
 COORDINATION_TOOLS = (
@@ -230,12 +241,61 @@ def run_round(repo: Path, relative: str) -> dict[str, Any]:
     }
 
 
+def question_file(repo: Path, number: str) -> Path:
+    return git_directory(repo) / "opencode-spec-questions" / f"{number}.json"
+
+
+def ask(repo: Path, request: dict[str, Any]) -> dict[str, Any]:
+    """檢查題目並存起來；回答時用的是這份，AI 事後改不了題目或選項。"""
+    question = cast(SpecQuestion, Question.model_validate(request).model_dump())
+    if problems := question_problems(repo, question):
+        raise RequestError(f"題目有誤，還不能問：{'；'.join(problems)}")
+    text = json.dumps(question, ensure_ascii=False, sort_keys=True)
+    number = hashlib.sha256(text.encode()).hexdigest()[:8]
+    path = question_file(repo, number)
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return {
+        "status": "waiting-for-answer",
+        "question": number,
+        "text": question_text(question, 0).replace("（最後一題）", ""),
+        "choices": dict(enumerate(choices(question), start=1)),
+    }
+
+
+def answer(repo: Path, number: str, choice: int, own: str, message: str) -> dict[str, Any]:
+    if not re.fullmatch(r"cmsg_[A-Za-z0-9]+", message):
+        raise RequestError("message 必須是本人回答的那則訊息編號，例如 cmsg_01Abc")
+    path = question_file(repo, number)
+    if not re.fullmatch(r"[0-9a-f]{8}", number) or not path.is_file():
+        raise RequestError(f"沒有等待回答的題目：{number}")
+    question = cast(SpecQuestion, json.loads(path.read_text(encoding="utf-8")))
+    # 等回答的期間程式或規格可能改過。
+    if problems := question_problems(repo, question):
+        raise RequestError(f"題目已經過時，請重新提問：{'；'.join(problems)}")
+    options = choices(question)
+    if not 1 <= choice <= len(options):
+        raise RequestError(f"choice 必須是 1 到 {len(options)}")
+    if own and options[choice - 1] != OWN_ANSWER:
+        raise RequestError(f"只有選「{OWN_ANSWER}」才能填 own")
+    result = save_answer(repo, question, options[choice - 1], own, message)
+    if result["status"] != "own-answer-empty":
+        path.unlink()
+    return dict(result)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("run").add_argument("tool", choices=COORDINATION_TOOLS)
     commands.add_parser("round").add_argument("worktree")
     commands.add_parser("packet").add_argument("worktree")
+    commands.add_parser("ask")
+    reply = commands.add_parser("answer")
+    reply.add_argument("question")
+    reply.add_argument("--choice", type=int, required=True)
+    reply.add_argument("--own", default="", help="本人自己寫的結果，照抄原文")
+    reply.add_argument("--message", required=True, help="本人回答的那則訊息編號")
     args = parser.parse_args()
     repo = project_root()
     use_cloud_mirror()
@@ -244,6 +304,10 @@ def main() -> int:
             result = run_tool(repo, args.tool, json.loads(sys.stdin.read() or "{}"))
         elif args.command == "round":
             result = run_round(repo, args.worktree)
+        elif args.command == "ask":
+            result = ask(repo, json.loads(sys.stdin.read() or "{}"))
+        elif args.command == "answer":
+            result = answer(repo, args.question, args.choice, args.own, args.message)
         else:
             brief = read_brief(resolve_worktree(repo, args.worktree))
             if brief is None:

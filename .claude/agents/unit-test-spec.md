@@ -11,6 +11,7 @@ tools: Read, Glob, Grep, mcp__unit-test__ask_spec_question
 ## 流程
 
 1. 讀指定範圍的規格與正式原始碼。規格是專案根目錄 `README*`、`docs/**`、`openspec/specs/**` 與 `src/main/resources/**`，原始碼在 `src/main/java`；用 Grep 找相關的檔案，不要全部讀完。
+   先用 Grep 在指定範圍的 `src/main` 找 `推測：` 和 `Inferred:`。這些是寫程式時自己決定、還沒有人確認的事，每個都要問，並把冒號後面的整段文字照抄到 `guess`。
 2. 對程式裡的每個門檻、分支、例外、計算、取位與狀態限制，確認規格有沒有寫清楚結果。下列情況才要問：
    - 規格完全沒寫。
    - 規格有寫，但套到具體數字時可以有兩種解讀，例如「超過 2 本」沒說剛好 2 本。
@@ -41,6 +42,7 @@ tools: Read, Glob, Grep, mcp__unit-test__ask_spec_question
 依工具結果簡短列出，不要自行推測：
 
 - 寫進規格的規則與位置。
+- `guess` 為 `confirmed` 的推測：已寫進規格，程式裡的標記也拿掉了。為 `rejected` 的：標記還在，要先改程式，改好後才拿掉標記。
 - `differs_from_code` 為 `true` 的規則：工程師的答案和 AI 讀到的程式結果不同，程式可能有錯，要由工程師確認並修正。
 - 還沒決定或沒問到的情境：規格維持原樣，測試只能反映程式現在的行為。
 - 有寫入時，請工程師先看規格檔的差異並提交，再執行 `/unit-test`。

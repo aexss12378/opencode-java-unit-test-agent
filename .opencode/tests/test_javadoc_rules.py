@@ -55,7 +55,7 @@ public class Loan {
 def question(method: str, given: str) -> SpecQuestion:
     return {
         "capability": "loan", "topic": "借書", "given": given, "when": "借書",
-        "outcomes": ["拒絕", "允許"], "current": "拒絕", "code": f"{PATH}#{method}", "gap": "沒寫",
+        "outcomes": ["拒絕", "允許"], "current": "拒絕", "code": f"{PATH}#{method}", "gap": "沒寫", "guess": "",
     }
 
 

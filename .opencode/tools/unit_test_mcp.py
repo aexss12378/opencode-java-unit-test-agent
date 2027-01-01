@@ -222,6 +222,11 @@ class Question(Input):
     gap: ShortText = Field(
         description="規格現在怎麼寫、缺了什麼，例如：只寫「逾期太多不能預約」，沒寫幾本算太多"
     )
+    guess: str = Field(
+        default="",
+        max_length=1000,
+        description="這題要確認程式裡的哪個推測標記：照抄「推測：」後面的整段文字；沒有標記就省略",
+    )
 
 
 class SpecAnswer(BaseModel):
