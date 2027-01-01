@@ -88,7 +88,6 @@ class MissingCombination(TypedDict):
     total: int
     missing_count: int
     missing: list[str]
-    omitted_lines: NotRequired[int]
 
 
 class Combinations(TypedDict):

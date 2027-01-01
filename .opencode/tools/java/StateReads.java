@@ -34,6 +34,10 @@ final class StateReads {
     /** 這些第三方方法與集合會呼叫元素的 {@code compareTo} 或比較器。 */
     private static final Pattern SORTS = Pattern.compile("sort.*|min|max|natural.*|reverse.*|comparing.*|thenComparing.*|compareTo");
     private static final Pattern SORTED_TYPES = Pattern.compile("java/util/(.*/)?(Tree|Priority|ConcurrentSkip).*");
+    /** 只收、只回傳基本型別與字串的靜態方法，例如讀設定；拿不到受測的物件，讀到的都是別的物件。 */
+    private static final Pattern PLAIN = Pattern.compile(
+            "[^(]+\\((\\[*([BCDFIJSZ]|Ljava/lang/(String|Boolean|Character|Number|Byte|Short|Integer|Long|Float|Double);))*\\)"
+            + "\\[*([BCDFIJSZV]|Ljava/lang/(String|Boolean|Character|Number|Byte|Short|Integer|Long|Float|Double);)");
     private static final String COMPARE_TO = "compareTo(Ljava/lang/Object;)I";
     private static final String COMPARE = "compare(Ljava/lang/Object;Ljava/lang/Object;)I";
     private static final Set<String> OBJECT_METHODS = new HashSet<>(Arrays.asList(
@@ -118,6 +122,8 @@ final class StateReads {
                 }
             }
         }
+        // String::isEmpty 這種方法參照指向專案以外的程式，沒有類別檔可以追。
+        stored.removeIf(item -> !types.containsKey(item.owner));
         types.forEach((name, type) -> type.methods.keySet().forEach(
                 method -> declaring.computeIfAbsent(method, key -> new ArrayList<>()).add(name)));
         types.forEach((name, type) -> ancestors(name).stream()
@@ -176,7 +182,8 @@ final class StateReads {
         Deque<String[]> pending = new ArrayDeque<>();
         for (String signature : types.get(start).methods.keySet()) {
             String name = signature.substring(0, signature.indexOf('('));
-            if (method == null || name.equals(method)) {
+            // toString 這類方法常把整個物件印出來，不代表類別的規則在意那些狀態。
+            if (method == null ? !OBJECT_METHODS.contains(signature) : name.equals(method)) {
                 pending.add(new String[] {receiver, start, signature});
             }
         }
@@ -191,6 +198,11 @@ final class StateReads {
                     continue;
                 }
                 Code code = types.get(next[1]).methods.get(next[2]);
+                // 建立例外只是組錯誤訊息，不影響規則；有些專案會因此讀到設定與資料庫，牽連整個專案。
+                if (isException(next[1]) && next[2].startsWith("<")
+                        || code.isStatic && !next[1].equals(start) && PLAIN.matcher(next[2]).matches()) {
+                    continue;
+                }
                 mention(known, next[2] + code.signature);
                 mentionAll(mentioned, next[2] + code.signature);
                 for (String[] reference : code.references) {
@@ -354,6 +366,10 @@ final class StateReads {
             ancestors.put(type, found);
         }
         return found;
+    }
+
+    private boolean isException(String type) {
+        return ancestors(type).stream().anyMatch(name -> name.matches("java/.*(Exception|Error|Throwable)"));
     }
 
     private boolean subtype(String type, String ancestor) {

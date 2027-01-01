@@ -27,7 +27,6 @@ from unit_test_records import (
 
 # 超過這個數量就不強制測完，改列入 PR 說明。
 MAXIMUM_COMBINATIONS = 200
-MAXIMUM_MISSING_LINES = 10
 
 
 def brief_rules(brief: Brief | None) -> dict[str, BriefRule]:
@@ -279,15 +278,8 @@ def release(
 
 
 def missing_item(name: str, total: int, count: int, lines: list[str]) -> MissingCombination:
-    item: MissingCombination = {
-        "name": name,
-        "total": total,
-        "missing_count": count,
-        "missing": lines[:MAXIMUM_MISSING_LINES],
-    }
-    if len(lines) > MAXIMUM_MISSING_LINES:
-        item["omitted_lines"] = len(lines) - MAXIMUM_MISSING_LINES
-    return item
+    # 每一行都要補測或說明，少列會多花驗證次數。
+    return {"name": name, "total": total, "missing_count": count, "missing": lines}
 
 
 def check_combinations(
