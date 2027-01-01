@@ -7,6 +7,7 @@ import json
 import re
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
 
@@ -36,6 +37,7 @@ from unit_test_survivors import (
     explanation_problems,
     reviewed,
 )
+from unit_test_unrelated import generate, generated_names
 from validate_unit_test import (
     RequestError,
     Target,
@@ -238,7 +240,8 @@ def report_problems(
         linked = {name for names in rule_tests.values() for name in names}
         listed = {name for item in entries for name in item["tests"]}
         reports = surefire_summary(target.project, target.candidate_class)["reports"]
-        executed = executed_methods(target.project, reports)
+        content = (target.worktree / target.test_file).read_text(encoding="utf-8")
+        executed = executed_methods(target.project, reports) - generated_names(content)
     problems += filter(
         None, (location_problem(target.worktree, place) for place in dict.fromkeys(locations))
     )
@@ -385,6 +388,13 @@ def submit(target: Target, data: dict[str, Any]) -> dict[str, Any]:
         "commit_sha": commit_candidate(target, amend=returned is not None),
         "static_analysis": static_analysis(target),
     }
+    try:
+        submission["unrelated_fields"] = generate(target)
+    except (RequestError, OSError, ValueError, ET.ParseError) as exc:
+        # 這是額外的測試，產生不出來不影響已經通過驗證的測試；原因會寫在 PR。
+        if cancelled():
+            raise
+        submission["unrelated_fields_problem"] = " ".join(str(exc).split())
     write_submission(target.worktree, submission)
     result = {
         "status": "test-committed",

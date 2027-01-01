@@ -37,7 +37,7 @@ from submit_unit_test import (
 )
 from unit_test_brief import read_brief
 from unit_test_groups import OTHER, group_by_feature, split
-from unit_test_marks import mark_tests
+from unit_test_marks import insert, mark_tests
 from unit_test_survivors import (
     REJECTED,
     commit_lines,
@@ -189,6 +189,19 @@ def run_group_tests(
     }
 
 
+def add_unrelated_tests(report: ClassReport, content: bytes, *, ascii_only: bool) -> bytes:
+    if report.unrelated_problem is None:
+        report.unrelated_problem = report.passed.get("unrelated_fields_problem")
+    generated = report.unrelated_fields
+    if generated is None:
+        return content
+    try:
+        return insert(content, f"{report.name}Test", generated, ascii_only=ascii_only)
+    except RequestError as exc:
+        report.unrelated_problem = str(exc)
+        return content
+
+
 def pick_commit(
     worktree: Path, report: ClassReport, module: PurePosixPath, java: JavaEnvironment
 ) -> None:
@@ -204,12 +217,14 @@ def pick_commit(
     path = candidate_file(module, report.target_class)
     file = worktree / path
     original = file.read_bytes()
+    ascii_only = python_codec(java.settings.source_encoding) != "utf-8"
     marked, report.unmarked = mark_tests(
         original,
         report.passed,
         report.suspect_tests,
-        ascii_only=python_codec(java.settings.source_encoding) != "utf-8",
+        ascii_only=ascii_only,
     )
+    marked = add_unrelated_tests(report, marked, ascii_only=ascii_only)
     if marked == original and not report.survivors:
         return
     file.write_bytes(marked)
@@ -254,7 +269,12 @@ def combine(worktree: Path, base_commit: str, included: list[ClassReport]) -> in
         if not failures:
             return tests
         for item in remaining:
-            item.excluded_reason = failures.get(item.target_class)
+            reason = failures.get(item.target_class)
+            if reason and item.unrelated_fields is not None:
+                # 先拿掉工具另外產生的測試再試一次，不要連累已經通過驗證的測試。
+                item.unrelated_problem = f"加上後沒有通過：{reason}"
+            else:
+                item.excluded_reason = reason
     return 0
 
 

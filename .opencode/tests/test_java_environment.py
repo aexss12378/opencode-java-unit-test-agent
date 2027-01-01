@@ -32,6 +32,7 @@ from java_environment import (
 from check_unit_test_pull_request import check_pull_request
 from prepare_unit_test_workspaces import prepare
 from unit_test_suspicions import analyze
+from unit_test_unrelated import block_text, generate
 from validate_unit_test import (
     child_environment,
     load_target,
@@ -311,8 +312,12 @@ def create_project(root: Path, version: int, junit4: bool = False) -> None:
     )
     write(
         root / "src/main/java/example/Fee.java",
-        "package example;\n\npublic class Fee {\n    public int total(int base) {\n"
+        "package example;\n\npublic class Fee extends Noted {\n    public int total(int base) {\n"
         f"        {EXPRESSIONS[version]}\n    }}\n}}\n",
+    )
+    write(
+        root / "src/main/java/example/Noted.java",
+        "package example;\n\nclass Noted {\n    String note;\n    void setNote(String value) { note = value; }\n}\n",
     )
     # 專案裡其他編譯不過的測試不能影響候選測試。
     write(root / "src/test/java/example/BrokenTest.java", "class BrokenTest { Missing missing; }\n")
@@ -397,10 +402,16 @@ class LtsProjectsTest(unittest.TestCase):
             )
             self.assertEqual(analysis, {"findings": [], "problem": None})
 
+            generated = generate(target)
+            self.assertEqual([test["fields"] for test in generated["tests"]], [["note"]])
+
             write(test_file, test_source.replace("ASSERTIONS", WEAK))
             self.assertEqual(validate(target, data)["status"], "mutation-survived")
 
+            # 產生的測試已用專案的 JDK 與 JUnit 執行過；這裡再確認加進測試檔後不違反測試規範。
             write(test_file, test_source.replace("ASSERTIONS", "Thread.sleep(1); " + STRONG))
+            content = test_file.read_text("utf-8").rstrip().removesuffix("}")
+            write(test_file, content + block_text(generated, ascii_only=False) + "}\n")
             result = validate(target, data)
             self.assertEqual(result["status"], "lint-failed", result)
             self.assertEqual([item["rule"] for item in result["lint_violations"]], ["ThreadSleep"])
