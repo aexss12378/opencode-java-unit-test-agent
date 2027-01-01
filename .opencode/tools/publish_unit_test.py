@@ -35,6 +35,7 @@ from submit_unit_test import (
     publish_target,
     passed_validation,
 )
+from unit_test_brief import read_brief
 from unit_test_groups import OTHER, group_by_feature, split
 from unit_test_marks import mark_tests
 from unit_test_survivors import (
@@ -108,6 +109,7 @@ def load_report(repo: Path, target_class: str, relative: str, base_commit: str) 
     try:
         worktree = resolve_worktree(repo, relative)
         report.validations = class_validations(worktree, target_class)
+        report.brief = read_brief(worktree)
         submission = report.submission = read_submission(worktree)
         if submission is None:
             report.excluded_reason = f"子代理沒有回報結果（{validation_status(report)}）"
@@ -205,6 +207,7 @@ def pick_commit(
     marked, report.unmarked = mark_tests(
         original,
         report.passed,
+        report.suspect_tests,
         ascii_only=python_codec(java.settings.source_encoding) != "utf-8",
     )
     if marked == original and not report.survivors:
@@ -433,7 +436,7 @@ def publish(repo: Path, run_id: str) -> dict[str, Any]:
         "decisions_without_pr": [
             {"target_class": item.target_class, **decision}
             for item in unreported.values()
-            for decision in item.decisions
+            for decision in item.decisions + item.suspicions
         ],
     }
 

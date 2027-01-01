@@ -150,6 +150,29 @@ class SkippedTarget(Input):
     reason: ShortText = Field(description="為什麼不需要單元測試")
 
 
+class CodeQuote(Input):
+    path: str = Field(
+        min_length=1, max_length=300, description="相對路徑，例如 src/main/java/example/Foo.java"
+    )
+    text: str = Field(
+        min_length=1,
+        max_length=200,
+        description="從檔案逐字照抄的程式、註解、名稱或訊息；在檔案裡只能出現一次，行號由工具查",
+    )
+
+
+class Suspicion(Input):
+    kind: Literal["inconsistent", "contradicts-text"] = Field(
+        description="inconsistent：同一條規則在兩處算法不同；contradicts-text：程式和註解、名稱或錯誤訊息矛盾"
+    )
+    example: ShortText = Field(
+        description="一組具體輸入，以及兩邊各自的結果，例如：剛好 10 本時，借書允許、續借拒絕"
+    )
+    quotes: list[CodeQuote] = Field(
+        min_length=2, max_length=4, description="互相矛盾的原文，至少一段來自受測類別"
+    )
+
+
 class BriefRule(Input):
     rule: ShortText = Field(description="一條要測的規則，寫出門檻值與預期結果")
     source: Location
@@ -160,6 +183,9 @@ class BriefRule(Input):
         default=[],
         max_length=4,
         description="要列完全部交叉組合的 enum 完整名稱，必須是受測方法直接接收的參數，可重複；沒有就省略",
+    )
+    suspicion: Suspicion | None = Field(
+        description="規格沒寫、只能照程式推測，而且程式自己前後矛盾時填寫；看過沒有矛盾，或規格有寫，就傳 null",
     )
 
 

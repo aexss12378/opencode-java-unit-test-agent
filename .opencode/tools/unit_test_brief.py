@@ -12,6 +12,7 @@ from typing import Any, Literal, cast
 
 from maven_layout import SOURCE_ROOT, class_path, is_source, source_modules
 from unit_test_records import Brief, BriefRule
+from unit_test_suspicions import check_suspicion
 from unit_test_worktree import brief_file, read_record, write_record
 
 BATCH_SIZE = 5
@@ -104,6 +105,8 @@ def build_brief(
             for name in combinations
             if not type_exists(repo, name)
         ]
+        suspicion, found = check_suspicion(repo, item.get("suspicion"), basis, target_class)
+        problems += found
         rules.append(
             {
                 "id": f"R-{number:02d}",
@@ -112,6 +115,7 @@ def build_brief(
                 "basis": basis,
                 "pitfall": item.get("pitfall"),
                 "combinations": combinations,
+                "suspicion": suspicion,
             }
         )
     if not rules:
@@ -144,7 +148,8 @@ def brief_batch(brief: Brief, number: int) -> dict[str, Any]:
         "batch": number,
         "batches": batches,
         "rules": [
-            {key: value for key, value in rule.items() if value}
+            # 子代理照現有程式寫測試；懷疑的理由是給工程師看的，給了反而會改寫預期結果。
+            {key: value for key, value in rule.items() if value and key != "suspicion"}
             for rule in rules[(number - 1) * BATCH_SIZE : number * BATCH_SIZE]
         ],
     }
