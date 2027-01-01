@@ -9,6 +9,7 @@ from datetime import date
 from pathlib import Path
 from typing import TypedDict, cast
 
+from answered_by import account, answer_record
 from check_rule_changes import ChangedRule, RuleChanges, record_file
 from submit_unit_test import git
 from unit_test_worktree import read_record
@@ -43,6 +44,8 @@ def selected_rules(repo: Path, draft: ReasonDraft) -> tuple[list[ChangedRule], l
         for item in rules
         if item["kind"] == "changed" and item["after"] == item["before"]
     ]
+    if account(repo) is None:
+        problems.append("不知道回答的人是誰，請先登入 Git 平台的指令工具，或設定 git config user.name")
     if not one_line(draft["reason"]):
         problems.append("reason 不得空白")
     return rules, problems
@@ -77,6 +80,7 @@ def write_reason(repo: Path, name: str, rules: list[ChangedRule], reason: str) -
     for item in rules:
         lines.append(f"- {change_line(item)}")
         lines.append(f"  測試：`{item['rule']}`")
+    lines += ["", f"確認原因的人：{answer_record(repo, account(repo) or '不明')}"]
     path = repo / folder / "proposal.md"
     path.parent.mkdir(parents=True)
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
