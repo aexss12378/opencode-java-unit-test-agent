@@ -39,6 +39,20 @@ ValidationStatus: TypeAlias = Literal[
 # 任務單
 
 
+class Quote(TypedDict):
+    # 工具核對過原文後填入的位置，格式是 `檔案:行號`。
+    location: str
+    text: str
+
+
+class Suspicion(TypedDict):
+    """協調代理認為程式可能有錯的理由；沒有規格可以確認，只供工程師判斷。"""
+
+    kind: Literal["inconsistent", "contradicts-text"]
+    example: str
+    quotes: list[Quote]
+
+
 class BriefRule(TypedDict):
     id: str
     rule: str
@@ -46,6 +60,8 @@ class BriefRule(TypedDict):
     basis: Literal["spec", "code"]
     pitfall: str | None
     combinations: list[str]
+    # 舊版紀錄沒有這一項。
+    suspicion: NotRequired[Suspicion | None]
 
 
 class Brief(TypedDict):
@@ -97,6 +113,15 @@ class Combinations(TypedDict):
     explained: NotRequired[dict[str, str]]
     # 只有 CI 會填：本機缺組合時直接不通過。
     missing: NotRequired[list[MissingCombination]]
+
+
+class Crash(TypedDict):
+    """測試通過，但受測類別漏出沒有人刻意丟出的例外。"""
+
+    exception: str
+    location: str
+    code: str
+    tests: list[str]
 
 
 class Survivor(TypedDict):
@@ -160,6 +185,7 @@ class Validation(TypedDict):
     rule_tests: NotRequired[dict[str, list[str]]]
     coverage: NotRequired[Coverage]
     combinations: NotRequired[Combinations]
+    crashes: NotRequired[list[Crash]]
     mutation: NotRequired[MutationSummary]
 
 
@@ -234,6 +260,7 @@ class ValidationRecord(TypedDict):
     line_coverage_percent: NotRequired[float]
     rule_tests: NotRequired[dict[str, list[str]]]
     combinations: NotRequired[Combinations]
+    crashes: NotRequired[list[Crash]]
     mutation: NotRequired[MutationSummary]
     mutation_survivors: NotRequired[list[Survivor]]
 
@@ -286,6 +313,20 @@ class SurvivorReview(TypedDict):
     verdicts: dict[str, Verdict]
 
 
+class Finding(TypedDict):
+    """SpotBugs 找到的一種問題；同一種寫在多行時合併。"""
+
+    pattern: str
+    message: str
+    locations: list[str]
+
+
+class StaticAnalysis(TypedDict):
+    findings: list[Finding]
+    # 沒有執行成功的原因；成功時是 None。
+    problem: str | None
+
+
 class BlockedSubmission(TypedDict):
     outcome: Literal["blocked"]
     decisions: list[Decision]
@@ -318,6 +359,8 @@ class PassedSubmission(TypedDict):
     # 產生失敗時只有原因；舊版紀錄兩個都沒有。
     unrelated_fields: NotRequired[UnrelatedFieldTests]
     unrelated_fields_problem: NotRequired[str]
+    # 舊版紀錄沒有這一項。
+    static_analysis: NotRequired[StaticAnalysis]
 
 
 Submission: TypeAlias = BlockedSubmission | PassedSubmission

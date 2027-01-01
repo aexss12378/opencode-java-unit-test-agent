@@ -60,6 +60,10 @@ jobs:
             ./mvnw -B -ntp -f .opencode/tools/javadoc/pom.xml -Dcheckstyle.version=$version \
               org.apache.maven.plugins:maven-dependency-plugin:3.1.2:build-classpath
           done
+      - name: 下載 SpotBugs
+        run: >-
+          ./mvnw -B -ntp -f .opencode/tools/spotbugs/pom.xml
+          org.apache.maven.plugins:maven-dependency-plugin:3.1.2:build-classpath
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         if: ${{ !cancelled() }}
         with:
@@ -102,7 +106,7 @@ jobs:
           mkdir -p cache-key/.mvn/wrapper
           sha256sum .opencode/tests/test_java_environment.py .opencode/tools/java_environment.py \
             .opencode/tools/unit_test_lint.py .opencode/tools/unit_test_mutation.py \
-            .opencode/tools/pit/pom.xml > cache-key/.mvn/wrapper/maven-wrapper.properties
+            .opencode/tools/unit_test_suspicions.py .opencode/tools/pit/pom.xml > cache-key/.mvn/wrapper/maven-wrapper.properties
           echo '${{ matrix.test }}' >> cache-key/.mvn/wrapper/maven-wrapper.properties
       # 最後安裝的 17 會成為 JAVA_HOME，確認工具會自己找到專案需要的版本。
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0

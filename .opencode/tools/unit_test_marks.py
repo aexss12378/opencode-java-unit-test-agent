@@ -24,11 +24,13 @@ LANGUAGE = Language(tree_sitter_java.language())
 class Marks(NamedTuple):
     inferred: str
     mixed: str
+    suspect: str
 
 
 CHINESE = Marks(
     "// 推測：規格沒寫，預期結果照寫測試當時的程式。失敗代表行為變了，請確認是改壞還是刻意修改。",
     "// 推測：部分預期結果規格沒寫，照寫測試當時的程式；其餘照規格。失敗時先核對規格，再判斷是違反規格還是行為變了。",
+    "// 推測：預期結果照寫測試當時的程式，但那段程式可能有錯，理由在加入這個測試的 PR。失敗可能代表錯誤已經修好。",
 )
 # 專案不是用 UTF-8 編譯時，測試檔只能有 ASCII 字元。
 ENGLISH = Marks(
@@ -36,6 +38,8 @@ ENGLISH = Marks(
     "A failure means behavior changed; check whether that was intended.",
     "// Inferred: partly from the code when this test was written, partly from the spec. "
     "On failure, check the spec first to tell a violation from a behavior change.",
+    "// Inferred: expected results follow the code when this test was written, but that code may be wrong; "
+    "see the pull request that added this test. A failure may mean it was fixed.",
 )
 OLD_MARKS = re.compile(
     "^[ \t]*(?:{})[ \t]*\r?\n".format("|".join(map(re.escape, (*CHINESE, *ENGLISH)))).encode(),
@@ -97,7 +101,7 @@ def insert(
 
 
 def mark_tests(
-    content: bytes, submission: PassedSubmission, *, ascii_only: bool
+    content: bytes, submission: PassedSubmission, suspects: set[str], *, ascii_only: bool
 ) -> tuple[bytes, list[str]]:
     """回傳加上標記的測試檔，以及找不到宣告而沒標到的測試方法。
 
@@ -106,10 +110,14 @@ def mark_tests(
     marks = ENGLISH if ascii_only else CHINESE
     content = OLD_MARKS.sub(b"", content)
     specified = {name for item in submission["rules"] for name in item["tests"]}
-    inferred = {name for item in submission["assumptions"] for name in item["tests"]}
+    inferred = {name for item in submission["assumptions"] for name in item["tests"]} | suspects
     tests = find_tests(content)
     places = {
-        start: marks.mixed if name in specified else marks.inferred
+        start: marks.suspect
+        if name in suspects
+        else marks.mixed
+        if name in specified
+        else marks.inferred
         for name in inferred
         for start in tests.get(name, [])
     }

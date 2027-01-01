@@ -836,7 +836,7 @@ class SubmitAndPublishTest(unittest.TestCase):
 class MarkTest(unittest.TestCase):
     def mark(self, content: str, rules: list[str], assumptions: list[str]) -> tuple[str, list[str]]:
         submission: dict = {"rules": [{"tests": rules}], "assumptions": [{"tests": assumptions}]}
-        marked, missing = mark_tests(content.encode(), submission, ascii_only=False)
+        marked, missing = mark_tests(content.encode(), submission, set(), ascii_only=False)
         return marked.decode(), missing
 
     def test_only_the_inferred_test_methods_are_marked(self) -> None:

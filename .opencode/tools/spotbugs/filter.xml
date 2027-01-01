@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+只留「結果很可能不是作者要的」，不留命名、封裝、效能與序列化這類寫法建議。
+2027-01-01 用 commons-lang 2.6、killbill-invoice 0.25.4、broadleaf-framework 3.1.15（共 1029 個類別）調整過。
+-->
+<FindBugsFilter>
+    <Match>
+        <And>
+            <Bug category="CORRECTNESS"/>
+            <!-- 欄位同名、把 protected 改成 public：是設計問題，不是算錯。 -->
+            <Not><Bug pattern="MF_CLASS_MASKS_FIELD,MF_METHOD_MASKS_FIELD,IAOM_DO_NOT_INCREASE_METHOD_ACCESSIBILITY"/></Not>
+        </And>
+    </Match>
+    <Match>
+        <!--
+        SpotBugs 歸在其他類別，但會直接算錯或判斷錯的寫法：
+        整數除法或乘法後才轉型、用 == 比較字串或包裝型別、switch 忘記 break 而蓋掉前一個結果、
+        兩個分支做同一件事、條件永遠成立或不成立、&& 寫成 &、少寫 if 內容。
+        不含 SF_SWITCH_FALLTHROUGH：上述套件報的 3 處都是刻意共用同一段。
+        -->
+        <Bug pattern="ICAST_IDIV_CAST_TO_DOUBLE,ICAST_INTEGER_MULTIPLY_CAST_TO_LONG,ES_COMPARING_STRINGS_WITH_EQ,ES_COMPARING_PARAMETER_STRING_WITH_EQ,RC_REF_COMPARISON_BAD_PRACTICE,RC_REF_COMPARISON_BAD_PRACTICE_BOOLEAN,SF_DEAD_STORE_DUE_TO_SWITCH_FALLTHROUGH,DB_DUPLICATE_BRANCHES,DB_DUPLICATE_SWITCH_CLAUSES,UC_USELESS_CONDITION,UC_USELESS_CONDITION_TYPE,UCF_USELESS_CONTROL_FLOW,UCF_USELESS_CONTROL_FLOW_NEXT_LINE,NS_NON_SHORT_CIRCUIT,NS_DANGEROUS_NON_SHORT_CIRCUIT,INT_VACUOUS_COMPARISON,INT_BAD_REM_BY_1,SA_LOCAL_SELF_ASSIGNMENT,IM_BAD_CHECK_FOR_ODD,IM_AVERAGE_COMPUTATION_COULD_OVERFLOW"/>
+    </Match>
+</FindBugsFilter>

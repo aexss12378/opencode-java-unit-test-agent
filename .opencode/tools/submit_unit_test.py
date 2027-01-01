@@ -25,10 +25,12 @@ from unit_test_records import (
     Assumption,
     Decision,
     PassedSubmission,
+    StaticAnalysis,
     TestedRule,
     ValidationRecord,
 )
 from unit_test_rules import brief_rules
+from unit_test_suspicions import analyze
 from unit_test_survivors import (
     REJECTED,
     explained,
@@ -40,11 +42,14 @@ from validate_unit_test import (
     RequestError,
     Target,
     cancelled,
+    child_environment,
     executed_methods,
     install_signal_handlers,
     load_target,
+    maven_test_environment,
     run_command,
     surefire_summary,
+    target_source,
 )
 
 MAXIMUM_REPORTED_PROBLEMS = 10
@@ -318,6 +323,24 @@ def resolved_decisions(target: Target, data: dict[str, Any]) -> list[Decision]:
     ]
 
 
+def static_analysis(target: Target) -> StaticAnalysis:
+    """通過驗證後才分析一次；沿用驗證時編譯好的類別。結果寫進 PR，不回傳給子代理。"""
+    reports = surefire_summary(target.project, target.candidate_class)["reports"]
+    try:
+        java_home, classpath, _ = maven_test_environment(target.project, reports[0])
+    except RequestError as exc:
+        return {"findings": [], "problem": str(exc)}
+    return analyze(
+        target.project,
+        target_source(target),
+        target.target_class,
+        java_home,
+        classpath,
+        run_command,
+        child_environment(),
+    )
+
+
 def submit(target: Target, data: dict[str, Any]) -> dict[str, Any]:
     returned = returned_submission(target.worktree)
     if data["outcome"] == "blocked":
@@ -363,6 +386,7 @@ def submit(target: Target, data: dict[str, Any]) -> dict[str, Any]:
         "test_sha256": test_sha256,
         "survivors": explained(survivors, explanations),
         "commit_sha": commit_candidate(target, amend=returned is not None),
+        "static_analysis": static_analysis(target),
     }
     try:
         submission["unrelated_fields"] = generate(target)
