@@ -146,12 +146,19 @@ class ConciseResultTest(unittest.TestCase):
         )
         self.assertEqual(
             set(result),
-            {"status", "message", "mutation_survivors", "omitted_mutation_survivors", "validation", "attempts"},
+            {"status", "message", "mutation_survivors", "validation", "attempts"},
         )
-        self.assertEqual(len(result["mutation_survivors"]), MAXIMUM_ITEMS)
-        self.assertEqual(result["omitted_mutation_survivors"], 2)
+        self.assertEqual(len(result["mutation_survivors"]), 12)
         self.assertLess(len(result["mutation_survivors"][0]["original"]), 230)
         self.assertEqual(result["validation"], {"mutation": {"total": 20, "survived": 12}})
+
+    def test_repeated_lint_violations_are_counted(self) -> None:
+        violations = [{"line": n} for n in range(MAXIMUM_ITEMS + 2)]
+        result = concise_result(
+            {"status": "s", "message": "m", "lint_violations": violations}, WORKTREE
+        )
+        self.assertEqual(len(result["lint_violations"]), MAXIMUM_ITEMS)
+        self.assertEqual(result["omitted_lint_violations"], 2)
 
     def test_different_jdk_is_always_mentioned(self) -> None:
         def notes(java: dict[str, object]) -> object:

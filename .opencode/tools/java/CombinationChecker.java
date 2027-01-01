@@ -63,6 +63,10 @@ public final class CombinationChecker {
     private static final class Method {
         private String name;
         private String packageName;
+        /** 所在類別的執行期名稱；內部類別以 {@code $} 分隔。 */
+        private String className;
+        /** 寫成欄位的 lambda，不是方法。 */
+        private boolean field;
         private long line;
         private int bodyStart;
         /** 本體右大括號的位置；{@code -1} 表示無法加上記錄結果的程式，不核對結果。 */
@@ -139,7 +143,9 @@ public final class CombinationChecker {
             calls.add(new ArrayList<>());
         }
         if (Files.exists(recorded)) {
-            for (String line : Files.readAllLines(recorded, StandardCharsets.UTF_8)) {
+            List<String> lines = Files.readAllLines(recorded, StandardCharsets.UTF_8);
+            Set<List<String>> readable = statesRead ? readable(lines, methods, classpath, project) : new HashSet<>();
+            for (String line : lines) {
                 List<String> values = Arrays.asList(line.split("\t", -1));
                 int index = Integer.parseInt(values.get(1));
                 if (values.get(0).equals("values")) {
@@ -148,16 +154,19 @@ public final class CombinationChecker {
                     List<String> seen = new ArrayList<>();
                     int details = 4 + 3 * Integer.parseInt(values.get(3));
                     for (int position = 4; position < details; position += 3) {
-                        seen.add(array(values.subList(position, position + 3)));
+                        if (readable.contains(Arrays.asList(
+                                values.get(1), values.get(position), values.get(position + 1)))) {
+                            seen.add(array(values.subList(position, position + 3)));
+                        }
                     }
                     calls.get(index).add("{\"outcome\":" + quote(values.get(2))
                             + ",\"states\":[" + String.join(",", seen)
                             + "],\"details\":" + array(values.subList(details, values.size())) + "}");
-                } else {
+                } else if (readable.contains(values.subList(1, 4))) {
                     states.get(index).add("{\"object\":" + quote(values.get(2))
                             + ",\"property\":" + quote(values.get(3))
                             + ",\"value\":" + quote(values.get(4))
-                            + ",\"constants\":" + array(values.subList(5, values.size())) + "}");
+                            + ",\"constants\":" + array(values.subList(8, values.size())) + "}");
                 }
             }
         }
@@ -178,6 +187,26 @@ public final class CombinationChecker {
                     + (method.bodyEnd < 0 ? "null" : "[" + String.join(",", calls.get(index)) + "]") + "}");
         }
         System.out.println("{\"methods\":[" + String.join(",", results) + "]}");
+    }
+
+    /** 受測方法讀得到的狀態，每項依序為方法編號、物件、屬性；讀不到的不可能影響結果，不要求測試。 */
+    private static Set<List<String>> readable(
+            List<String> lines, List<Method> methods, String classpath, String project) throws IOException {
+        StateReads reads = new StateReads(classpath, project);
+        Set<List<String>> result = new HashSet<>();
+        for (String line : lines) {
+            List<String> values = Arrays.asList(line.split("\t", -1));
+            if (values.get(0).equals("state") && !result.contains(values.subList(1, 4))) {
+                Method method = methods.get(Integer.parseInt(values.get(1)));
+                // 沒有類別的是參數本身。
+                if (values.get(5).isEmpty() || reads.canRead(
+                        method.className, method.field ? null : method.name,
+                        values.get(5), values.get(6), values.get(7))) {
+                    result.add(new ArrayList<>(values.subList(1, 4)));
+                }
+            }
+        }
+        return result;
     }
 
     /** 逐一確認每個方法包住回傳值後能不能編譯，不能的就不核對結果。 */
@@ -316,6 +345,8 @@ public final class CombinationChecker {
             Tree body = isMethod ? ((MethodTree) tree).getBody() : lambda.getBody();
             Method method = new Method();
             method.name = element.getSimpleName().toString();
+            method.className = task.getElements().getBinaryName((TypeElement) element.getEnclosingElement()).toString();
+            method.field = !isMethod;
             method.packageName = unit.getPackageName() == null ? "" : unit.getPackageName().toString();
             int start = (int) positions.getStartPosition(unit, tree);
             method.line = source.substring(0, start).chars().filter(value -> value == '\n').count() + 1;

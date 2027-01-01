@@ -921,6 +921,117 @@ class FooTest {
             },
         )
 
+    def test_states_the_method_cannot_read_are_not_required(self) -> None:
+        source = """package example;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.function.Predicate;
+
+public final class Foo {
+    public abstract static class Record {
+        protected boolean deleted;
+
+        public boolean isDeleted() { return deleted; }
+    }
+
+    public interface Rule { boolean allows(Book book); }
+
+    public static final class RareRule implements Rule {
+        @Override
+        public boolean allows(Book book) { return !book.rare; }
+    }
+
+    public static final class NewRule implements Predicate<Book> {
+        @Override
+        public boolean test(Book book) { return book.fresh; }
+    }
+
+    public static final class Owner extends Record {
+        boolean vip;
+    }
+
+    public static final class Book extends Record implements Comparable<Book> {
+        boolean rare;
+        boolean fresh;
+        boolean first;
+        Owner owner = new Owner();
+
+        boolean isLoose() { return !rare; }
+
+        @Override
+        public int compareTo(Book other) { return Boolean.compare(other.first, first); }
+    }
+
+    private final Rule rule = new RareRule();
+    private final Predicate<Book> predicate = new NewRule();
+    private static final Predicate<Book> STORED = book -> book.first;
+    private static final List<Rule> RULES = List.of(book -> book.fresh);
+
+    public Owner move(Book book) { return book.owner; }
+    public boolean deleted(Book book) { return book.isDeleted(); }
+    public boolean byRule(Book book) { return rule.allows(book); }
+    public boolean byPredicate(Book book) { return predicate.test(book); }
+    public boolean byLambda(Book book) { return List.of(book).stream().anyMatch(item -> item.owner.vip); }
+    public boolean byStored(Book book) { return List.of(book).stream().anyMatch(STORED); }
+    public boolean byRules(Book book) { return RULES.get(0).allows(book); }
+    public Book sorted(Book book) {
+        List<Book> books = new ArrayList<>(List.of(book));
+        Collections.sort(books);
+        return books.get(0);
+    }
+}
+"""
+        test = """package example;
+
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import org.junit.jupiter.api.Test;
+
+class FooTest {
+    @Test
+    void reads() {
+        Foo foo = new Foo();
+        Foo.Book book = new Foo.Book();
+        assertSame(book.owner, foo.move(book));
+        assertFalse(foo.deleted(book));
+        assertTrue(foo.byRule(book));
+        assertFalse(foo.byPredicate(book));
+        assertFalse(foo.byLambda(book));
+        assertFalse(foo.byStored(book));
+        assertFalse(foo.byRules(book));
+        assertSame(book, foo.sorted(book));
+    }
+}
+"""
+        with patch.dict(globals(), {"FOO": source}):
+            methods = self.run_tool(recorded_combinations, test)
+        seen: dict[str, set[str]] = {}
+        for method in methods:
+            if method["line"] > 42:
+                seen[method["method"]] = {state["property"] for state in method["states"]}
+                for call in method["calls"]:
+                    self.assertEqual({state[1] for state in call["states"]}, seen[method["method"]])
+        self.assertEqual(
+            seen,
+            {
+                "move": set(),
+                # owner 也有同一個上層欄位，但沒有人讀它的。
+                "deleted": {"deleted", "isDeleted()"},
+                # isLoose() 沒有被呼叫，但它的依據被讀了。
+                # 看不出是哪一個實作，所以同一個介面的都算。
+                "byRule": {"rare", "isLoose()", "fresh"},
+                "byRules": {"rare", "isLoose()", "fresh"},
+                "byPredicate": {"fresh", "first", "owner.vip"},
+                "byStored": {"fresh", "first", "owner.vip"},
+                "byLambda": {"owner.vip"},
+                "sorted": {"first"},
+            },
+        )
+
     def test_getters_and_field_comparisons_are_not_checked_for_states(self) -> None:
         source = """package example;
 
@@ -977,6 +1088,7 @@ public final class Foo {
 
     public static final class Book {
         private final UUID id = UUID.randomUUID();
+        private final String code = UUID.randomUUID().toString();
         private final Instant created = Instant.now();
         private final Kind kind;
         private final int copies;

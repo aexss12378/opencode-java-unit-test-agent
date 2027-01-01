@@ -142,24 +142,58 @@ def compile_java(
         raise MutationError(f"無法編譯突變測試的輔助程式：{result.stderr.strip()[-2_000:]}")
 
 
+PRIMITIVES = {
+    "B": "byte", "C": "char", "D": "double", "F": "float",
+    "I": "int", "J": "long", "S": "short", "Z": "boolean",
+}
+
+
+def constructor(node: ET.Element) -> str:
+    """把 `(Ljava/lang/Integer;[I)V` 寫成 `new Foo(Integer, int[])`。"""
+    parameters = [
+        (PRIMITIVES.get(kind) or re.split(r"[/$]", kind[1:-1])[-1]) + "[]" * len(arrays)
+        for arrays, kind in re.findall(
+            r"(\[*)(L[^;]+;|[BCDFIJSZ])", node.findtext("methodDescription", "").split(")")[0]
+        )
+    ]
+    owner = re.split(r"[.$]", node.findtext("mutatedClass", ""))[-1]
+    return f"new {owner}({', '.join(parameters)})"
+
+
 def read_report(report: Path) -> list[Mutation]:
     try:
         root = ET.parse(report).getroot()
     except (ET.ParseError, OSError) as exc:
         raise MutationError("突變測試沒有產生有效報告") from exc
+    nodes = list(root.iter("mutation"))
+    # 欄位初始值會編進每個建構子，同一行可能只在其中一個建構子沒抓到。
+    constructors: dict[str, set[str]] = {}
+    for node in nodes:
+        if node.findtext("mutatedMethod") == "<init>":
+            constructors.setdefault(node.findtext("lineNumber", "0"), set()).add(
+                node.findtext("methodDescription", "")
+            )
+
+    def description(node: ET.Element) -> str:
+        text = node.findtext("description", "")
+        shared = constructors.get(node.findtext("lineNumber", "0"), set())
+        if node.findtext("mutatedMethod") != "<init>" or len(shared) < 2:
+            return text
+        return f"{text}（{constructor(node)}）"
+
     return [
         Mutation(
             line=int(node.findtext("lineNumber", "0")),
             operator=OPERATORS[
                 node.findtext("mutator", "").rsplit(".", 1)[-1].split("_", 1)[0]
             ],
-            description=node.findtext("description", ""),
+            description=description(node),
             owner=node.findtext("mutatedClass", ""),
             method=node.findtext("mutatedMethod", ""),
             status=node.attrib["status"],
             key=(node.findtext("indexes/index", ""), node.findtext("mutator", "")),
         )
-        for node in root.iter("mutation")
+        for node in nodes
     ]
 
 
