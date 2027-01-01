@@ -9,9 +9,15 @@ import java.nio.file.Paths;
 import java.nio.file.StandardOpenOption;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
 import java.util.ArrayList;
+import java.util.Calendar;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -173,9 +179,10 @@ public final class Recorder {
             seen.putIfAbsent(value, seen.size());
             return "識別碼 " + seen.get(value);
         }
-        if (value instanceof Instant) {
-            // 測試常用 Instant.now()；差幾毫秒不算不同。
-            return "時間 " + Math.round(Duration.between(STARTED, (Instant) value).getSeconds() / 3600.0);
+        Instant time = time(value);
+        if (time != null) {
+            // 測試和受測方法常用現在時間；差幾毫秒不算不同，否則每次驗證要求的項目會不一樣。
+            return "時間 " + Math.round(Duration.between(STARTED, time).getSeconds() / 3600.0);
         }
         String type = value.getClass().getName();
         if (value instanceof Enum || type.startsWith("java.")) {
@@ -187,6 +194,26 @@ public final class Recorder {
         StringBuilder fields = new StringBuilder();
         details(fields, "", value, depth);
         return fields.toString();
+    }
+
+    /** 取出由現在時間算出來的值；除了 Instant，整秒的是測試寫死的日期，仍逐字比對。 */
+    private static Instant time(Object value) {
+        if (value instanceof Instant) {
+            return (Instant) value;
+        }
+        Instant time = null;
+        if (value instanceof Date) {
+            time = Instant.ofEpochMilli(((Date) value).getTime());
+        } else if (value instanceof Calendar) {
+            time = ((Calendar) value).toInstant();
+        } else if (value instanceof LocalDateTime) {
+            time = ((LocalDateTime) value).atZone(ZoneId.systemDefault()).toInstant();
+        } else if (value instanceof OffsetDateTime) {
+            time = ((OffsetDateTime) value).toInstant();
+        } else if (value instanceof ZonedDateTime) {
+            time = ((ZonedDateTime) value).toInstant();
+        }
+        return time == null || time.getNano() == 0 ? null : time;
     }
 
     /** 只分辨結果的種類，不看內容；否則每個不同的金額都會變成一種結果。 */
