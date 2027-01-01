@@ -928,11 +928,31 @@ public final class Foo {
     public static final class Book {
         boolean rare;
         boolean damaged;
+        boolean lost;
+        boolean fragile;
         String title = "";
     }
 
-    public boolean lend(Book book) { return !book.rare; }
+    public static final class Problem extends RuntimeException {
+        Problem(String message) { super(message + new Book().lost); }
+    }
+
+    public static final class Settings {
+        static boolean open(String name) { return !new Book().fragile; }
+    }
+
+    private final Book first = new Book();
+
+    public boolean lend(Book book) {
+        if (!Settings.open("lend")) {
+            throw new Problem("closed");
+        }
+        return !book.rare;
+    }
     public String cancel(Book book) { return book.title; }
+
+    @Override
+    public String toString() { return "Foo" + first.damaged; }
 }
 """
         test = """package example;
@@ -949,10 +969,10 @@ class FooTest {
 """
         with patch.dict(globals(), {"FOO": source}):
             methods = self.run_tool(recorded_combinations, test)
-        # cancel 不讀 rare，但誤加這個條件時要抓得到；damaged 沒有任何方法在意。
+        # cancel 不讀 rare，但誤加這個條件時要抓得到；其他的只在 toString、錯誤訊息或設定裡讀到。
         self.assertEqual(
-            {m["method"]: {state["property"] for state in m["states"]} for m in methods},
-            {"lend": {"rare"}, "cancel": {"rare"}},
+            {m["method"]: {state["property"] for state in m["states"]} for m in methods if m["states"]},
+            {"lend": {"rare", "first.rare"}, "cancel": {"rare", "first.rare"}},
         )
 
     def test_single_action_methods_only_require_states_they_read(self) -> None:
@@ -1002,6 +1022,8 @@ public final class Foo {
     private final Predicate<Book> predicate = new NewRule();
     private static final Predicate<Book> STORED = book -> book.first;
     private static final List<Rule> RULES = List.of(book -> book.fresh);
+    // 指向專案以外的方法，沒有類別檔可以追。
+    private static final Predicate<String> EMPTY = String::isEmpty;
 
     private Object last;
 
@@ -1075,7 +1097,7 @@ public final class Foo {
     public Foo(boolean open) { this.open = open; }
 
     public boolean open() { return open; }
-    public boolean isOpen() { return this.open; }
+    public boolean isOpen() { return this.open; } public boolean opened() { return isOpen(); }
     public String label() { return open ? "open" : "closed"; }
     public boolean open(boolean other) { return open; }
     public boolean sameValueAs(Foo other) { return other != null && open == other.open; }

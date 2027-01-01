@@ -317,10 +317,10 @@ async def read_unit_test_context(
 async def validate_unit_test(
     target_class: TargetClass,
     worktree: Worktree,
-    test_cases: Annotated[list[TestCase], Field(min_length=1, max_length=100)],
+    test_cases: Annotated[list[TestCase], Field(min_length=1)],
     rule_issues: Annotated[
         list[RuleIssue],
-        Field(max_length=100, description="沒有測試的規則與理由；不得用來略過能測的規則"),
+        Field(description="沒有測試的規則與理由；不得用來略過能測的規則"),
     ] = [],  # noqa: B006 - 只會轉成 JSON，不會被改動
 ) -> str:
     """在 prepare 建立的 detached worktree 中驗證單一 Java 型別測試檔，核對 Maven、Surefire 與 JaCoCo。"""
@@ -352,7 +352,7 @@ async def submit_unit_test(
     ] = None,
     survivors: Annotated[
         list[SurvivorExplanation],
-        Field(max_length=100, description="突變測試沒抓到而且確定測不到的改法，逐項說明"),
+        Field(description="突變測試沒抓到而且確定測不到的改法，逐項說明"),
     ] = [],  # noqa: B006 - 只會轉成 JSON，不會被改動
 ) -> str:
     """交出單一型別的結果：通過驗證的測試存成一個 commit，並記錄給工程師看的說明；不推送、不建立 PR。"""
@@ -375,7 +375,7 @@ async def submit_unit_test(
 @server.tool(structured_output=False)
 async def review_unit_test_survivors(
     run_id: Annotated[str, Field(pattern=r"^[0-9a-f]{8}$")],
-    reviews: Annotated[list[SurvivorReview], Field(max_length=200)],
+    reviews: list[SurvivorReview],
 ) -> str:
     """逐項判斷突變測試沒抓到的改法。reviews 傳空陣列時只列出待判斷的項目；全部判斷完才能發布。"""
     return await run_backend(

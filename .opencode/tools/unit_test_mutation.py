@@ -209,6 +209,18 @@ def generated_by_lombok(mutation: Mutation, source: str) -> bool:
     return re.search(declaration, source) is None
 
 
+def numbers_enum_constant(mutation: Mutation, line: str) -> bool:
+    """編譯器替 enum 常數編的序號；該行自己寫了數字、字元或布林值時無法分辨，照樣列出。"""
+    return (
+        mutation.method == "<clinit>"
+        and mutation.operator == "常數"
+        # Foo$1 是編譯器替 switch 產生的對照表，不是 enum。
+        and re.search(r"\$\d+$", mutation.owner) is None
+        and re.match(r"\s*(@\w+\s+)*[A-Za-z_$][\w$]*\s*(\(.*|[,;{}].*|//.*|/\*.*)?$", line) is not None
+        and re.search(r"\b\d|'|\b(true|false)\b", re.sub(r'"(\\.|[^"\\])*"', "", line)) is None
+    )
+
+
 def returns_null_constant(line: str, source: str) -> bool:
     """`return NONE;` 而 NONE 是值為 null 的常數時，改成回傳 null 和原本完全一樣。"""
     returned = re.search(r"\breturn\s+(\w+)\s*;", line)
@@ -221,6 +233,8 @@ def returns_null_constant(line: str, source: str) -> bool:
 def ignored(mutation: Mutation, source: str) -> bool:
     # 少算一個欄位的 hashCode 仍符合規定，只是比較容易碰撞，沒有測試該失敗。
     if mutation.method == "hashCode":
+        return True
+    if numbers_enum_constant(mutation, source.splitlines()[mutation.line - 1]):
         return True
     if mutation.description.startswith("replaced return value with null"):
         return returns_null_constant(source.splitlines()[mutation.line - 1], source)

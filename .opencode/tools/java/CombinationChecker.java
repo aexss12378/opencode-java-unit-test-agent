@@ -410,6 +410,11 @@ public final class CombinationChecker {
             return false;
         }
         Tree value = ((ReturnTree) method.getBody().getStatements().get(0)).getExpression();
+        if (value instanceof MethodInvocationTree) {
+            // 例如 getId() 直接轉給 getOrderId()，由那個方法負責。
+            MethodInvocationTree call = (MethodInvocationTree) value;
+            return call.getArguments().isEmpty() && call.getMethodSelect() instanceof IdentifierTree;
+        }
         return value instanceof IdentifierTree
                 || value instanceof MemberSelectTree
                 && ((MemberSelectTree) value).getExpression().toString().equals("this");
