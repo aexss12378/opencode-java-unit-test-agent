@@ -188,10 +188,10 @@ def run_group_tests(
 
 
 def add_unrelated_tests(report: ClassReport, content: bytes, *, ascii_only: bool) -> bytes:
-    generated = report.passed.get("unrelated_fields")
     if report.unrelated_problem is None:
         report.unrelated_problem = report.passed.get("unrelated_fields_problem")
-    if generated is None or not generated["tests"] or report.unrelated_problem is not None:
+    generated = report.unrelated_fields
+    if generated is None:
         return content
     try:
         return insert(content, f"{report.name}Test", generated, ascii_only=ascii_only)
@@ -267,8 +267,7 @@ def combine(worktree: Path, base_commit: str, included: list[ClassReport]) -> in
             return tests
         for item in remaining:
             reason = failures.get(item.target_class)
-            generated = item.passed.get("unrelated_fields")
-            if reason and generated and generated["tests"] and item.unrelated_problem is None:
+            if reason and item.unrelated_fields is not None:
                 # 先拿掉工具另外產生的測試再試一次，不要連累已經通過驗證的測試。
                 item.unrelated_problem = f"加上後沒有通過：{reason}"
             else:

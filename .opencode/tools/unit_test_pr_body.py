@@ -9,6 +9,7 @@ from typing import NamedTuple
 
 from pull_request_platforms import description_length
 from unit_test_records import (
+    UnrelatedFieldTests,
     Decision,
     DescribedRuleIssue,
     PassedSubmission,
@@ -68,6 +69,14 @@ class ClassReport:
     @property
     def name(self) -> str:
         return self.target_class.rsplit(".", 1)[-1]
+
+    @property
+    def unrelated_fields(self) -> UnrelatedFieldTests | None:
+        """要加進測試檔的「無關欄位」測試；沒有適用的方法或有問題時為 None。"""
+        if self.submission is None or self.submission["outcome"] != "passed":
+            return None
+        generated = self.submission.get("unrelated_fields")
+        return generated if generated and generated["tests"] and not self.unrelated_problem else None
 
     @property
     def passed(self) -> PassedSubmission:
@@ -262,11 +271,10 @@ def mark_lines(included: list[ClassReport]) -> list[str]:
 def unrelated_lines(included: list[ClassReport]) -> list[str]:
     lines = []
     for report in included:
-        generated = report.passed.get("unrelated_fields")
         if report.unrelated_problem is not None:
             lines.append(f"- {report.name}：沒有加上（{plain(report.unrelated_problem)}）")
-        elif generated is not None and generated["tests"]:
-            names = dict.fromkeys(f"`{test['method']}`" for test in generated["tests"])
+        elif report.unrelated_fields is not None:
+            names = dict.fromkeys(f"`{test['method']}`" for test in report.unrelated_fields["tests"])
             lines.append(f"- {report.name}：{'、'.join(names)}")
     if not lines:
         return []
