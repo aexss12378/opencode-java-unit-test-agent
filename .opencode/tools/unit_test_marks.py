@@ -2,6 +2,7 @@
 
 由發布工具在合併提交時加上，不靠子代理記得寫。用註解而不用 `@Tag`：JUnit 4 也適用、不必多匯入，
 而且測試失敗時打開那個方法就看得到完整說明。規格寫明的測試不標。
+開頭固定是「推測：」（英文 `Inferred:`），一次搜尋就能全部找到。
 """
 
 from __future__ import annotations
@@ -24,14 +25,14 @@ class Marks(NamedTuple):
 
 
 CHINESE = Marks(
-    "// 規格沒寫，預期結果照寫測試當時的程式。失敗代表行為變了，請確認是改壞還是刻意修改。",
-    "// 有些預期結果照規格，有些規格沒寫、照寫測試當時的程式。失敗時先核對規格，再判斷是違反規格還是行為變了。",
+    "// 推測：規格沒寫，預期結果照寫測試當時的程式。失敗代表行為變了，請確認是改壞還是刻意修改。",
+    "// 推測：部分預期結果規格沒寫，照寫測試當時的程式；其餘照規格。失敗時先核對規格，再判斷是違反規格還是行為變了。",
 )
 # 專案不是用 UTF-8 編譯時，測試檔只能有 ASCII 字元。
 ENGLISH = Marks(
-    "// Not in the spec: expected results follow the code when this test was written. "
+    "// Inferred: not in the spec; expected results follow the code when this test was written. "
     "A failure means behavior changed; check whether that was intended.",
-    "// Partly from the spec, partly from the code when this test was written. "
+    "// Inferred: partly from the code when this test was written, partly from the spec. "
     "On failure, check the spec first to tell a violation from a behavior change.",
 )
 OLD_MARKS = re.compile(
