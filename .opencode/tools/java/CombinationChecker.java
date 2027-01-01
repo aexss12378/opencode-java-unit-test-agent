@@ -96,7 +96,7 @@ public final class CombinationChecker {
         String source = readTarget(sourceFile);
         List<Method> methods = methods(sourceFile, source, classpath);
         if (methods.isEmpty()) {
-            System.out.println("{\"methods\":[]}");
+            System.out.println("{\"methods\":[],\"crashes\":[]}");
             return;
         }
 
@@ -124,13 +124,14 @@ public final class CombinationChecker {
             return;
         }
         String output = "-D" + RECORDER_PACKAGE + "=" + recorded;
+        String test = "-D" + RECORDER_PACKAGE + ".test=" + candidateClass;
         String project = projectPackage(methods.get(0).packageName);
         boolean statesRead = error == null && project != null && passes(candidateClass, classpath, runner, classes,
-                output, "-D" + RECORDER_PACKAGE + ".project=" + project);
+                output, test, "-D" + RECORDER_PACKAGE + ".project=" + project);
         if (!statesRead) {
             // 讀取狀態會呼叫專案的方法，可能影響測試；這時改成只記錄參數。
             Files.deleteIfExists(recorded);
-            if (required && !passes(candidateClass, classpath, runner, classes, output)) {
+            if (required && !passes(candidateClass, classpath, runner, classes, output, test)) {
                 fail("候選測試在 Maven 通過，但在記錄參數的環境中沒有通過");
                 return;
             }
@@ -139,6 +140,7 @@ public final class CombinationChecker {
         List<List<String>> observed = new ArrayList<>();
         List<List<String>> states = new ArrayList<>();
         List<List<String>> calls = new ArrayList<>();
+        List<String> crashes = new ArrayList<>();
         for (int index = 0; index < methods.size(); index++) {
             observed.add(new ArrayList<>());
             states.add(new ArrayList<>());
@@ -149,6 +151,10 @@ public final class CombinationChecker {
             Set<List<String>> readable = statesRead ? readable(lines, methods, classpath, project) : new HashSet<>();
             for (String line : lines) {
                 List<String> values = Arrays.asList(line.split("\t", -1));
+                if (values.get(0).equals("crash")) {
+                    crashes.add(array(values.subList(1, values.size())));
+                    continue;
+                }
                 int index = Integer.parseInt(values.get(1));
                 if (values.get(0).equals("values")) {
                     observed.get(index).add(array(values.subList(2, values.size())));
@@ -188,7 +194,8 @@ public final class CombinationChecker {
                     + ",\"calls\":"
                     + (method.bodyEnd < 0 ? "null" : "[" + String.join(",", calls.get(index)) + "]") + "}");
         }
-        System.out.println("{\"methods\":[" + String.join(",", results) + "]}");
+        System.out.println("{\"methods\":[" + String.join(",", results)
+                + "],\"crashes\":[" + String.join(",", crashes) + "]}");
     }
 
     /**
@@ -258,7 +265,7 @@ public final class CombinationChecker {
                     insertions.merge(range[1], ")", String::concat);
                 }
                 insertions.merge(method.bodyEnd, "} catch (Throwable opencodeThrown" + index + ") {"
-                        + RECORDER_PACKAGE + ".Recorder.thrown(" + variable + "); throw opencodeThrown" + index + ";}", String::concat);
+                        + RECORDER_PACKAGE + ".Recorder.thrown(" + variable + ", opencodeThrown" + index + "); throw opencodeThrown" + index + ";}", String::concat);
             } else {
                 calls.append(call);
             }
@@ -540,9 +547,9 @@ public final class CombinationChecker {
     }
 
     private static List<String> options(String classpath) {
-        // 不輸出行號資訊，才能用位元組碼判斷兩個版本是否相同。
+        // 插入的程式都不換行，行號和原始檔相同，才能指出例外是哪一行造成的。
         List<String> options = new ArrayList<>(
-                Arrays.asList("-nowarn", "-g:none", "-parameters"));
+                Arrays.asList("-nowarn", "-g:source,lines", "-parameters"));
         // Lombok 會改寫受測類別本身，不啟用就無法單獨編譯；其他處理器產生的類別已在 target/classes。
         String lombok = lombokJar(classpath);
         if (lombok == null) {

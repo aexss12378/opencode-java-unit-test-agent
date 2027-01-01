@@ -3,22 +3,26 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
 from pull_request_platforms import description_length
 from unit_test_records import (
+    Brief,
+    Crash,
     Decision,
     DescribedRuleIssue,
     PassedSubmission,
     ReviewedSurvivor,
+    StaticAnalysis,
     Submission,
     UnusedSpec,
     ValidationRecord,
     ValidationStatus,
 )
 from unit_test_rules import expected_changes
+from unit_test_suspicions import brief_decisions, crash_decisions, finding_decisions
 from unit_test_survivors import NO_EFFECT, SPEC_CONFLICT
 
 MAXIMUM_LISTED_SURVIVORS = 3
@@ -62,6 +66,7 @@ class ClassReport:
     survivors: list[ReviewedSurvivor] = field(default_factory=list)
     # 照程式推測、但在測試檔裡找不到宣告而沒有加註解的測試方法。
     unmarked: list[str] = field(default_factory=list)
+    brief: Brief | None = None
 
     @property
     def name(self) -> str:
@@ -88,6 +93,50 @@ class ClassReport:
             for item in self.survivors
             if item.get("verdict") == SPEC_CONFLICT
         ]
+
+    @property
+    def rule_tests(self) -> dict[str, list[str]]:
+        return self.latest.get("rule_tests", {}) if self.latest else {}
+
+    @property
+    def crashes(self) -> list[Crash]:
+        """規格本來就要求丟出的例外不算可疑，所以排除依規格寫的測試。"""
+        specified = {
+            name
+            for rule in (self.brief["rules"] if self.brief else [])
+            if rule["basis"] == "spec"
+            for name in self.rule_tests.get(rule["id"], [])
+        }
+        if self.submission and self.submission["outcome"] == "passed":
+            specified |= {name for item in self.submission["rules"] for name in item["tests"]}
+        found = self.latest.get("crashes", []) if self.latest else []
+        remaining: list[Crash] = [
+            {**item, "tests": [name for name in item["tests"] if name not in specified]} for item in found
+        ]
+        return [item for item in remaining if item["tests"]]
+
+    @property
+    def static_analysis(self) -> StaticAnalysis | None:
+        if self.submission and self.submission["outcome"] == "passed":
+            return self.submission.get("static_analysis")
+        return None
+
+    @property
+    def suspicions(self) -> list[Decision]:
+        """沒有規格可以確認、但程式可能有錯的地方。"""
+        return [
+            *crash_decisions(self.crashes),
+            *finding_decisions(self.static_analysis),
+            *brief_decisions(self.brief, self.rule_tests),
+        ]
+
+    @property
+    def suspect_tests(self) -> set[str]:
+        """把可疑結果當成正確的測試。"""
+        suspected = [rule["id"] for rule in self.brief["rules"] if rule.get("suspicion")] if self.brief else []
+        return {name for item in self.crashes for name in item["tests"]} | {
+            name for rule_id in suspected for name in self.rule_tests.get(rule_id, [])
+        }
 
     @property
     def rule_issues(self) -> list[DescribedRuleIssue]:
@@ -177,7 +226,42 @@ def decision_lines(reports: list[ClassReport]) -> list[str]:
     ]
     lines += rule_issue_lines(reports)
     lines += expected_change_lines(reports)
-    return lines or ["無"]
+    return lines
+
+
+def suspicion_lines(reports: list[ClassReport]) -> list[str]:
+    """依證據的可信度分開列；同一組矛盾牽涉兩個類別時只列一次。"""
+    groups: tuple[tuple[str, Callable[[ClassReport], list[Decision]]], ...] = (
+        ("測試實際跑到的例外，確定會發生：", lambda report: crash_decisions(report.crashes)),
+        (
+            "SpotBugs 自動掃描的結果，可能誤報；代號的說明在 https://spotbugs.readthedocs.io/en/stable/bugDescriptions.html ：",
+            lambda report: finding_decisions(report.static_analysis),
+        ),
+        (
+            "AI 讀程式時發現的矛盾；工具只核對過原文存在，是否真的矛盾、舉的例子對不對，沒有驗證：",
+            lambda report: brief_decisions(report.brief, report.rule_tests),
+        ),
+    )
+    lines: list[str] = []
+    seen: set[frozenset[str]] = set()
+    for title, select in groups:
+        items = []
+        for report in reports:
+            for item in select(report):
+                places_key = frozenset(item["locations"])
+                if places_key not in seen:
+                    items.append(f"- **{report.name}**：{plain(item['summary'])}（{places(item['locations'])}）")
+                seen.add(places_key)
+        if items:
+            lines += [title, "", *items, ""]
+    if not lines:
+        return []
+    return [
+        "",
+        "**程式可能有錯，但沒有規格可以確認。** 測試先照現在的結果寫，不代表正確：",
+        "",
+        *lines[:-1],
+    ]
 
 
 def unused_spec_lines(reports: list[ClassReport], unused: Sequence[UnusedSpec]) -> list[str]:
@@ -269,6 +353,11 @@ def untested_lines(reports: list[ClassReport]) -> list[str]:
         if report.submission
         for item in report.submission["untested"]
     ]
+    lines += [
+        f"- {report.name}：沒有用 SpotBugs 掃描（{plain(analysis['problem'])}）"
+        for report in reports
+        if (analysis := report.static_analysis) and analysis["problem"]
+    ]
     return lines + unreachable_lines(reports) + unchecked_combination_lines(reports) or ["無"]
 
 
@@ -324,10 +413,13 @@ def render(
     else:
         rules = ["內容超過平台的長度上限，只列數量：", "", *count_lines(rule_tables)]
         assumptions = count_lines(assumption_tables)
+    decisions = decision_lines([*included, *excluded])
+    suspicions = suspicion_lines([*included, *excluded])
     lines = [
         "## 1. 要你決定的事",
         "",
-        *decision_lines([*included, *excluded]),
+        *(decisions or ([] if suspicions else ["無"])),
+        *(suspicions if decisions else suspicions[1:]),
         *no_effect_lines(included),
         *unused_spec_lines([*included, *excluded], unused_specs),
         "",
@@ -365,7 +457,7 @@ def render(
         "---",
         f"{len(included)} 個測試類別放在一起重跑，{tests} 個測試全部通過。"
         "每個類別一個 commit，不要的可以單獨拿掉。"
-        "第 1 到 3 節的文字由 AI 撰寫，工具只核對過位置和測試名稱存在；其餘由工具產生。",
+        "第 1 到 3 節除了測試實際跑到的例外和 SpotBugs 的結果，都由 AI 撰寫，工具只核對過位置和測試名稱存在；其餘由工具產生。",
         "",
     ]
     return "\n".join(lines)

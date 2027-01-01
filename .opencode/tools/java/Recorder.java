@@ -17,11 +17,13 @@ import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.ConcurrentModificationException;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.NoSuchElementException;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -39,6 +41,8 @@ public final class Recorder {
     private static final String FILE = System.getProperty("opencodecombinations");
     /** 只看這個套件底下的物件；沒有設定就不看物件的狀態。 */
     private static final String PROJECT = System.getProperty("opencodecombinations.project");
+    /** 候選測試的類別名稱，用來從堆疊找出是哪個測試。 */
+    private static final String TEST = System.getProperty("opencodecombinations.test", "");
     private static final int DETAIL_DEPTH = 8;
     /** 這次呼叫出現過的識別碼，依出現順序編號。 */
     private static final ThreadLocal<Map<Object, Integer>> IDENTIFIERS = ThreadLocal.withInitial(HashMap::new);
@@ -108,8 +112,71 @@ public final class Recorder {
     }
 
     /** 記錄拋出例外；不分種類，否則每種輸入檢查都會變成一種結果。 */
-    public static void thrown(Object states) {
+    public static void thrown(Object states, Throwable thrown) {
         outcome(states, "拋出例外");
+        if (READING.get() == null) {
+            crash(thrown);
+        }
+    }
+
+    /**
+     * 記錄沒有人寫 {@code throw}、卻從受測類別漏出來的例外，例如對 null 呼叫方法。
+     *
+     * <p>專案自己丟出的例外也會寫進來，由 Python 看原始碼那一行排除；這裡讀不到原始碼。
+     */
+    private static void crash(Throwable thrown) {
+        if (!isCrash(thrown) || TEST.isEmpty()) {
+            return;
+        }
+        // 第 0 到 2 層依序是這個方法、thrown 和接住例外的受測方法。
+        StackTraceElement[] callers = new Throwable().getStackTrace();
+        String target = topLevel(callers[2].getClassName());
+        String test = null;
+        for (int index = 3; index < callers.length; index++) {
+            if (topLevel(callers[index].getClassName()).equals(target)) {
+                return; // 還在受測類別裡，外層可能會處理。
+            }
+            if (callers[index].getClassName().equals(TEST) || callers[index].getClassName().startsWith(TEST + "$")) {
+                test = callers[index].getMethodName();
+            }
+        }
+        String project = PROJECT == null ? target : PROJECT;
+        StackTraceElement[] trace = thrown.getStackTrace();
+        for (int index = 0; index < trace.length; index++) {
+            String name = trace[index].getClassName();
+            if (topLevel(name).equals(TEST)) {
+                return; // 測試自己寫的替身丟出的。
+            }
+            if (name.startsWith(project)) {
+                boolean checked = index > 0 && (trace[index - 1].getClassName().equals("java.util.Objects")
+                        || trace[index - 1].getMethodName().equals("orElseThrow"));
+                if (test != null && !checked) {
+                    write(String.join("\t", "crash", thrown.getClass().getSimpleName(), topLevel(name),
+                            String.valueOf(trace[index].getLineNumber()), index == 0 ? "project" : "jdk", test));
+                }
+                return;
+            }
+            if (!name.matches("(java|javax|jdk|sun)\\..*")) {
+                return; // 例如 Guava 或 Spring 的參數檢查，是刻意丟出的。
+            }
+        }
+    }
+
+    private static boolean isCrash(Throwable thrown) {
+        if (thrown instanceof NullPointerException) {
+            // Lombok 的 @NonNull 是刻意檢查，但原始碼看不到 throw。
+            return !String.valueOf(thrown.getMessage()).endsWith("is marked non-null but is null");
+        }
+        return thrown instanceof IndexOutOfBoundsException || thrown instanceof ClassCastException
+                || thrown instanceof ArithmeticException || thrown instanceof NegativeArraySizeException
+                || thrown instanceof ArrayStoreException || thrown instanceof NoSuchElementException
+                || thrown instanceof ConcurrentModificationException
+                || thrown instanceof UnsupportedOperationException || thrown instanceof StackOverflowError;
+    }
+
+    private static String topLevel(String name) {
+        int nested = name.indexOf('$');
+        return nested < 0 ? name : name.substring(0, nested);
     }
 
     private static void outcome(Object states, String outcome) {

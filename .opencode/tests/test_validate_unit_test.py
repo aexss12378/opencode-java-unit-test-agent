@@ -38,6 +38,7 @@ from validate_unit_test import (
     run_mutation,
     surefire_failures,
     maven_test_environment,
+    Recorded,
     recorded_combinations,
     executed_case_methods,
     unexpected_changes,
@@ -286,7 +287,7 @@ class MutationStatusTest(unittest.TestCase):
                     return_value={"tests": 1, "skipped": 0, "reports": ["TEST-example.FooTest.xml"]},
                 ),
                 patch("validate_unit_test.executed_case_methods", return_value=case_methods),
-                patch("validate_unit_test.recorded_combinations", return_value=methods or []),
+                patch("validate_unit_test.recorded_combinations", return_value=Recorded(methods or [], [])),
                 patch("validate_unit_test.coverage_summary", return_value={"passed": True}),
                 patch("validate_unit_test.run_mutation", **behavior),
             ):
@@ -872,7 +873,7 @@ class FooTest {
 }
 """
         with patch.dict(globals(), {"FOO": source}):
-            methods = self.run_tool(recorded_combinations, test)
+            methods = self.run_tool(recorded_combinations, test).methods
         self.assertEqual(
             [{key: method[key] for key in method if key not in ("objects", "states", "calls")} for method in methods[:1]],
             [
@@ -884,6 +885,89 @@ class FooTest {
                     "constants": [["OPEN", "CLOSED"], ["false", "true"]],
                     "observed": [["OPEN", "false"], ["OPEN", "true"]],
                 }
+            ],
+        )
+
+    def test_exceptions_nobody_threw_on_purpose_are_recorded(self) -> None:
+        source = """package example;
+
+import java.math.BigDecimal;
+import java.util.List;
+import java.util.Objects;
+import java.util.Optional;
+
+public final class Foo {
+    public int implicit(String text) {
+        return text.length(); // 當機
+    }
+    public BigDecimal share(BigDecimal total, int people) {
+        return total.divide(new BigDecimal(people)); // 當機
+    }
+    public Object first(List<?> items) { return items.get(0); } // 當機
+    public int viaPrivate(String text) { return hidden(text); }
+    private int hidden(String text) {
+        return text.length(); // 當機
+    }
+    public int recovered(String text) {
+        try { return inner(text); } catch (NullPointerException expected) { return -1; }
+    }
+    int inner(String text) { return text.length(); }
+    public void explicit() { throw new NullPointerException("x"); }
+    public void checked(Object value) { Objects.requireNonNull(value); }
+    public Object present(Optional<?> value) { return value.orElseThrow(NullPointerException::new); }
+    public void invalid() { throw new IllegalArgumentException(); }
+    public int stubbed(List<?> items) { return items.size(); }
+}
+"""
+        test = """package example;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+import java.math.BigDecimal;
+import java.util.AbstractList;
+import java.util.ArrayList;
+import java.util.Optional;
+import org.junit.jupiter.api.Test;
+
+class FooTest {
+    private final Foo foo = new Foo();
+
+    @Test
+    void crashes() {
+        assertThrows(NullPointerException.class, () -> foo.implicit(null));
+        assertThrows(ArithmeticException.class, () -> foo.share(BigDecimal.TEN, 3));
+        assertThrows(IndexOutOfBoundsException.class, () -> foo.first(new ArrayList<>()));
+        assertThrows(NullPointerException.class, () -> foo.viaPrivate(null));
+    }
+
+    @Test
+    void deliberate() {
+        assertEquals(-1, foo.recovered(null));
+        assertThrows(NullPointerException.class, foo::explicit);
+        assertThrows(NullPointerException.class, () -> foo.checked(null));
+        assertThrows(NullPointerException.class, () -> foo.present(Optional.empty()));
+        assertThrows(IllegalArgumentException.class, foo::invalid);
+        assertThrows(UnsupportedOperationException.class, () -> foo.stubbed(new AbstractList<Object>() {
+            @Override public Object get(int index) { return null; }
+            @Override public int size() { return fail(); }
+            private int fail() { throw new UnsupportedOperationException(); }
+        }));
+    }
+}
+"""
+        with patch.dict(globals(), {"FOO": source}):
+            crashes = self.run_tool(recorded_combinations, test).crashes
+        lines = [number for number, line in enumerate(source.splitlines(), 1) if "// 當機" in line]
+        self.assertEqual(
+            [(item["location"], item["exception"], item["tests"]) for item in crashes],
+            [
+                (f"src/main/java/example/Foo.java:{line}", exception, ["crashes"])
+                for line, exception in zip(
+                    lines,
+                    ("NullPointerException", "ArithmeticException", "IndexOutOfBoundsException", "NullPointerException"),
+                    strict=True,
+                )
             ],
         )
 
@@ -937,7 +1021,7 @@ class FooTest {
 }
 """
         with patch.dict(globals(), {"FOO": source}):
-            methods = self.run_tool(recorded_combinations, test)
+            methods = self.run_tool(recorded_combinations, test).methods
         seen = {
             (method["method"], state["object"], state["property"], state["value"])
             for method in methods
@@ -1007,7 +1091,7 @@ class FooTest {
 }
 """
         with patch.dict(globals(), {"FOO": source}):
-            methods = self.run_tool(recorded_combinations, test)
+            methods = self.run_tool(recorded_combinations, test).methods
         # cancel 不讀 rare，但誤加這個條件時要抓得到；其他的只在 toString、錯誤訊息或設定裡讀到。
         self.assertEqual(
             {m["method"]: {state["property"] for state in m["states"]} for m in methods if m["states"]},
@@ -1105,7 +1189,7 @@ class FooTest {
 }
 """
         with patch.dict(globals(), {"FOO": source}):
-            methods = self.run_tool(recorded_combinations, test)
+            methods = self.run_tool(recorded_combinations, test).methods
         expected: dict[str, set[str]] = {
             "move": set(),
             # owner 也有同一個上層欄位，但沒有人讀它的。
@@ -1175,7 +1259,7 @@ class FooTest {
 }
 """
         with patch.dict(globals(), {"FOO": source}):
-            methods = self.run_tool(recorded_combinations, test)
+            methods = self.run_tool(recorded_combinations, test).methods
         self.assertEqual(
             [(method["method"], method["line"]) for method in methods],
             [("label", 10), ("open", 11), ("equals", 17), ("early", 29), ("late", 30), ("other", 31)],
@@ -1234,7 +1318,7 @@ class FooTest {
 }
 """.replace("BODY", body)
         with patch.dict(globals(), {"FOO": source}):
-            methods = self.run_tool(recorded_combinations, test)
+            methods = self.run_tool(recorded_combinations, test).methods
         return [
             line.split("：")[1]
             for item in check_combinations(None, methods, [])[1]
@@ -1298,7 +1382,7 @@ class FooTest {
 }
 """
         with patch.dict(globals(), {"FOO": source}):
-            methods = self.run_tool(recorded_combinations, test)
+            methods = self.run_tool(recorded_combinations, test).methods
         # 只略過無法編譯的那一個方法。
         self.assertIsNone(methods[0]["calls"])
         self.assertEqual(methods[1]["calls"][0]["outcome"], "正常回傳")
@@ -1330,7 +1414,7 @@ class FooTest {
 }
 """
         with patch.dict(globals(), {"FOO": source}):
-            methods = self.run_tool(recorded_combinations, test)
+            methods = self.run_tool(recorded_combinations, test).methods
         self.assertEqual({str(method["states"]) for method in methods}, {"None"})
 
     def test_null_checks_are_ignored_but_the_rest_of_the_line_is_not(self) -> None:

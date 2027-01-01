@@ -31,7 +31,15 @@ from java_environment import (
 )
 from check_unit_test_pull_request import check_pull_request
 from prepare_unit_test_workspaces import prepare
-from validate_unit_test import load_target, run_command, validate
+from unit_test_suspicions import analyze
+from validate_unit_test import (
+    child_environment,
+    load_target,
+    maven_test_environment,
+    run_command,
+    target_source,
+    validate,
+)
 
 
 def write(path: Path, content: str) -> None:
@@ -380,6 +388,14 @@ class LtsProjectsTest(unittest.TestCase):
             }
             self.assertEqual("jacoco-maven-plugin" in upgraded, version in (11, 25))
             self.assertEqual("maven-surefire-plugin" in upgraded, junit4)
+            # SpotBugs 依 JDK 選不同版本。
+            reports = result["validation"]["candidate_tests"]["reports"]
+            java_home, classpath, _ = maven_test_environment(target.project, reports[0])
+            analysis = analyze(
+                target.project, target_source(target), target.target_class,
+                java_home, classpath, run_command, child_environment(),
+            )
+            self.assertEqual(analysis, {"findings": [], "problem": None})
 
             write(test_file, test_source.replace("ASSERTIONS", WEAK))
             self.assertEqual(validate(target, data)["status"], "mutation-survived")

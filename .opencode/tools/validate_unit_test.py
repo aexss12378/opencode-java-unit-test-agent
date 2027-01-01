@@ -17,7 +17,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
-from typing import Any, Unpack
+from typing import Any, NamedTuple, Unpack
 
 from java_environment import (
     ENVIRONMENT_RETRY_DELAYS,
@@ -50,6 +50,7 @@ from unit_test_mutation import (
 from unit_test_records import (
     CandidateTests,
     Coverage,
+    Crash,
     FailureDetails,
     SurefireFailures,
     Validation,
@@ -63,6 +64,7 @@ from unit_test_rules import (
     rule_problems,
     rule_tests,
 )
+from unit_test_suspicions import unexpected_crashes
 from unit_test_worktree import (
     GIT_TIMEOUT_SECONDS,
     WorktreeError,
@@ -687,10 +689,15 @@ def target_source(target: Target) -> str:
     return (target.module / SOURCE_ROOT / class_path(target.target_class)).as_posix()
 
 
+class Recorded(NamedTuple):
+    methods: list[dict[str, Any]]
+    crashes: list[Crash]
+
+
 def recorded_combinations(
     target: Target, report_name: str, source_encoding: str = "UTF-8"
-) -> list[dict[str, Any]]:
-    """重跑候選測試，取得受測方法實際收到的 enum 與 boolean 參數，以及物件的狀態。"""
+) -> Recorded:
+    """重跑候選測試，取得受測方法實際收到的 enum 與 boolean 參數、物件的狀態，以及漏出來的例外。"""
     java_home, classpath, runner = maven_test_environment(target.project, report_name)
     with tempfile.TemporaryDirectory(prefix="opencode-combinations-") as work:
         result = run_java_tool(
@@ -715,8 +722,9 @@ def recorded_combinations(
         raise RequestError(f"組合核對沒有回傳有效結果：{detail}") from exc
     if "error" in report:
         raise RequestError(report["error"])
-    methods: list[dict[str, Any]] = report["methods"]
-    return methods
+    return Recorded(
+        report["methods"], unexpected_crashes(target.worktree, target.test_file, report["crashes"])
+    )
 
 
 def run_mutation(
@@ -914,12 +922,12 @@ def validate(target: Target, data: dict[str, Any]) -> ValidationResult:
         )
 
     try:
+        recorded = recorded_combinations(
+            target, summary["reports"][0], java.settings.source_encoding
+        )
+        validation["crashes"] = recorded.crashes
         validation["combinations"], untested = check_combinations(
-            brief,
-            recorded_combinations(
-                target, summary["reports"][0], java.settings.source_encoding
-            ),
-            data.get("rule_issues", []),
+            brief, recorded.methods, data.get("rule_issues", [])
         )
     except RequestError as exc:
         if cancelled():
@@ -1049,6 +1057,8 @@ def attempt_record(
             record["rule_tests"] = validation["rule_tests"]
         if combinations:
             record["combinations"] = combinations
+        if "crashes" in validation:
+            record["crashes"] = validation["crashes"]
         if "mutation" in validation:
             record["mutation"] = validation["mutation"]
     if "mutation_survivors" in result:
