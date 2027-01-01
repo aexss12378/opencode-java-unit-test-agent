@@ -368,5 +368,6 @@ uv run pytest -n auto --dist worksteal .opencode/tests
 
 - 工具之間交換的紀錄，格式都定義在 `.opencode/tools/unit_test_records.py`。欄位改名或刪除時，mypy 會指出還在使用舊欄位的地方。
 - 型別和 lint 看不到的約定由 `.opencode/tests/test_repository.py` 檢查，例如每種驗證狀態都要寫進提示詞、CI 與工具檔頭的套件版本要一致。
+- `.mcp.json` 的 `unit-test` 刻意不設 `alwaysLoad`：這樣在這個專案做別的事時，不會每輪都帶上 13 個工具的說明。主對話會在需要時自動搜尋載入；子代理把工具逐一列在開頭的 `tools`，派工時就直接拿到完整說明。新增給子代理用的工具時，一定要列進去，否則它拿不到，也沒有搜尋工具可用。
 - CI 設定 `FORBID_SKIPS=1`，少裝套件而略過測試時會失敗。本機沒有這項限制。
 - 新增 CI 工作時，要列進 `.github/workflows/tests.yml` 的「全部檢查通過」。這個 repo 的規則變更把關也由它呼叫，沒通過就不能合併。
