@@ -921,7 +921,41 @@ class FooTest {
             },
         )
 
-    def test_states_the_method_cannot_read_are_not_required(self) -> None:
+    def test_only_states_the_class_cares_about_are_required(self) -> None:
+        source = """package example;
+
+public final class Foo {
+    public static final class Book {
+        boolean rare;
+        boolean damaged;
+        String title = "";
+    }
+
+    public boolean lend(Book book) { return !book.rare; }
+    public String cancel(Book book) { return book.title; }
+}
+"""
+        test = """package example;
+
+import org.junit.jupiter.api.Test;
+
+class FooTest {
+    @Test
+    void reads() {
+        new Foo().lend(new Foo.Book());
+        new Foo().cancel(new Foo.Book());
+    }
+}
+"""
+        with patch.dict(globals(), {"FOO": source}):
+            methods = self.run_tool(recorded_combinations, test)
+        # cancel 不讀 rare，但誤加這個條件時要抓得到；damaged 沒有任何方法在意。
+        self.assertEqual(
+            {m["method"]: {state["property"] for state in m["states"]} for m in methods},
+            {"lend": {"rare"}, "cancel": {"rare"}},
+        )
+
+    def test_single_action_methods_only_require_states_they_read(self) -> None:
         source = """package example;
 
 import java.util.ArrayList;
@@ -969,14 +1003,20 @@ public final class Foo {
     private static final Predicate<Book> STORED = book -> book.first;
     private static final List<Rule> RULES = List.of(book -> book.fresh);
 
-    public Owner move(Book book) { return book.owner; }
-    public boolean deleted(Book book) { return book.isDeleted(); }
-    public boolean byRule(Book book) { return rule.allows(book); }
-    public boolean byPredicate(Book book) { return predicate.test(book); }
-    public boolean byLambda(Book book) { return List.of(book).stream().anyMatch(item -> item.owner.vip); }
-    public boolean byStored(Book book) { return List.of(book).stream().anyMatch(STORED); }
-    public boolean byRules(Book book) { return RULES.get(0).allows(book); }
-    public Book sorted(Book book) {
+    private Object last;
+
+    private void keep(Object value) { last = value; }
+
+    public void move(Book book) { keep(book.owner); }
+    public void deleted(Book book) { keep(book.isDeleted()); }
+    public void byRule(Book book) { keep(rule.allows(book)); }
+    public void byPredicate(Book book) { keep(predicate.test(book)); }
+    public void byLambda(Book book) { keep(List.of(book).stream().anyMatch(item -> item.owner.vip)); }
+    public void byStored(Book book) { keep(List.of(book).stream().anyMatch(STORED)); }
+    public void byRules(Book book) { keep(RULES.get(0).allows(book)); }
+    public void sorted(Book book) { keep(first(book)); }
+
+    private static Book first(Book book) {
         List<Book> books = new ArrayList<>(List.of(book));
         Collections.sort(books);
         return books.get(0);
@@ -985,10 +1025,6 @@ public final class Foo {
 """
         test = """package example;
 
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertSame;
-import static org.junit.jupiter.api.Assertions.assertTrue;
-
 import org.junit.jupiter.api.Test;
 
 class FooTest {
@@ -996,41 +1032,39 @@ class FooTest {
     void reads() {
         Foo foo = new Foo();
         Foo.Book book = new Foo.Book();
-        assertSame(book.owner, foo.move(book));
-        assertFalse(foo.deleted(book));
-        assertTrue(foo.byRule(book));
-        assertFalse(foo.byPredicate(book));
-        assertFalse(foo.byLambda(book));
-        assertFalse(foo.byStored(book));
-        assertFalse(foo.byRules(book));
-        assertSame(book, foo.sorted(book));
+        foo.move(book);
+        foo.deleted(book);
+        foo.byRule(book);
+        foo.byPredicate(book);
+        foo.byLambda(book);
+        foo.byStored(book);
+        foo.byRules(book);
+        foo.sorted(book);
     }
 }
 """
         with patch.dict(globals(), {"FOO": source}):
             methods = self.run_tool(recorded_combinations, test)
+        expected: dict[str, set[str]] = {
+            "move": set(),
+            # owner 也有同一個上層欄位，但沒有人讀它的。
+            "deleted": {"deleted", "isDeleted()"},
+            # isLoose() 沒有被呼叫，但它的依據被讀了。
+            # 看不出是哪一個實作，所以同一個介面的都算。
+            "byRule": {"rare", "isLoose()", "fresh"},
+            "byRules": {"rare", "isLoose()", "fresh"},
+            "byPredicate": {"fresh", "first", "owner.vip"},
+            "byStored": {"fresh", "first", "owner.vip"},
+            "byLambda": {"owner.vip"},
+            "sorted": {"first"},
+        }
         seen: dict[str, set[str]] = {}
         for method in methods:
-            if method["line"] > 42:
+            if method["method"] in expected:
                 seen[method["method"]] = {state["property"] for state in method["states"]}
                 for call in method["calls"]:
                     self.assertEqual({state[1] for state in call["states"]}, seen[method["method"]])
-        self.assertEqual(
-            seen,
-            {
-                "move": set(),
-                # owner 也有同一個上層欄位，但沒有人讀它的。
-                "deleted": {"deleted", "isDeleted()"},
-                # isLoose() 沒有被呼叫，但它的依據被讀了。
-                # 看不出是哪一個實作，所以同一個介面的都算。
-                "byRule": {"rare", "isLoose()", "fresh"},
-                "byRules": {"rare", "isLoose()", "fresh"},
-                "byPredicate": {"fresh", "first", "owner.vip"},
-                "byStored": {"fresh", "first", "owner.vip"},
-                "byLambda": {"owner.vip"},
-                "sorted": {"first"},
-            },
-        )
+        self.assertEqual(seen, expected)
 
     def test_getters_and_field_comparisons_are_not_checked_for_states(self) -> None:
         source = """package example;

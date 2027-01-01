@@ -23,7 +23,7 @@ import java.util.zip.ZipFile;
 
 /**
  * 從類別檔找出一個方法連同它呼叫的專案程式會讀哪些欄位。
- * 方法讀不到的狀態不可能影響結果，所以不必要求測試。
+ * 整個受測類別都讀不到的狀態和它的規則無關，所以不必要求測試。
  *
  * <p>分不清楚會呼叫哪一個實作時全部算進去，寧可多列。看不到的有兩種：反射，以及第三方套件自己讀物件的欄位。
  * 只能使用 Java 8 的語法與 API。
@@ -130,7 +130,7 @@ final class StateReads {
     /**
      * 指定的方法會不會讀這個狀態。
      *
-     * @param target 受測方法所在的類別；{@code method} 是方法名稱，寫成欄位的 lambda 則是 {@code null}
+     * @param target 受測方法所在的類別；{@code method} 是方法名稱，{@code null} 代表整個類別
      * @param object 物件的類別；{@code owner} 是宣告這個狀態的類別，可能是它的上層
      * @param member 欄位名稱，或 {@code isOpen()} 這種方法
      */
@@ -175,9 +175,8 @@ final class StateReads {
         // 每項依序為：執行時的物件類別、宣告方法的類別、方法。
         Deque<String[]> pending = new ArrayDeque<>();
         for (String signature : types.get(start).methods.keySet()) {
-            // 欄位的 lambda 在初始化時建立，由初始化的程式找到本體。
             String name = signature.substring(0, signature.indexOf('('));
-            if (method == null ? name.startsWith("<") : name.equals(method)) {
+            if (method == null || name.equals(method)) {
                 pending.add(new String[] {receiver, start, signature});
             }
         }

@@ -1,6 +1,7 @@
 import com.sun.source.tree.BlockTree;
 import com.sun.source.tree.ClassTree;
 import com.sun.source.tree.CompilationUnitTree;
+import com.sun.source.tree.ExpressionStatementTree;
 import com.sun.source.tree.IdentifierTree;
 import com.sun.source.tree.LambdaExpressionTree;
 import com.sun.source.tree.MemberSelectTree;
@@ -65,8 +66,8 @@ public final class CombinationChecker {
         private String packageName;
         /** 所在類別的執行期名稱；內部類別以 {@code $} 分隔。 */
         private String className;
-        /** 寫成欄位的 lambda，不是方法。 */
-        private boolean field;
+        /** 只有一個動作、沒有回傳值，例如 setter。 */
+        private boolean single;
         private long line;
         private int bodyStart;
         /** 本體右大括號的位置；{@code -1} 表示無法加上記錄結果的程式，不核對結果。 */
@@ -189,7 +190,12 @@ public final class CombinationChecker {
         System.out.println("{\"methods\":[" + String.join(",", results) + "]}");
     }
 
-    /** 受測方法讀得到的狀態，每項依序為方法編號、物件、屬性；讀不到的不可能影響結果，不要求測試。 */
+    /**
+     * 要核對的狀態，每項依序為方法編號、物件、屬性。
+     *
+     * <p>同一個類別的其他方法會讀的狀態也要核對：這個方法現在沒讀，正是誤加條件時最容易用到的。
+     * 整個類別都不讀的狀態則和它的規則無關。setter 這種只有一個動作的方法，只看自己讀的。
+     */
     private static Set<List<String>> readable(
             List<String> lines, List<Method> methods, String classpath, String project) throws IOException {
         StateReads reads = new StateReads(classpath, project);
@@ -200,8 +206,7 @@ public final class CombinationChecker {
                 Method method = methods.get(Integer.parseInt(values.get(1)));
                 // 沒有類別的是參數本身。
                 if (values.get(5).isEmpty() || reads.canRead(
-                        method.className, method.field ? null : method.name,
-                        values.get(5), values.get(6), values.get(7))) {
+                        method.className, method.single ? method.name : null, values.get(5), values.get(6), values.get(7))) {
                     result.add(new ArrayList<>(values.subList(1, 4)));
                 }
             }
@@ -346,7 +351,7 @@ public final class CombinationChecker {
             Method method = new Method();
             method.name = element.getSimpleName().toString();
             method.className = task.getElements().getBinaryName((TypeElement) element.getEnclosingElement()).toString();
-            method.field = !isMethod;
+            method.single = isMethod && isSingleAction((MethodTree) tree);
             method.packageName = unit.getPackageName() == null ? "" : unit.getPackageName().toString();
             int start = (int) positions.getStartPosition(unit, tree);
             method.line = source.substring(0, start).chars().filter(value -> value == '\n').count() + 1;
@@ -408,6 +413,12 @@ public final class CombinationChecker {
         return value instanceof IdentifierTree
                 || value instanceof MemberSelectTree
                 && ((MemberSelectTree) value).getExpression().toString().equals("this");
+    }
+
+    private static boolean isSingleAction(MethodTree method) {
+        return method.getReturnType() != null && method.getReturnType().toString().equals("void")
+                && method.getBody().getStatements().size() == 1
+                && method.getBody().getStatements().get(0) instanceof ExpressionStatementTree;
     }
 
     /** {@code equals}、{@code hashCode} 與 {@code toString} 逐欄比對或輸出，不是依狀態決定結果的規則。 */
