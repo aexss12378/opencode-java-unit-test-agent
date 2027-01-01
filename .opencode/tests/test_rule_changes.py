@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / ".opencode/tools"))
 
 import check_rule_changes as checker
+from change_records import why
 from rule_change_record import (
     ACCEPT,
     ARCHIVE,
@@ -55,6 +56,7 @@ class Project:
     def __init__(self, root: Path) -> None:
         self.root = root
         self.git("init", "-q", "-b", "base")
+        self.git("config", "user.name", "王小明")
         self.commit({SOURCE: "class Foo { int limit = 5; }", TEST: source_of()})
         self.git("checkout", "-q", "-b", "work")
 
@@ -264,7 +266,8 @@ def test_written_reason_satisfies_the_check(project: Project) -> None:
     for answer, own, reason in ((ACCEPT, "", "看不出來"), (OWN_REASON, "讀者\n反映", "讀者 反映")):
         result = save_reason(project.root, draft(), answer, own)
         text = (project.root / result["location"]).read_text("utf-8")
-        assert checker.why(text) == reason
+        assert why(text) == reason
+        assert "確認原因的人：Git 設定的名字 王小明（未驗證），" in text
         project.git("add", "--all")
         project.git("commit", "-qm", "reason")
         assert RULE in checker.explained_rules(project.root, "HEAD", [("A", result["location"])])

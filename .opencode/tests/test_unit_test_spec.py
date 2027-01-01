@@ -11,14 +11,23 @@ from pathlib import Path
 import pytest
 from unit_test_fixtures import brief, source_path  # 先匯入，才找得到工具模組
 
+import unit_test_spec
 from maven_layout import is_specification
 from submit_unit_test import location_problem
 from unit_test_brief import build_brief
-from unit_test_spec import NOT_SURE, OWN_ANSWER, PURPOSE, question_problems, save_answer
+from unit_test_spec import (
+    NOT_SURE,
+    OWN_ANSWER,
+    PURPOSE,
+    question_problems,
+    question_text,
+    save_answer,
+)
 
 TARGET = "app.Hold"
 CODE = f"{source_path(TARGET)}#place"
 SPEC = "openspec/specs/book-hold/spec.md"
+ANSWERED = "GitHub 帳號 someone，2027-01-01 23:20 +0800，當時的提交 29a164b4"
 # 這份內容已用 OpenSpec 2.4.2 的 `openspec validate --specs --strict` 確認有效。
 EXPECTED = f"""# book-hold Specification
 
@@ -37,12 +46,15 @@ EXPECTED = f"""# book-hold Specification
 - **GIVEN** 讀者有 2 本書逾期
 - **WHEN** 他再預約一本書
 - **THEN** 預約被拒絕
+<!-- 回答的人：{ANSWERED} -->
 <!-- {CODE} -->
 """
 
 
 @pytest.fixture
-def repo(tmp_path: Path) -> Path:
+def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setattr(unit_test_spec, "account", lambda _repo: "GitHub 帳號 someone")
+    monkeypatch.setattr(unit_test_spec, "answer_record", lambda _repo, _who: ANSWERED)
     source = tmp_path / source_path(TARGET)
     source.parent.mkdir(parents=True)
     source.write_text("class Hold {\n    void place() {}\n    void run() {}\n}\n")
@@ -59,6 +71,7 @@ def question(**changes) -> dict:
         "current": "預約被拒絕",
         "code": CODE,
         "gap": "沒寫幾本算太多",
+        "guess": "",
         **changes,
     }
 
@@ -68,7 +81,7 @@ def test_answer_becomes_an_openspec_scenario(repo: Path) -> None:
     assert (repo / SPEC).read_text("utf-8") == EXPECTED
     assert result == {
         "status": "written",
-        "location": f"{SPEC}:13-18",
+        "location": f"{SPEC}:13-19",
         "rule": "假設讀者有 2 本書逾期，當他再預約一本書，那麼預約被拒絕",
         "differs_from_code": False,
     }
@@ -111,6 +124,55 @@ def test_windows_line_endings_are_kept(repo: Path) -> None:
     save_answer(repo, question(given="讀者有 3 本書逾期"), "預約成功", "")
     content = path.read_bytes()
     assert content.count(b"\n") == content.count(b"\r\n")
+
+
+GUESS = "逾期 2 本就拒絕 -- 先照分館做法"
+
+
+def mark_guess(repo: Path, text: str = GUESS) -> Path:
+    source = repo / source_path(TARGET)
+    source.write_bytes(
+        f"class Hold {{\r\n    // 推測：{text}\r\n    void place() {{}}\r\n"
+        "    void run() {} // 推測：別的\r\n}\r\n".encode("big5")
+    )
+    return source
+
+
+def test_confirmed_guess_moves_into_the_spec(repo: Path) -> None:
+    source = mark_guess(repo)
+    asked = question(guess=GUESS)
+    assert question_problems(repo, asked) == []
+    assert GUESS in question_text(asked, 0)
+    assert len(question_text(asked, 0).splitlines()) == 3
+    assert save_answer(repo, asked, "預約被拒絕", "")["guess"] == "confirmed"
+    assert source.read_bytes().decode("big5") == (
+        "class Hold {\r\n    void place() {}\r\n    void run() {} // 推測：別的\r\n}\r\n"
+    )
+    text = (repo / SPEC).read_text("utf-8")
+    assert "<!-- 確認的推測：逾期 2 本就拒絕 — 先照分館做法 -->\n<!-- 回答的人：" in text
+
+
+def test_rejected_guess_is_recorded_and_stays_marked(repo: Path) -> None:
+    source = mark_guess(repo)
+    before = source.read_bytes()
+    result = save_answer(repo, question(guess=GUESS), "預約成功", "")
+    assert (result["guess"], result["differs_from_code"]) == ("rejected", True)
+    assert source.read_bytes() == before
+    text = (repo / SPEC).read_text("utf-8")
+    assert "<!-- 否決的推測：" in text
+    assert "<!-- 回答時程式的結果：預約被拒絕 -->" in text
+
+
+def test_guess_must_match_one_mark(repo: Path) -> None:
+    mark_guess(repo)
+    assert "0 個" in question_problems(repo, question(guess="AI 自己編的"))[0]
+    mark_guess(repo, "別的")
+    assert "2 個" in question_problems(repo, question(guess="別的"))[0]
+
+
+def test_answers_without_a_name_are_refused(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(unit_test_spec, "account", lambda _repo: None)
+    assert "不知道回答的人是誰" in question_problems(repo, question())[0]
 
 
 def test_undecided_scenarios_are_never_written(repo: Path) -> None:

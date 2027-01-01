@@ -3,6 +3,8 @@
 規則就是有 UT 編號的測試：標題寫規則，測試證明程式真的這樣做。舊測試在新程式上失敗，
 代表行為變了，和測試後來有沒有被改掉無關。原因寫成 OpenSpec 的變更紀錄；OpenSpec 自己
 只檢查格式，不會執行程式，也不會擋下沒寫原因的紀錄，所以由這支工具核對。
+
+CI 也從這裡一併檢查新增的決定有沒有依據，見 check_decisions.py。
 """
 
 from __future__ import annotations
@@ -16,6 +18,9 @@ from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal, TypedDict
 
+import check_decisions
+from change_records import explained_records
+from check_decisions import default_base
 from check_unit_test_pull_request import CASE_ID, changed_files
 from java_environment import (
     JavaEnvironment,
@@ -39,7 +44,6 @@ from validate_unit_test import (
 )
 
 RECORD_NAME = "opencode-rule-changes.json"
-PROPOSAL = re.compile(r"openspec/changes/.+/proposal\.md")
 # 只改這些檔案時，程式的行為不會變。
 WITHOUT_BEHAVIOR = re.compile(
     r"(?!.*src/main/)(?:.+/)?(?:src/test|docs|openspec)/|\.(?:claude|opencode|github)/"
@@ -182,21 +186,13 @@ def run_rules(
     return failed, broken
 
 
-def why(text: str) -> str:
-    """取出變更紀錄的原因；註解不算內容。"""
-    section = re.search(r"^## Why[ \t]*$(.*?)(?=^## |\Z)", text, re.MULTILINE | re.DOTALL)
-    return re.sub(r"<!--.*?-->", "", section[1], flags=re.DOTALL).strip() if section else ""
-
-
 def explained_rules(repo: Path, head: str, changes: list[tuple[str, str]]) -> set[str]:
-    """這次改動新增、而且寫了原因的變更紀錄提到哪些規則；舊紀錄不能拿來抵用。"""
-    explained: set[str] = set()
-    for status, path in changes:
-        if status == "A" and PROPOSAL.fullmatch(path):
-            text = git(repo, "show", f"{head}:{path}")
-            if why(text):
-                explained |= set(re.findall(r"`([\w$.]+(?:#[\w$]+)?)`", text))
-    return explained
+    """這次新增、寫了原因的變更紀錄提到哪些規則。"""
+    return {
+        rule
+        for text in explained_records(repo, head, changes)
+        for rule in re.findall(r"`([\w$.]+(?:#[\w$]+)?)`", text)
+    }
 
 
 def new_title(method: str, old: str, titles: dict[str, str]) -> str | None:
@@ -274,16 +270,6 @@ def report(result: RuleChanges) -> str:
     return "\n".join(lines)
 
 
-def default_base(repo: Path) -> str:
-    result = run_command(
-        ["git", "symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
-        cwd=repo, timeout=120, env=None,
-    )
-    if result.returncode != 0:
-        raise RequestError("不知道要和哪個分支比較，請指定 base，例如 origin/main")
-    return result.stdout.strip()
-
-
 def record_file(repo: Path) -> Path:
     return git_directory(repo) / RECORD_NAME
 
@@ -320,7 +306,10 @@ def main() -> int:
         if args.json:
             print(json.dumps(for_agent(repo, args.base), ensure_ascii=False))
             return 0
-        result = find_changes(repo, args.base or default_base(repo))
+        base = args.base or default_base(repo)
+        decisions = check_decisions.find_decisions(repo, base)
+        print(f"{check_decisions.report(decisions)}\n", flush=True)
+        result = find_changes(repo, base)
     except (RequestError, WorktreeError, JavaEnvironmentError, OSError) as exc:
         if args.json:
             print(json.dumps({"status": "check-failed", "message": str(exc)}, ensure_ascii=False))
@@ -328,7 +317,7 @@ def main() -> int:
             print(f"無法檢查：{exc}")
         return 1
     print(report(result))
-    return 1 if any(item["problems"] for item in result["rules"]) else 0
+    return 1 if decisions.pending or any(item["problems"] for item in result["rules"]) else 0
 
 
 if __name__ == "__main__":

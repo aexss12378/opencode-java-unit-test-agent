@@ -1,7 +1,8 @@
 """把工程師對具體情境的回答寫成 OpenSpec 規格。
 
 問題由 AI 提出，但答案由 Claude Code 的表單直接交給工具，不經過 AI；寫進規格的文字也由
-工具組成。所以沒有人回答的事，不會變成規格。
+工具組成。所以沒有人回答的事，不會變成規格。claude.ai 的專案討論串沒有表單，答案只能由 AI
+轉記（unit_test_cli.py），所以要附上本人訊息的編號供人核對。
 """
 
 from __future__ import annotations
@@ -9,6 +10,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TypedDict
 
+from answered_by import account, answer_record
+from check_decisions import comment_safe, marks_in, remove_mark
 from maven_layout import is_source
 from submit_unit_test import location_problem
 from unit_test_brief import SCENARIO, SPEC_ROOT
@@ -32,6 +35,8 @@ class SpecQuestion(TypedDict):
     current: str
     code: str
     gap: str
+    # 這題要確認的推測：程式裡「推測：」後面的文字；沒有就是空字串。
+    guess: str
 
 
 class SpecResult(TypedDict, total=False):
@@ -39,6 +44,7 @@ class SpecResult(TypedDict, total=False):
     location: str
     rule: str
     differs_from_code: bool
+    guess: str
 
 
 def clean(text: str) -> str:
@@ -72,6 +78,13 @@ def question_problems(repo: Path, question: SpecQuestion) -> list[str]:
         problems.append("code 必須是 src/main/java 的方法")
     elif problem := location_problem(repo, question["code"]):
         problems.append(problem)
+    elif question["guess"]:
+        # 找不到或不只一個時，不知道確認後要拿掉哪一個標記。
+        found = marks_in(repo / question["code"].partition("#")[0]).count(question["guess"])
+        if found != 1:
+            problems.append(f"程式裡有 {found} 個內容相同的推測標記，guess 必須剛好對應一個")
+    if account(repo) is None:
+        problems.append("不知道回答的人是誰，請先登入 Git 平台的指令工具，或設定 git config user.name")
     texts = [question["topic"], question["given"], question["when"], *outcomes]
     if not all(map(clean, texts)):
         problems.append("主題、情境與結果不得空白")
@@ -93,10 +106,11 @@ def question_text(question: SpecQuestion, remaining: int) -> str:
     """Claude Code 的表單只直接顯示前三行，其餘會收起來，所以重點都要放在三行內。"""
     later = f"（之後約還有 {remaining} 題）" if remaining else "（最後一題）"
     path, _, method = question["code"].partition("#")
+    guess = f"；寫程式時的推測：{clean(question['guess'])}" if question["guess"] else ""
     return "\n".join(
         [
             f"假設{clean(question['given'])}，當{clean(question['when'])}，結果應該是什麼？{later}",
-            f"為什麼問：{clean(question['gap'])}",
+            f"為什麼問：{clean(question['gap'])}{guess}",
             f"AI 讀到程式現在的結果：{clean(question['current'])}（{Path(path).stem}.{method}）",
         ]
     )
@@ -113,7 +127,23 @@ def section_end(lines: list[str], heading: str, stops: tuple[str, ...]) -> int:
     return end
 
 
-def add_scenario(repo: Path, question: SpecQuestion, outcome: str) -> str:
+def audit_lines(repo: Path, question: SpecQuestion, outcome: str, message: str) -> list[str]:
+    """留下推測的內容、結果，以及誰在什麼時候回答；被否決的也留。"""
+    lines = []
+    current = clean(question["current"])
+    if question["guess"]:
+        verdict = "確認" if outcome == current else "否決"
+        lines.append(f"<!-- {verdict}的推測：{comment_safe(question['guess'])} -->")
+    if outcome != current:
+        lines.append(f"<!-- 回答時程式的結果：{comment_safe(current)} -->")
+    who = account(repo) or "不明"
+    lines.append(f"<!-- 回答的人：{comment_safe(answer_record(repo, who))} -->")
+    if message:
+        lines.append(f"<!-- 回答來源：claude.ai 專案討論串的訊息 {message}，由 AI 轉記，工具沒有核對 -->")
+    return lines
+
+
+def add_scenario(repo: Path, question: SpecQuestion, outcome: str, message: str = "") -> str:
     """只新增情境，不改動原有內容；回傳寫入的位置。"""
     spec = spec_path(question)
     path = repo / spec
@@ -134,6 +164,7 @@ def add_scenario(repo: Path, question: SpecQuestion, outcome: str) -> str:
         f"- **GIVEN** {clean(question['given'])}",
         f"- **WHEN** {clean(question['when'])}",
         f"- **THEN** {outcome}",
+        *audit_lines(repo, question, outcome, message),
         # 讓準備工具知道這條規則屬於哪支程式，沒排進任務單就不能派工。
         f"<!-- {question['code']} -->",
     ]
@@ -144,15 +175,26 @@ def add_scenario(repo: Path, question: SpecQuestion, outcome: str) -> str:
     return f"{spec}:{start + 1}-{start + len(block)}"
 
 
-def save_answer(repo: Path, question: SpecQuestion, answer: str, own: str) -> SpecResult:
+def save_answer(
+    repo: Path, question: SpecQuestion, answer: str, own: str, message: str = ""
+) -> SpecResult:
+    """`message` 是專案討論串裡本人回答的訊息編號；用表單回答時沒有。"""
     if answer == NOT_SURE:
         return {"status": "not-sure"}
     outcome = clean(own if answer == OWN_ANSWER else answer)
     if not outcome:
         return {"status": "own-answer-empty"}
-    return {
+    result: SpecResult = {
         "status": "written",
-        "location": add_scenario(repo, question, outcome),
+        "location": add_scenario(repo, question, outcome, message),
         "rule": f"假設{clean(question['given'])}，當{clean(question['when'])}，那麼{outcome}",
         "differs_from_code": outcome != clean(question["current"]),
     }
+    if question["guess"]:
+        # 否決的推測還留在程式裡，要等程式改成正確的結果才能拿掉標記。
+        if result["differs_from_code"]:
+            result["guess"] = "rejected"
+        else:
+            remove_mark(repo / question["code"].partition("#")[0], question["guess"])
+            result["guess"] = "confirmed"
+    return result
