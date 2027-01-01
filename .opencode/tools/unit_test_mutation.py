@@ -50,7 +50,7 @@ HINTS = {
     "忽略條件": "補一個只有這個條件成立（或不成立）的案例，並驗證兩者結果不同。",
     "算術運算": "使用會讓兩種運算得到不同結果的數值，並驗證確切結果。",
     "取位方式": "改用取位前後會不同的數值，例如第三位小數為 5 以上，並驗證確切結果。",
-    "傳入參數": "驗證相依物件收到的確切參數值，不要使用 any() 或 anyString()。",
+    "傳入參數": "驗證相依物件收到的確切參數值，不要使用 any() 或 anyString()；呼叫靜態方法時，補一個參數改壞後結果會不同的輸入。",
     "移除呼叫": "驗證這個呼叫確實發生且參數正確，或驗證用到它回傳值的確切結果。",
     "略過呼叫": "補一個會被這個呼叫擋下或改變結果的案例，並驗證確切的例外或結果。",
     "回傳值": "驗證確切的回傳值。",
@@ -160,6 +160,32 @@ def constructor(node: ET.Element) -> str:
     return f"new {owner}({', '.join(parameters)})"
 
 
+def operator_name(node: ET.Element) -> str:
+    return OPERATORS[node.findtext("mutator", "").rsplit(".", 1)[-1].split("_", 1)[0]]
+
+
+def place(node: ET.Element) -> tuple[str, ...]:
+    return tuple(
+        node.findtext(name, "")
+        for name in ("mutatedClass", "mutatedMethod", "methodDescription", "lineNumber")
+    )
+
+
+def statement(lines: list[str], line: int) -> str:
+    """從這一行取到括號成對為止；條件常拆成好幾行，只列第一行會看不到改壞的是哪一個。"""
+    if not 0 < line <= len(lines):
+        return ""
+    taken: list[str] = []
+    depth = 0
+    for text in lines[line - 1 :]:
+        taken.append(text)
+        code = re.sub(r"//.*|\"(\\.|[^\"\\])*\"|'(\\.|[^'\\])*'", "", text)
+        depth += code.count("(") - code.count(")")
+        if depth <= 0:
+            return " ".join(" ".join(taken).split())
+    return " ".join(lines[line - 1].split())
+
+
 def read_report(report: Path) -> list[Mutation]:
     try:
         root = ET.parse(report).getroot()
@@ -174,8 +200,18 @@ def read_report(report: Path) -> list[Mutation]:
                 node.findtext("methodDescription", "")
             )
 
+    # `a && b && c` 編成三個跳躍，位置的先後就是條件的先後。
+    conditions: dict[tuple[str, ...], set[int]] = {}
+    for node in nodes:
+        if operator_name(node) == "忽略條件":
+            conditions.setdefault(place(node), set()).add(int(node.findtext("indexes/index", "0")))
+
     def description(node: ET.Element) -> str:
         text = node.findtext("description", "")
+        positions = sorted(conditions.get(place(node), ()))
+        if operator_name(node) == "忽略條件" and len(positions) > 1:
+            number = positions.index(int(node.findtext("indexes/index", "0"))) + 1
+            text += f"（第 {number} 個條件，共 {len(positions)} 個）"
         shared = constructors.get(node.findtext("lineNumber", "0"), set())
         if node.findtext("mutatedMethod") != "<init>" or len(shared) < 2:
             return text
@@ -184,9 +220,7 @@ def read_report(report: Path) -> list[Mutation]:
     return [
         Mutation(
             line=int(node.findtext("lineNumber", "0")),
-            operator=OPERATORS[
-                node.findtext("mutator", "").rsplit(".", 1)[-1].split("_", 1)[0]
-            ],
+            operator=operator_name(node),
             description=description(node),
             owner=node.findtext("mutatedClass", ""),
             method=node.findtext("mutatedMethod", ""),
@@ -441,7 +475,7 @@ def summarize(mutations: list[Mutation], source: str) -> tuple[MutationSummary, 
             "id": f"M-{number:02d}",
             "line": line,
             "operator": operator,
-            "original": " ".join(lines[line - 1].split()) if 0 < line <= len(lines) else "",
+            "original": statement(lines, line),
             # 排序讓本機與 CI 的內容一致，才能比對 commit 裡的確認紀錄。
             "mutated": "；".join(sorted(descriptions)),
             "hint": HINTS[operator],
