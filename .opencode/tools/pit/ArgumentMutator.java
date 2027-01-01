@@ -44,7 +44,8 @@ public final class ArgumentMutator implements MethodMutatorFactory {
                 if (isBusinessCall(target, owner)) {
                     Type[] types = Type.getArgumentTypes(descriptor);
                     if (index < types.length && context.shouldMutate(context.registerMutation(ArgumentMutator.this,
-                            "changed argument " + (index + 1) + " of call to " + owner + "::" + name))) {
+                            "changed argument " + (index + 1) + " of call to " + owner + "::" + name
+                                    + " " + effect(types[index])))) {
                         changeArgument(mv, types, index);
                     }
                 }
@@ -74,6 +75,20 @@ public final class ArgumentMutator implements MethodMutatorFactory {
         for (int later = index + 1; later < types.length; later++) {
             local -= types[later].getSize();
             visitor.visitVarInsn(types[later].getOpcode(Opcodes.ILOAD), local);
+        }
+    }
+
+    /** 寫出參數被改成什麼，才知道要補哪種輸入；內容必須和 {@link #change} 一致。 */
+    private static String effect(Type type) {
+        switch (type.getSort()) {
+            case Type.BOOLEAN:
+                return "by negating it";
+            case Type.ARRAY:
+            case Type.OBJECT:
+                return type.getInternalName().equals("java/lang/String")
+                        ? "by appending # (null becomes null#)" : "to null";
+            default:
+                return "by adding 1";
         }
     }
 

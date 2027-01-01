@@ -800,6 +800,45 @@ class FooTest {
             [(x["line"], x["operator"], x["original"], x["mutated"]) for x in survivors],
         )
 
+    def test_missed_condition_is_identified_within_a_split_statement(self) -> None:
+        source = """package example;
+
+public final class Foo {
+    public int limit(boolean locked, String old, String value) {
+        if (locked && old == null // 還沒有單號（
+                && value != null) {
+            return 1;
+        }
+        return 0;
+    }
+}
+"""
+        test = """package example;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+import org.junit.jupiter.api.Test;
+
+class FooTest {
+    @Test
+    void valid() {
+        assertEquals(1, new Foo().limit(true, null, "a"));
+        assertEquals(0, new Foo().limit(false, null, "a"));
+        assertEquals(0, new Foo().limit(true, "a", "a"));
+    }
+}
+"""
+        with patch.dict(globals(), {"FOO": source}):
+            survivors = self.mutate(test).survivors
+        self.assertEqual(
+            [(x["line"], x["original"], x["mutated"]) for x in survivors],
+            [(
+                5,
+                "if (locked && old == null // 還沒有單號（ && value != null) {",
+                "removed conditional - replaced equality check with true（第 3 個條件，共 3 個）",
+            )],
+        )
+
     def test_only_arguments_that_reached_the_target_are_recorded(self) -> None:
         source = """package example;
 
@@ -1549,9 +1588,13 @@ class FooTest {
                     test.replace("CHECKED", checked).replace("EXPECTED", expected)
                 ).survivors
                 arguments = [x["mutated"] for x in survivors if x["operator"] == "傳入參數"]
+                effects = {
+                    1: "by adding 1", 2: "by appending # (null becomes null#)", 3: "by adding 1",
+                    4: "by negating it", 5: "to null", 6: "by adding 1",
+                }
                 self.assertEqual(
                     arguments,
-                    ["；".join(f"changed argument {n} of call to example/Foo$Port::send" for n in missed)]
+                    ["；".join(f"changed argument {n} of call to example/Foo$Port::send {effects[n]}" for n in missed)]
                     if missed else [],
                 )
 
