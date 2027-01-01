@@ -16,6 +16,7 @@ pytest.importorskip("mcp")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 
 import unit_test_cli as cli
+import unit_test_spec
 from unit_test_mcp import server
 from unit_test_worktree import write_record, brief_file
 
@@ -156,3 +157,53 @@ def test_mirror_is_only_for_cloud_and_keeps_existing_settings(
     settings.write_text("own", encoding="utf-8")
     cli.use_cloud_mirror()
     assert settings.read_text("utf-8") == "own"
+
+
+MESSAGE = "cmsg_01Abc"
+
+
+@pytest.fixture
+def asked(project: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    monkeypatch.setattr(unit_test_spec, "account", lambda _repo: "GitHub 帳號 someone")
+    source = "src/main/java/com/example/OrderId.java"
+    (project / source).write_text(
+        "public class OrderId {\n    // 推測：最多 64 字\n    void check() {}\n}\n", encoding="utf-8"
+    )
+    return cli.ask(project, {
+        "capability": "order", "topic": "編號長度", "given": "編號有 65 個字", "when": "建立訂單",
+        "outcomes": ["拒絕", "接受"], "current": "拒絕", "code": f"{source}#check",
+        "gap": "沒寫上限", "guess": "最多 64 字",
+    })
+
+
+def test_thread_answer_records_the_message(project: Path, asked: dict[str, Any]) -> None:
+    assert asked["choices"][1] == "拒絕"
+    result = cli.answer(project, asked["question"], 1, "", MESSAGE)
+    assert (result["status"], result["guess"]) == ("written", "confirmed")
+    text = (project / "openspec/specs/order/spec.md").read_text("utf-8")
+    assert f"訊息 {MESSAGE}，由 AI 轉記，工具沒有核對" in text
+    assert "推測" not in (project / "src/main/java/com/example/OrderId.java").read_text("utf-8")
+    with pytest.raises(cli.RequestError, match="沒有等待回答"):
+        cli.answer(project, asked["question"], 1, "", MESSAGE)
+
+
+@pytest.mark.parametrize(
+    ("choice", "own", "message", "problem"),
+    [
+        (1, "", "Justin 說可以", "訊息編號"),
+        (9, "", MESSAGE, "1 到 4"),
+        (1, "其實要看情況", MESSAGE, "只有選"),
+    ],
+)
+def test_unclear_thread_answers_are_refused(
+    project: Path, asked: dict[str, Any], choice: int, own: str, message: str, problem: str
+) -> None:
+    with pytest.raises(cli.RequestError, match=problem):
+        cli.answer(project, asked["question"], choice, own, message)
+    assert not (project / "openspec").exists()
+
+
+def test_question_is_checked_again_before_writing(project: Path, asked: dict[str, Any]) -> None:
+    (project / "src/main/java/com/example/OrderId.java").write_text("class OrderId { void check() {} }")
+    with pytest.raises(cli.RequestError, match="過時"):
+        cli.answer(project, asked["question"], 1, "", MESSAGE)

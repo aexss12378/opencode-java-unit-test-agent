@@ -1,7 +1,8 @@
 """把工程師對具體情境的回答寫成 OpenSpec 規格。
 
 問題由 AI 提出，但答案由 Claude Code 的表單直接交給工具，不經過 AI；寫進規格的文字也由
-工具組成。所以沒有人回答的事，不會變成規格。
+工具組成。所以沒有人回答的事，不會變成規格。claude.ai 的專案討論串沒有表單，答案只能由 AI
+轉記（unit_test_cli.py），所以要附上本人訊息的編號供人核對。
 """
 
 from __future__ import annotations
@@ -126,7 +127,7 @@ def section_end(lines: list[str], heading: str, stops: tuple[str, ...]) -> int:
     return end
 
 
-def audit_lines(repo: Path, question: SpecQuestion, outcome: str) -> list[str]:
+def audit_lines(repo: Path, question: SpecQuestion, outcome: str, message: str) -> list[str]:
     """留下推測的內容、結果，以及誰在什麼時候回答；被否決的也留。"""
     lines = []
     current = clean(question["current"])
@@ -136,10 +137,13 @@ def audit_lines(repo: Path, question: SpecQuestion, outcome: str) -> list[str]:
     if outcome != current:
         lines.append(f"<!-- 回答時程式的結果：{comment_safe(current)} -->")
     who = account(repo) or "不明"
-    return [*lines, f"<!-- 回答的人：{comment_safe(answer_record(repo, who))} -->"]
+    lines.append(f"<!-- 回答的人：{comment_safe(answer_record(repo, who))} -->")
+    if message:
+        lines.append(f"<!-- 回答來源：claude.ai 專案討論串的訊息 {message}，由 AI 轉記，工具沒有核對 -->")
+    return lines
 
 
-def add_scenario(repo: Path, question: SpecQuestion, outcome: str) -> str:
+def add_scenario(repo: Path, question: SpecQuestion, outcome: str, message: str = "") -> str:
     """只新增情境，不改動原有內容；回傳寫入的位置。"""
     spec = spec_path(question)
     path = repo / spec
@@ -160,7 +164,7 @@ def add_scenario(repo: Path, question: SpecQuestion, outcome: str) -> str:
         f"- **GIVEN** {clean(question['given'])}",
         f"- **WHEN** {clean(question['when'])}",
         f"- **THEN** {outcome}",
-        *audit_lines(repo, question, outcome),
+        *audit_lines(repo, question, outcome, message),
         # 讓準備工具知道這條規則屬於哪支程式，沒排進任務單就不能派工。
         f"<!-- {question['code']} -->",
     ]
@@ -171,7 +175,10 @@ def add_scenario(repo: Path, question: SpecQuestion, outcome: str) -> str:
     return f"{spec}:{start + 1}-{start + len(block)}"
 
 
-def save_answer(repo: Path, question: SpecQuestion, answer: str, own: str) -> SpecResult:
+def save_answer(
+    repo: Path, question: SpecQuestion, answer: str, own: str, message: str = ""
+) -> SpecResult:
+    """`message` 是專案討論串裡本人回答的訊息編號；用表單回答時沒有。"""
     if answer == NOT_SURE:
         return {"status": "not-sure"}
     outcome = clean(own if answer == OWN_ANSWER else answer)
@@ -179,7 +186,7 @@ def save_answer(repo: Path, question: SpecQuestion, answer: str, own: str) -> Sp
         return {"status": "own-answer-empty"}
     result: SpecResult = {
         "status": "written",
-        "location": add_scenario(repo, question, outcome),
+        "location": add_scenario(repo, question, outcome, message),
         "rule": f"假設{clean(question['given'])}，當{clean(question['when'])}，那麼{outcome}",
         "differs_from_code": outcome != clean(question["current"]),
     }
