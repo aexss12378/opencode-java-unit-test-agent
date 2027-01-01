@@ -1112,6 +1112,16 @@ public final class Foo {
 
     @Override
     public String toString() { return label(); }
+
+    private final Foo parent = null;
+    private final Boolean late = null;
+    public Foo parent() { return real(parent); }
+    public Foo checkedParent() { return java.util.Objects.requireNonNull(this.parent); }
+    public boolean early() { return isFalse(late); }
+    public Boolean late() { return real(late); }
+    public Foo other() { return real(parent.parent); }
+    private static <T> T real(T value) { return value; }
+    private static boolean isFalse(Boolean value) { return !value; }
 }
 """
         test = """package example;
@@ -1129,7 +1139,7 @@ class FooTest {
             methods = self.run_tool(recorded_combinations, test)
         self.assertEqual(
             [(method["method"], method["line"]) for method in methods],
-            [("label", 10), ("open", 11), ("equals", 17)],
+            [("label", 10), ("open", 11), ("equals", 17), ("early", 29), ("late", 30), ("other", 31)],
         )
 
     def lending(self, body: str) -> list[str]:
@@ -1146,6 +1156,8 @@ public final class Foo {
         private final UUID id = UUID.randomUUID();
         private final String code = UUID.randomUUID().toString();
         private final Instant created = Instant.now();
+        private final java.util.Date updated = new java.util.Date();
+        private final java.time.LocalDateTime local = java.time.LocalDateTime.now();
         private final Kind kind;
         private final int copies;
 
@@ -1206,6 +1218,7 @@ class FooTest {
         self.assertEqual(
             self.lending(
                 """assertEquals(true, new Foo().lend(plain(1)));
+        try { Thread.sleep(1100); } catch (InterruptedException error) { throw new AssertionError(error); }
         assertEquals(false, new Foo().lend(rare(1)));
         assertEquals(true, new Foo().lend(rare(2)));"""
             ),

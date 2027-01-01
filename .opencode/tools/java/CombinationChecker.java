@@ -34,6 +34,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import javax.lang.model.element.Element;
 import javax.lang.model.element.ElementKind;
+import javax.lang.model.element.ExecutableElement;
 import javax.lang.model.element.Modifier;
 import javax.lang.model.element.TypeElement;
 import javax.lang.model.type.DeclaredType;
@@ -341,7 +342,8 @@ public final class CombinationChecker {
             }
             Tree tree = path.getLeaf();
             boolean isMethod = tree instanceof MethodTree;
-            if (isMethod && (isGetter((MethodTree) tree) || isObjectMethod((MethodTree) tree)
+            if (isMethod && (isGetter((MethodTree) tree) || isConvertedField(trees, path)
+                    || isObjectMethod((MethodTree) tree)
                     || comparisons.contains(element))) {
                 continue;
             }
@@ -418,6 +420,41 @@ public final class CombinationChecker {
         return value instanceof IdentifierTree
                 || value instanceof MemberSelectTree
                 && ((MemberSelectTree) value).getExpression().toString().equals("this");
+    }
+
+    /**
+     * 把自己的一個欄位交給靜態方法，再回傳相同型別的內容，例如 {@code return Proxies.unwrap(parent);}。
+     *
+     * <p>結果是 enum 或 boolean 時可能是規則，仍要核對。
+     */
+    private static boolean isConvertedField(Trees trees, TreePath path) {
+        MethodTree method = (MethodTree) path.getLeaf();
+        if (!method.getParameters().isEmpty() || method.getBody().getStatements().size() != 1
+                || !(method.getBody().getStatements().get(0) instanceof ReturnTree)) {
+            return false;
+        }
+        ReturnTree returned = (ReturnTree) method.getBody().getStatements().get(0);
+        if (!(returned.getExpression() instanceof MethodInvocationTree)) {
+            return false;
+        }
+        MethodInvocationTree call = (MethodInvocationTree) returned.getExpression();
+        if (call.getArguments().size() != 1) {
+            return false;
+        }
+        TreePath callPath = new TreePath(new TreePath(new TreePath(path, method.getBody()), returned), call);
+        Element called = trees.getElement(new TreePath(callPath, call.getMethodSelect()));
+        Tree argument = call.getArguments().get(0);
+        Element field = trees.getElement(new TreePath(callPath, argument));
+        if (called == null || !called.getModifiers().contains(Modifier.STATIC)
+                || field == null || field.getKind() != ElementKind.FIELD
+                || !(argument instanceof IdentifierTree || argument.toString().startsWith("this."))
+                || field.asType().getKind() != TypeKind.DECLARED) {
+            return false;
+        }
+        TypeElement type = (TypeElement) ((DeclaredType) field.asType()).asElement();
+        return type.getKind() != ElementKind.ENUM && !type.getQualifiedName().contentEquals("java.lang.Boolean")
+                && field.asType().toString().equals(
+                        ((ExecutableElement) trees.getElement(path)).getReturnType().toString());
     }
 
     private static boolean isSingleAction(MethodTree method) {
