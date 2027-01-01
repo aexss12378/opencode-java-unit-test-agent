@@ -60,6 +60,8 @@ class ClassReport:
     excluded_reason: str | None = None
     # 突變測試沒抓到的改法，附上協調代理的判斷。
     survivors: list[ReviewedSurvivor] = field(default_factory=list)
+    # 照程式推測、但在測試檔裡找不到宣告而沒有加註解的測試方法。
+    unmarked: list[str] = field(default_factory=list)
 
     @property
     def name(self) -> str:
@@ -245,6 +247,16 @@ def table_lines(tables: list[tuple[str, list[Row]]], header: str) -> list[str]:
     return lines or ["無", ""]
 
 
+def mark_lines(included: list[ClassReport]) -> list[str]:
+    if not any(report.passed["assumptions"] for report in included):
+        return []
+    lines = ["工具已在這些測試上方加註解：失敗代表行為變了，要再判斷是改壞還是刻意修改。同時也測到規格的，註解會寫明。", ""]
+    unmarked = [f"`{report.name}Test#{name}`" for report in included for name in report.unmarked]
+    if unmarked:
+        lines += [f"找不到宣告、沒有加註解的測試：{'、'.join(unmarked)}", ""]
+    return lines
+
+
 def count_lines(tables: list[tuple[str, list[Row]]]) -> list[str]:
     lines = [f"- {name}：{len(rows)} 條" for name, rows in tables if rows]
     return [*(lines or ["無"]), ""]
@@ -324,6 +336,7 @@ def render(
         *rules,
         "## 3. 規格沒寫，照現有程式推測",
         "",
+        *mark_lines(included),
         *assumptions,
         "## 4. 突變測試",
         "",

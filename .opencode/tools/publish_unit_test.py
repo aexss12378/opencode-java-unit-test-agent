@@ -16,7 +16,13 @@ from java_environment import (
     environment_problem,
     resolve_java,
 )
-from maven_layout import SOURCE_ROOT, find_module, is_source, candidate_file
+from maven_layout import (
+    SOURCE_ROOT,
+    candidate_file,
+    find_module,
+    is_source,
+    python_codec,
+)
 from pull_request_platforms import (
     PlatformError,
     PullRequestPublisher,
@@ -30,6 +36,7 @@ from submit_unit_test import (
     passed_validation,
 )
 from unit_test_groups import OTHER, group_by_feature, split
+from unit_test_marks import mark_tests
 from unit_test_survivors import (
     REJECTED,
     commit_lines,
@@ -180,26 +187,47 @@ def run_group_tests(
     }
 
 
-def pick_commit(worktree: Path, report: ClassReport) -> None:
+def pick_commit(
+    worktree: Path, report: ClassReport, module: PurePosixPath, java: JavaEnvironment
+) -> None:
+    """收進一個類別的提交，並標出哪些測試是照程式推測的。
+
+    標記只加在合併後的提交：工作樹裡的測試檔要和驗證過的內容相同，退回重做時才能核對。
+    """
     unsigned = ("-c", "commit.gpgSign=false")
     git(
         worktree, *unsigned, "cherry-pick", report.passed["commit_sha"],
         message="無法合併測試提交",
     )
+    path = candidate_file(module, report.target_class)
+    file = worktree / path
+    original = file.read_bytes()
+    marked, report.unmarked = mark_tests(
+        original,
+        report.passed,
+        ascii_only=python_codec(java.settings.source_encoding) != "utf-8",
+    )
+    if marked == original and not report.survivors:
+        return
+    file.write_bytes(marked)
+    message = ["--no-edit"]
     if report.survivors:
-        message = "\n".join(
-            [
-                f"新增 {report.target_class} 單元測試",
-                "",
-                "突變測試沒抓到、已由協調代理逐項確認的改法（CI 依此核對）：",
-                "",
-                *commit_lines(report.survivors),
-            ]
-        )
-        git(
-            worktree, *unsigned, "commit", "--quiet", "--amend", "-m", message,
-            message="無法記錄確認過的改法",
-        )
+        message = [
+            "-m",
+            "\n".join(
+                [
+                    f"新增 {report.target_class} 單元測試",
+                    "",
+                    "突變測試沒抓到、已由協調代理逐項確認的改法（CI 依此核對）：",
+                    "",
+                    *commit_lines(report.survivors),
+                ]
+            ),
+        ]
+    git(
+        worktree, *unsigned, "commit", "--quiet", "--amend", *message, "--", path.as_posix(),
+        message="無法記錄標記或確認過的改法",
+    )
 
 
 def combine(worktree: Path, base_commit: str, included: list[ClassReport]) -> int:
@@ -207,16 +235,16 @@ def combine(worktree: Path, base_commit: str, included: list[ClassReport]) -> in
     environments: dict[PurePosixPath, JavaEnvironment] = {}
     while remaining := [item for item in included if not item.excluded_reason]:
         git(worktree, "reset", "--quiet", "--hard", base_commit)
-        for item in remaining:
-            pick_commit(worktree, item)
         modules: dict[PurePosixPath, list[ClassReport]] = {}
         for item in remaining:
-            modules.setdefault(find_module(worktree, item.target_class), []).append(item)
+            module = find_module(worktree, item.target_class)
+            if module not in environments:
+                environments[module] = resolve_java(worktree, run_command, module)
+            pick_commit(worktree, item, module, environments[module])
+            modules.setdefault(module, []).append(item)
         tests = 0
         failures: dict[str, str] = {}
         for module, members in modules.items():
-            if module not in environments:
-                environments[module] = resolve_java(worktree, run_command, module)
             executed, failed = run_group_tests(worktree, members, environments[module], module)
             tests += executed
             failures |= failed
