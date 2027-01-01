@@ -84,14 +84,9 @@ def test_reads_stay_inside_project(project: Path, agent: str) -> None:
     assert decision(project, agent, "Grep", pattern="x", path="/etc") == "deny"
 
 
-def test_worker_reads_production_source_only_through_context_tool(project: Path) -> None:
-    for path in (
-        f"{WORKTREE}/src/main/java/com/example/OrderId.java",
-        "src/main/java/com/example/OrderId.java",
-    ):
-        assert decision(project, "unit-test", "Read", file_path=path) == "deny"
-        assert decision(project, None, "Read", file_path=path) is None
-    for path in (TEST_FILE, f"{WORKTREE}/pom.xml", "src/main/resources/application.yml"):
+def test_worker_can_read_production_source(project: Path) -> None:
+    source = f"{WORKTREE}/src/main/java/com/example/OrderId.java"
+    for path in (source, TEST_FILE, f"{WORKTREE}/pom.xml", "src/main/resources/application.yml"):
         assert decision(project, "unit-test", "Read", file_path=path) == "allow"
 
 

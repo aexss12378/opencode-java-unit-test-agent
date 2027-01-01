@@ -38,6 +38,11 @@ def resolve_worktree(repo: Path, relative: str) -> Path:
     return worktree
 
 
+def utf8_copies(worktree: Path) -> Path:
+    """不是 UTF-8 的正式原始碼轉成 UTF-8 的副本；內建讀檔只認得 UTF-8。"""
+    return worktree.with_name(f"{worktree.name}.utf8")
+
+
 def content_hash(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 

@@ -19,8 +19,11 @@ from maven_layout import (
     find_module,
     is_specification,
     missing_pom_message,
+    read_source,
+    source_codec,
     source_modules,
     candidate_file,
+    SOURCE_ROOT,
 )
 from probe_build import probe_once
 from read_unit_test_specs import check_specs
@@ -43,6 +46,7 @@ from unit_test_worktree import (
     WorktreeError,
     read_run,
     run_file,
+    utf8_copies,
     write_run,
 )
 from validate_unit_test import (
@@ -108,6 +112,17 @@ def ignore_worktrees(repo: Path) -> None:
         stream.write(f"{separator}/{WORKTREE_DIRECTORY}/\n")
     if not worktrees_ignored(repo):
         raise RequestError(f"專案的 Git 設定不允許排除 {WORKTREE_DIRECTORY}/")
+
+
+def copy_as_utf8(worktree: Path) -> None:
+    for module in source_modules(worktree):
+        for path in (worktree / module / SOURCE_ROOT).rglob("*.java"):
+            content = path.read_bytes()
+            if content.isascii() or source_codec(content, path) == "utf-8":
+                continue
+            copy = utf8_copies(worktree) / path.relative_to(worktree)
+            copy.parent.mkdir(parents=True, exist_ok=True)
+            copy.write_text(read_source(path), encoding="utf-8")
 
 
 class Prepared(TypedDict):
@@ -254,6 +269,7 @@ def prepare_batch(
     for item in result["worktrees"]:
         name = item["target_class"]
         write_brief(repo / item["worktree"], briefs[name])
+        copy_as_utf8(repo / item["worktree"])
         entry = planned_test(plan[name])
         entry["starts"] += 1
         entry["run_id"] = result["run_id"]
