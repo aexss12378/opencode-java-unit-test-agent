@@ -1,13 +1,19 @@
+import com.sun.source.tree.BinaryTree;
 import com.sun.source.tree.BlockTree;
 import com.sun.source.tree.ClassTree;
 import com.sun.source.tree.CompilationUnitTree;
+import com.sun.source.tree.ConditionalExpressionTree;
 import com.sun.source.tree.ExpressionStatementTree;
+import com.sun.source.tree.ExpressionTree;
 import com.sun.source.tree.IdentifierTree;
+import com.sun.source.tree.IfTree;
 import com.sun.source.tree.LambdaExpressionTree;
 import com.sun.source.tree.MemberSelectTree;
 import com.sun.source.tree.MethodInvocationTree;
 import com.sun.source.tree.MethodTree;
+import com.sun.source.tree.ParenthesizedTree;
 import com.sun.source.tree.ReturnTree;
+import com.sun.source.tree.StatementTree;
 import com.sun.source.tree.Tree;
 import com.sun.source.tree.VariableTree;
 import com.sun.source.util.JavacTask;
@@ -77,6 +83,8 @@ public final class CombinationChecker {
         private final List<int[]> returns = new ArrayList<>();
         /** 要記錄狀態的變數；非靜態方法包含 {@code this}。 */
         private final List<String> objects = new ArrayList<>();
+        /** 有值時就是這個方法結果的狀態，例如 null 當成 false 的 getter 所回傳的欄位。 */
+        private final List<String> echoes = new ArrayList<>();
         private final List<String> parameters = new ArrayList<>();
         private final List<String> types = new ArrayList<>();
         private final List<List<String>> constants = new ArrayList<>();
@@ -189,6 +197,7 @@ public final class CombinationChecker {
                             .map(CombinationChecker::array).collect(Collectors.joining(",")) + "]"
                     + ",\"observed\":[" + String.join(",", observed.get(index)) + "]"
                     + ",\"objects\":" + array(method.objects)
+                    + ",\"echoes\":" + array(method.echoes)
                     + ",\"states\":"
                     + (statesRead ? "[" + String.join(",", states.get(index)) + "]" : "null")
                     + ",\"calls\":"
@@ -374,6 +383,7 @@ public final class CombinationChecker {
             }
             if (isMethod && !element.getModifiers().contains(Modifier.STATIC)) {
                 method.objects.add("this");
+                addEchoes(method, path);
             }
             method.bodyEnd = (int) positions.getEndPosition(unit, body) - 1;
             new TreePathScanner<Void, Void>() {
@@ -427,6 +437,92 @@ public final class CombinationChecker {
         return value instanceof IdentifierTree
                 || value instanceof MemberSelectTree
                 && ((MemberSelectTree) value).getExpression().toString().equals("this");
+    }
+
+    /**
+     * 欄位是 null 就給預設值、否則原樣回傳的 getter：欄位有值時，結果一定就是那個值。
+     *
+     * <p>記下這個欄位，以及只回傳它或轉給這個方法的 {@code isXxx()}；其他狀態照樣核對。
+     */
+    private static void addEchoes(Method method, TreePath path) {
+        MethodTree tree = (MethodTree) path.getLeaf();
+        String field = tree.getParameters().isEmpty() ? defaultedField(tree.getBody().getStatements()) : null;
+        if (field == null) {
+            return;
+        }
+        ClassTree owner = (ClassTree) path.getParentPath().getLeaf();
+        boolean declared = false;
+        List<String> forwarded = new ArrayList<>();
+        for (Tree member : owner.getMembers()) {
+            if (member instanceof VariableTree) {
+                declared |= ((VariableTree) member).getName().contentEquals(field);
+            } else if (member instanceof MethodTree && ((MethodTree) member).getBody() != null
+                    && isGetter((MethodTree) member)) {
+                String value = ((ReturnTree) ((MethodTree) member).getBody().getStatements().get(0))
+                        .getExpression().toString();
+                if (value.equals(field) || value.equals("this." + field) || value.equals(tree.getName() + "()")) {
+                    forwarded.add(((MethodTree) member).getName() + "()");
+                }
+            }
+        }
+        if (declared) {
+            method.echoes.add(field);
+            method.echoes.addAll(forwarded);
+        }
+    }
+
+    /** 只認得欄位和 null 比較的三種寫法；條件多一點就可能是規則，回傳 {@code null}。 */
+    private static String defaultedField(List<? extends StatementTree> statements) {
+        StatementTree last = statements.isEmpty() ? null : statements.get(statements.size() - 1);
+        if (!(last instanceof ReturnTree) || ((ReturnTree) last).getExpression() == null) {
+            return null;
+        }
+        ExpressionTree returned = ((ReturnTree) last).getExpression();
+        ExpressionTree condition;
+        ExpressionTree whenNull;
+        ExpressionTree otherwise;
+        if (statements.size() == 1 && returned instanceof ConditionalExpressionTree) {
+            condition = ((ConditionalExpressionTree) returned).getCondition();
+            whenNull = ((ConditionalExpressionTree) returned).getTrueExpression();
+            otherwise = ((ConditionalExpressionTree) returned).getFalseExpression();
+        } else if (statements.size() == 2 && statements.get(0) instanceof IfTree
+                && ((IfTree) statements.get(0)).getElseStatement() == null) {
+            condition = ((IfTree) statements.get(0)).getCondition();
+            whenNull = onlyReturned(((IfTree) statements.get(0)).getThenStatement());
+            otherwise = returned;
+        } else {
+            return null;
+        }
+        while (condition instanceof ParenthesizedTree) {
+            condition = ((ParenthesizedTree) condition).getExpression();
+        }
+        if (condition.getKind() != Tree.Kind.EQUAL_TO && condition.getKind() != Tree.Kind.NOT_EQUAL_TO) {
+            return null;
+        }
+        ExpressionTree left = ((BinaryTree) condition).getLeftOperand();
+        ExpressionTree right = ((BinaryTree) condition).getRightOperand();
+        ExpressionTree compared = left.getKind() == Tree.Kind.NULL_LITERAL ? right
+                : right.getKind() == Tree.Kind.NULL_LITERAL ? left : null;
+        ExpressionTree value = condition.getKind() == Tree.Kind.EQUAL_TO ? otherwise : whenNull;
+        String field = compared == null ? null : fieldName(compared);
+        return field != null && value != null && field.equals(fieldName(value)) ? field : null;
+    }
+
+    private static ExpressionTree onlyReturned(StatementTree statement) {
+        StatementTree only = statement;
+        if (statement instanceof BlockTree && ((BlockTree) statement).getStatements().size() == 1) {
+            only = ((BlockTree) statement).getStatements().get(0);
+        }
+        return only instanceof ReturnTree ? ((ReturnTree) only).getExpression() : null;
+    }
+
+    private static String fieldName(ExpressionTree value) {
+        if (value instanceof IdentifierTree) {
+            return ((IdentifierTree) value).getName().toString();
+        }
+        return value instanceof MemberSelectTree
+                && ((MemberSelectTree) value).getExpression().toString().equals("this")
+                ? ((MemberSelectTree) value).getIdentifier().toString() : null;
     }
 
     /**

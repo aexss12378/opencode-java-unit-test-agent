@@ -165,8 +165,13 @@ def missing_outcomes(method: dict[str, Any], skip_parameters: bool) -> dict[str,
         groups.setdefault((key[0], frozenset(map(frozenset, members.values()))), []).append(key)
 
     missing: dict[str, list[str]] = {}
+    # 直接回傳這些狀態的 getter，不可能在某個值時得到另一個值；碰巧一起變動的其他狀態仍要核對。
+    echoes = {("this", name) for name in method.get("echoes", [])}
     for same in groups.values():
-        key = same[0]
+        candidates = [key for key in same if key not in echoes]
+        if not candidates:
+            continue
+        key = candidates[0]
         values = sorted({states[key] for _, states, _ in calls if key in states})
         if len(values) < 2:
             continue

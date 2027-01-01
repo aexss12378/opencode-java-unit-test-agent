@@ -27,7 +27,7 @@ from unit_test_mutation import (
     MutationNetworkError,
     same_switch_result,
 )
-from unit_test_rules import check_combinations
+from unit_test_rules import check_combinations, missing_outcomes
 from validate_unit_test import (
     MAXIMUM_ATTEMPTS_VARIABLE,
     RequestError,
@@ -875,7 +875,7 @@ class FooTest {
         with patch.dict(globals(), {"FOO": source}):
             methods = self.run_tool(recorded_combinations, test).methods
         self.assertEqual(
-            [{key: method[key] for key in method if key not in ("objects", "states", "calls")} for method in methods[:1]],
+            [{key: method[key] for key in method if key not in ("objects", "echoes", "states", "calls")} for method in methods[:1]],
             [
                 {
                     "method": "next",
@@ -1263,6 +1263,70 @@ class FooTest {
         self.assertEqual(
             [(method["method"], method["line"]) for method in methods],
             [("label", 10), ("open", 11), ("equals", 17), ("early", 29), ("late", 30), ("other", 31)],
+        )
+
+    def test_getter_with_a_default_is_not_asked_for_impossible_results(self) -> None:
+        source = """package example;
+
+public final class Foo {
+    private final Boolean open;
+    private final boolean late;
+
+    public Foo(Boolean open, boolean late) { this.open = open; this.late = late; }
+
+    public Boolean byIf() { if (open == null) { return false; } return open; }
+    public Boolean byThis() { if (null != this.open) return this.open; return false; }
+    public Boolean byChoice() { return (open == null) ? Boolean.FALSE : open; }
+    public boolean isOpen() { return byIf(); }
+
+    public Boolean swapped() { return open == null ? open : Boolean.FALSE; }
+    public Boolean other() { if (open == null) { return false; } return late; }
+    public Boolean both() { if (open == null || late) { return false; } return open; }
+    public Boolean argument(Boolean open) { if (open == null) { return false; } return open; }
+}
+"""
+        test = """package example;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+import org.junit.jupiter.api.Test;
+
+class FooTest {
+    @Test
+    void byIf() {
+        assertEquals(true, new Foo(true, false).byIf());
+        assertEquals(false, new Foo(false, false).byIf());
+        assertEquals(false, new Foo(null, true).byIf());
+    }
+}
+"""
+        with patch.dict(globals(), {"FOO": source}):
+            methods = self.run_tool(recorded_combinations, test).methods
+        self.assertEqual(
+            {method["method"]: method["echoes"] for method in methods if method["echoes"]},
+            {name: ["open", "isOpen()"] if name == "byIf" else ["open"] for name in ("byIf", "byThis", "byChoice")},
+        )
+        # late 和結果無關，仍要看到它搭配 true，才抓得到多加的條件。
+        missing = [
+            line.split("：")[1]
+            for item in check_combinations(None, methods, [])[1]
+            if "byIf()" in item["name"]
+            for line in item["missing"]
+        ]
+        self.assertEqual(missing, ["late = true 時沒有出現過「回傳 true」"])
+
+    def test_state_that_only_happens_to_change_with_the_returned_field_is_still_checked(self) -> None:
+        method = {
+            "method": "getOpen", "line": 1, "parameters": [], "objects": ["this"], "echoes": ["open"],
+            "calls": [
+                {"outcome": f"回傳 {value}", "states": [["this", "open", value], ["this", "late", value]],
+                 "details": ["this.open", value, "this.late", value, "this.size", value]}
+                for value in ("false", "true")
+            ],
+        }
+        self.assertEqual(
+            missing_outcomes(method, False),
+            {"this": ["late = false 時沒有出現過「回傳 true」", "late = true 時沒有出現過「回傳 false」"]},
         )
 
     def lending(self, body: str) -> list[str]:
