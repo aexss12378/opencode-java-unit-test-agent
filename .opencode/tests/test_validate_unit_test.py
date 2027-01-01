@@ -25,6 +25,7 @@ from unit_test_mutation import (
     PIT_VERSION,
     MutationError,
     MutationNetworkError,
+    same_switch_result,
 )
 from unit_test_rules import check_combinations
 from validate_unit_test import (
@@ -708,6 +709,7 @@ class MutationToolTest(unittest.TestCase):
             write(source, FOO)
             write(root / target.test_file, test_source)
             classes = root / "target/classes"
+            classes.mkdir(parents=True)
             jars = [str(jar) for jar in junit_jars()]
             subprocess.run(
                 ["javac", "-g", "-cp", os.pathsep.join(jars), "-d", str(classes), str(source), str(root / target.test_file)],
@@ -1170,6 +1172,69 @@ class FooTest {
         returned = [item["line"] for item in survivors if item["operator"] == "回傳值"]
         self.assertEqual(returned, [12])
         self.assertNotIn(15, {item["line"] for item in survivors})
+
+    def test_enum_switch_table_is_reported_only_when_a_branch_changes(self) -> None:
+        source = """package example;
+
+public final class Foo {
+    public int next(State state) {
+        switch (state) {
+            case NEW: return 10;
+            case PAID: return 20;
+            case SENT:
+            case LOST: throw new IllegalStateException();
+            default: return 0;
+        }
+    }
+}
+
+enum State { NEW, PAID, SENT, LOST }
+"""
+        test = """package example;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+import org.junit.jupiter.api.Test;
+
+class FooTest {
+    @Test
+    void all() {
+        assertEquals(10, new Foo().next(State.NEW));
+        PAID
+        assertThrows(IllegalStateException.class, () -> new Foo().next(State.SENT));
+        assertThrows(IllegalStateException.class, () -> new Foo().next(State.LOST));
+    }
+}
+"""
+        paid = "assertEquals(20, new Foo().next(State.PAID));"
+        with patch.dict(globals(), {"FOO": source}):
+            complete = self.mutate(test.replace("PAID\n", f"{paid}\n", 1))
+            missing = self.mutate(test.replace("        PAID\n", "", 1))
+        # default 走不到，只有它的改法會留下。
+        self.assertEqual([x for x in complete.survivors if x["line"] == 5], [])
+        table = [x["mutated"] for x in missing.survivors if x["line"] == 5]
+        self.assertEqual(table, ["RemoveSwitch 1 (case value 2)", "Substituted 2 with 3"])
+
+    def test_unreadable_switches_are_never_treated_as_unchanged(self) -> None:
+        name = "example/Foo$1.$SwitchMap$example$State:[I"
+        use = (
+            f"  0: getstatic     #1   // Field {name}\n  3: aload_1\n"
+            "  4: invokevirtual #2   // Method example/State.ordinal:()I\n  7: iaload\n"
+            "  8: tableswitch   { // 1 to 3\n     1: 36\n     2: 40\n     3: 40\n     default: 50\n  }\n"
+        )
+        before = "$SwitchMap$example$State=1,2,3"
+        for after, bytecode, same in (
+            (before, "", True),
+            ("$SwitchMap$example$State=1,3,3", use, True),
+            ("$SwitchMap$example$State=1,2,2", use + use.replace("3: 40", "3: 44"), False),
+            ("$SwitchMap$example$State=2,2,3", use, False),
+            ("$SwitchMap$example$State=1,2,4", use, False),
+            ("$SwitchMap$example$State=1,3,3", use + f"getstatic #1 // Field {name}\n", False),
+            ("failed", use, False),
+        ):
+            with self.subTest(after=after, bytecode=bytecode):
+                self.assertEqual(same_switch_result(before, after, "example.Foo$1", bytecode), same)
 
     def test_array_size_is_mutated_only_when_written_in_the_source(self) -> None:
         source = """package example;

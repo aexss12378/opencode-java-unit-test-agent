@@ -20,6 +20,7 @@ from java_environment import RunCommand, ToolDownloadError, ToolNetworkError, to
 from unit_test_records import MutationSummary, Survivor
 
 PIT_DIRECTORY = Path(__file__).resolve().parent / "pit"
+SWITCH_MAP_READER = Path(__file__).resolve().parent / "java/SwitchMapReader.java"
 TIMEOUT_SECONDS = 1_200
 NOTHING_TO_MUTATE = "PIT 在受測類別找不到可以改壞的程式，不能當成通過"
 RECHECK_TIMEOUT_SECONDS = 120
@@ -236,6 +237,115 @@ def used_by_static_initializer(mutations: list[Mutation]) -> set[tuple[str, str]
     return found
 
 
+def exported_classes(exported: Path) -> dict[tuple[str, str, tuple[str, str]], Path]:
+    """每個改法改壞後的類別檔。"""
+    found = {}
+    for details in exported.rglob("details.txt"):
+        match = EXPORTED.search(details.read_text(encoding="utf-8"))
+        if match is not None:
+            key = (match["owner"], match["method"], (match["index"], match["mutator"]))
+            found[key] = details.parent / f"{match['owner']}.class"
+    return found
+
+
+def switch_targets(bytecode: str, owner: str, table: str) -> list[dict[str, str]] | None:
+    """列出用到這張對照表的每個 switch，各編號會跳到哪裡；有任何一處看不懂就回傳 None。"""
+    name = re.escape(f"{owner.replace('.', '/')}.{table}:[I")
+    uses = re.findall(
+        rf"getstatic .*// Field {name}\n"
+        r"(?:(?!.*(?:switch|\$SwitchMap\$)).*\n)*?"
+        r".*: invokevirtual .*\.ordinal:\(\)I\n"
+        r".*: iaload\n"
+        r".*: (?:table|lookup)switch .*\n"
+        r"((?:\s+(?:-?\d+|default): \d+\n)+)",
+        bytecode,
+    )
+    if not uses or len(uses) != len(re.findall(name, bytecode)):
+        return None
+    return [dict(re.findall(r"(-?\d+|default): (\d+)", body)) for body in uses]
+
+
+def same_switch_result(before: str, after: str, owner: str, bytecode: str) -> bool:
+    """對照表內容相同，或改變的編號在每個用到它的 switch 都跳到同一處，才算結果不變。"""
+    original = dict(item.split("=") for item in before.split())
+    if after == "failed":
+        return False
+    changed = dict(item.split("=") for item in after.split())
+    for table, values in original.items():
+        old, new = values.split(","), changed[table].split(",")
+        if old == new:
+            continue
+        switches = switch_targets(bytecode, owner, table)
+        if switches is None or len(old) != len(new):
+            return False
+        for targets in switches:
+            for left, right in zip(old, new, strict=True):
+                if targets.get(left, targets["default"]) != targets.get(right, targets["default"]):
+                    return False
+    return True
+
+
+def drop_unchanged_switch_maps(
+    mutations: list[Mutation],
+    exported: Path,
+    java_home: Path,
+    entries: list[str],
+    work: Path,
+    run: RunCommand,
+    environment: dict[str, str],
+) -> list[Mutation]:
+    """enum 的 switch 靠編譯器產生的對照表運作。改了這張表而每個 switch 的走向都沒變時，沒有測試抓得到。
+
+    只移除能從類別檔證明沒有差別的改法；其餘照樣列出。
+    """
+    suspects: dict[str, list[Mutation]] = {}
+    for item in mutations:
+        if (
+            item.status in ("SURVIVED", "NO_COVERAGE")
+            and item.method == "<clinit>"
+            and re.search(r"\$\d+$", item.owner)
+        ):
+            suspects.setdefault(item.owner, []).append(item)
+    unchanged: set[Mutation] = set()
+    files = exported_classes(exported) if suspects else {}
+    for owner, items in suspects.items():
+        outer = owner.partition("$")[0].replace(".", "/")
+        folder = next((Path(entry) for entry in entries if (Path(entry) / f"{outer}.class").is_file()), None)
+        if folder is None:
+            continue
+        users = [
+            str(path)
+            for path in sorted((folder / outer).parent.glob("*.class"))
+            if path.stem.partition("$")[0] == Path(outer).name and path.stem != owner.rpartition(".")[2]
+        ]
+        bytecode = run(
+            [str(java_home / "bin/javap"), "-c", "-p", *users],
+            cwd=work, timeout=TIMEOUT_SECONDS, env=environment,
+        )
+        if bytecode.returncode != 0 or f"{owner.replace('.', '/')}.$SwitchMap$" not in bytecode.stdout:
+            continue
+        compiled = work / "switch-maps"
+        if not compiled.exists():
+            compile_java(java_home, [SWITCH_MAP_READER], os.pathsep.join(entries), compiled, run, environment)
+        tables = run(
+            [
+                str(java_home / "bin/java"), "-cp", os.pathsep.join([*entries, str(compiled)]),
+                SWITCH_MAP_READER.stem, owner,
+                *(str(files[(item.owner, item.method, item.key)]) for item in items),
+            ],
+            cwd=work, timeout=TIMEOUT_SECONDS, env=environment,
+        )
+        lines = tables.stdout.splitlines()
+        if tables.returncode != 0 or len(lines) != len(items) + 1:
+            continue
+        unchanged.update(
+            item
+            for item, line in zip(items, lines[1:], strict=True)
+            if same_switch_result(lines[0], line, owner, bytecode.stdout)
+        )
+    return [item for item in mutations if item not in unchanged]
+
+
 def recheck_static_initializers(
     mutations: list[Mutation],
     exported: Path,
@@ -254,18 +364,13 @@ def recheck_static_initializers(
         return mutations
     if not passes(None):
         raise MutationError("候選測試在 Maven 通過，但重跑靜態初始化的改法前，用未修改的類別執行沒有通過")
-    folders: dict[tuple[str, str, tuple[str, str]], Path] = {}
-    for details in exported.rglob("details.txt"):
-        match = EXPORTED.search(details.read_text(encoding="utf-8"))
-        if match is not None:
-            folders[(match["owner"], match["method"], (match["index"], match["mutator"]))] = details.parent
+    files = exported_classes(exported)
     detected = set()
     for number, item in enumerate(suspects):
-        folder = folders[(item.owner, item.method, item.key)]
         classes = exported / f"recheck-{number}"
         copy = classes / f"{item.owner.replace('.', '/')}.class"
         copy.parent.mkdir(parents=True)
-        shutil.copyfile(folder / f"{item.owner}.class", copy)
+        shutil.copyfile(files[(item.owner, item.method, item.key)], copy)
         if not passes(classes):
             detected.add(item)
     return [replace(item, status="KILLED") if item in detected else item for item in mutations]
@@ -413,6 +518,9 @@ def run_mutation_tests(
             )
             return process.returncode == 0
 
+        mutations = drop_unchanged_switch_maps(
+            mutations, report / "export", java_home, entries, work, run, environment
+        )
         mutations = recheck_static_initializers(mutations, report / "export", passes)
     source = (worktree / source_file).read_text(encoding=source_encoding)
     if any(Path(entry).name.startswith("lombok-") for entry in entries):

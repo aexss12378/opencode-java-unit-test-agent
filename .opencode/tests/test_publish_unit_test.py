@@ -585,11 +585,17 @@ class SubmitAndPublishTest(unittest.TestCase):
             rule_tests={"R-01": ["works"], "R-02": ["works"]},
             rule_issues=[issue],
         )
-        self.assertEqual(self.submit(name, rules=[])["status"], "test-committed")
+        code = "src/main/java/shop/order/OrderPolicy.java#X"
+        repeated = {
+            "rules": [{"rule": "最多 500", "spec": "docs/rules.md:1", "tests": ["works"]}],
+            "assumptions": [{"behavior": "沒有資料就回傳空值", "code": code, "tests": ["works"]}],
+        }
+        self.assertEqual(self.submit(name, **repeated)["status"], "test-committed")
         submission = json.loads(submission_file(worktree).read_text("utf-8"))
         self.assertEqual(
             submission["rules"], [{"rule": "上限 500", "spec": "docs/rules.md:1", "tests": ["works"]}]
         )
+        self.assertEqual([x["behavior"] for x in submission["assumptions"]], ["找不到時回傳空值"])
         self.assertEqual(submission["assumptions"][0]["code"], "src/main/java/shop/order/OrderPolicy.java:1")
         result = self.publish("gh")
         self.assertEqual(result["rule_issues"], [{"target_class": name, **issue}])
