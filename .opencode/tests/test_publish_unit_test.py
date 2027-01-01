@@ -31,6 +31,7 @@ from unit_test_plan import (
     read_plan,
     unpublished_runs,
 )
+from unit_test_marks import CHINESE, ENGLISH, mark_tests
 from unit_test_pr_body import ClassReport, plain, pull_request_body
 from unit_test_survivors import split_confirmed
 from unit_test_worktree import (
@@ -601,6 +602,51 @@ class SubmitAndPublishTest(unittest.TestCase):
         self.assertEqual(result["rule_issues"], [{"target_class": name, **issue}])
         self.assertIn("AI 認為有誤", self.bodies()[0])
 
+    def test_inferred_tests_are_marked_only_in_the_published_commit(self) -> None:
+        for encoding, marks in (("UTF-8", CHINESE), ("Big5", ENGLISH)):
+            with self.subTest(encoding=encoding):
+                self.setUp()
+                self.write(
+                    "pom.xml",
+                    "<project><properties><project.build.sourceEncoding>"
+                    f"{encoding}</project.build.sourceEncoding></properties></project>\n",
+                )
+                self.write(
+                    "mvnw",
+                    (self.repo / "mvnw").read_text("utf-8").replace(
+                        '"<project/>"', 'pathlib.Path("pom.xml").read_text()'
+                    ),
+                )
+                self.git("commit", "-qam", "encoding")
+                self.git("push", "-q")
+                skip_probe(self.repo)
+                name = "shop.checkout.Checkout"
+                self.prepare(name)
+                self.validated(name)
+                file = self.candidate(name)
+                file.write_text("class CheckoutTest {\n    @Test\n    void works() {}\n}\n")
+                self.record(name, "validation-passed")
+                inferred = {
+                    "behavior": "空車可以結帳", "code": "src/main/java/shop/checkout/Checkout.java#run",
+                    "tests": ["works"],
+                }
+                result = self.submit(name, rules=[], assumptions=[inferred])
+                self.assertEqual(result["status"], "test-committed", result)
+
+                result = self.publish("gh")
+
+                self.assertEqual(result["status"], "draft-prs-created", result)
+                branch = result["pull_requests"][0]["branch"]
+                path = "src/test/java/shop/checkout/CheckoutTest.java"
+                self.assertEqual(
+                    self.git("show", f"{branch}:{path}"),
+                    f"class CheckoutTest {{\n    {marks.inferred}\n    @Test\n    void works() {{}}\n}}",
+                )
+                self.assertEqual(self.git("rev-list", "--count", f"main..{branch}"), "1")
+                self.assertNotIn("//", file.read_text("utf-8"))
+                self.assertIn("工具已在這些測試上方加註解", self.bodies()[0])
+                self.assertNotIn("找不到宣告", self.bodies()[0])
+
     def survivor(self, number: int = 1) -> dict:
         return {
             "id": f"M-{number:02d}", "line": number, "operator": "條件", "hint": "h",
@@ -785,6 +831,56 @@ class SubmitAndPublishTest(unittest.TestCase):
         # 沒回報的再派一次；兩次都沒回報就停，不會無限重派。
         self.prepare(silent, plan=False)
         self.assertEqual(self.states()[silent], BLOCKED)
+
+
+class MarkTest(unittest.TestCase):
+    def mark(self, content: str, rules: list[str], assumptions: list[str]) -> tuple[str, list[str]]:
+        submission: dict = {"rules": [{"tests": rules}], "assumptions": [{"tests": assumptions}]}
+        marked, missing = mark_tests(content.encode(), submission, ascii_only=False)
+        return marked.decode(), missing
+
+    def test_only_the_inferred_test_methods_are_marked(self) -> None:
+        source = """class T {
+    @Test
+    void fromSpec() {}
+
+    /** UT-002 說明 */
+    @ParameterizedTest
+    @MethodSource
+    void inferred(int value) {}
+
+    static Stream<Integer> inferred() { return Stream.of(1); }
+
+    private void inferred(String helper) {}
+
+    @Nested
+    class Inner {
+        @Test void both() {}
+    }
+}
+"""
+        marked, missing = self.mark(source, ["fromSpec", "both"], ["inferred", "both", "gone"])
+        self.assertEqual(missing, ["gone"])
+        self.assertEqual(
+            marked,
+            source.replace(
+                "    @ParameterizedTest", f"    {CHINESE.inferred}\n    @ParameterizedTest"
+            ).replace("        @Test void both", f"        {CHINESE.mixed}\n        @Test void both"),
+        )
+        # 重跑結果相同；規格補上後標記會消失。
+        self.assertEqual(self.mark(marked, ["fromSpec", "both"], ["inferred", "both"])[0], marked)
+        self.assertEqual(self.mark(marked, ["fromSpec", "inferred", "both"], [])[0], source)
+
+    def test_marks_never_swallow_code_or_change_line_endings(self) -> None:
+        marked, _ = self.mark("class T { @Test void a() {} }\n", [], ["a"])
+        self.assertEqual(marked, f"class T {{ \n{CHINESE.inferred}\n@Test void a() {{}} }}\n")
+        source = "class T {\r\n\t@Test\r\n\tpublic void a() {}\r\n}\r\n"
+        marked, _ = self.mark(source, [], ["a"])
+        self.assertEqual(marked, source.replace("\t@Test", f"\t{CHINESE.inferred}\r\n\t@Test"))
+        self.assertEqual(self.mark(marked, ["a"], [])[0], source)
+
+    def test_marks_fit_every_project_encoding(self) -> None:
+        self.assertTrue("".join(ENGLISH).isascii())
 
 
 class DeclarationLineTest(unittest.TestCase):
