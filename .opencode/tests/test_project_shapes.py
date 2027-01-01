@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 from unittest.mock import patch
 
@@ -191,8 +191,9 @@ class ProjectShapesTest(unittest.TestCase):
             "example.common.Rate": ("common", rate_test.replace("EXPECTED", "6")),
         }
 
-        def pick(worktree: Path, report: ClassReport) -> None:
+        def pick(worktree: Path, report: ClassReport, found: PurePosixPath, _java: object) -> None:
             module, source = sources[report.target_class]
+            self.assertEqual(found.as_posix(), module)
             path = f"src/test/java/{report.target_class.replace('.', '/')}Test.java"
             write(worktree / module / path, source)
             self.git("add", "--all", "*Test.java")
