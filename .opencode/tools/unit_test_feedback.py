@@ -179,6 +179,10 @@ def concise_result(result: ValidationResult, worktree: Path) -> dict[str, Any]:
             else item
             for item in found
         ]
+        # 每項都要補測或說明理由才能提交，漏列會讓人多花驗證次數；其他清單可能是大量重複的雜訊。
+        if name not in ("lint_violations", "unexpected_files"):
+            concise[name] = items
+            continue
         concise[name] = items[:MAXIMUM_ITEMS]
         if len(items) > MAXIMUM_ITEMS:
             concise[f"omitted_{name}"] = len(items) - MAXIMUM_ITEMS

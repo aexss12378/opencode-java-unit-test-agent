@@ -1,6 +1,7 @@
 import com.sun.source.tree.BlockTree;
 import com.sun.source.tree.ClassTree;
 import com.sun.source.tree.CompilationUnitTree;
+import com.sun.source.tree.ExpressionStatementTree;
 import com.sun.source.tree.IdentifierTree;
 import com.sun.source.tree.LambdaExpressionTree;
 import com.sun.source.tree.MemberSelectTree;
@@ -63,6 +64,10 @@ public final class CombinationChecker {
     private static final class Method {
         private String name;
         private String packageName;
+        /** 所在類別的執行期名稱；內部類別以 {@code $} 分隔。 */
+        private String className;
+        /** 只有一個動作、沒有回傳值，例如 setter。 */
+        private boolean single;
         private long line;
         private int bodyStart;
         /** 本體右大括號的位置；{@code -1} 表示無法加上記錄結果的程式，不核對結果。 */
@@ -139,7 +144,9 @@ public final class CombinationChecker {
             calls.add(new ArrayList<>());
         }
         if (Files.exists(recorded)) {
-            for (String line : Files.readAllLines(recorded, StandardCharsets.UTF_8)) {
+            List<String> lines = Files.readAllLines(recorded, StandardCharsets.UTF_8);
+            Set<List<String>> readable = statesRead ? readable(lines, methods, classpath, project) : new HashSet<>();
+            for (String line : lines) {
                 List<String> values = Arrays.asList(line.split("\t", -1));
                 int index = Integer.parseInt(values.get(1));
                 if (values.get(0).equals("values")) {
@@ -148,16 +155,19 @@ public final class CombinationChecker {
                     List<String> seen = new ArrayList<>();
                     int details = 4 + 3 * Integer.parseInt(values.get(3));
                     for (int position = 4; position < details; position += 3) {
-                        seen.add(array(values.subList(position, position + 3)));
+                        if (readable.contains(Arrays.asList(
+                                values.get(1), values.get(position), values.get(position + 1)))) {
+                            seen.add(array(values.subList(position, position + 3)));
+                        }
                     }
                     calls.get(index).add("{\"outcome\":" + quote(values.get(2))
                             + ",\"states\":[" + String.join(",", seen)
                             + "],\"details\":" + array(values.subList(details, values.size())) + "}");
-                } else {
+                } else if (readable.contains(values.subList(1, 4))) {
                     states.get(index).add("{\"object\":" + quote(values.get(2))
                             + ",\"property\":" + quote(values.get(3))
                             + ",\"value\":" + quote(values.get(4))
-                            + ",\"constants\":" + array(values.subList(5, values.size())) + "}");
+                            + ",\"constants\":" + array(values.subList(8, values.size())) + "}");
                 }
             }
         }
@@ -178,6 +188,30 @@ public final class CombinationChecker {
                     + (method.bodyEnd < 0 ? "null" : "[" + String.join(",", calls.get(index)) + "]") + "}");
         }
         System.out.println("{\"methods\":[" + String.join(",", results) + "]}");
+    }
+
+    /**
+     * 要核對的狀態，每項依序為方法編號、物件、屬性。
+     *
+     * <p>同一個類別的其他方法會讀的狀態也要核對：這個方法現在沒讀，正是誤加條件時最容易用到的。
+     * 整個類別都不讀的狀態則和它的規則無關。setter 這種只有一個動作的方法，只看自己讀的。
+     */
+    private static Set<List<String>> readable(
+            List<String> lines, List<Method> methods, String classpath, String project) throws IOException {
+        StateReads reads = new StateReads(classpath, project);
+        Set<List<String>> result = new HashSet<>();
+        for (String line : lines) {
+            List<String> values = Arrays.asList(line.split("\t", -1));
+            if (values.get(0).equals("state") && !result.contains(values.subList(1, 4))) {
+                Method method = methods.get(Integer.parseInt(values.get(1)));
+                // 沒有類別的是參數本身。
+                if (values.get(5).isEmpty() || reads.canRead(
+                        method.className, method.single ? method.name : null, values.get(5), values.get(6), values.get(7))) {
+                    result.add(new ArrayList<>(values.subList(1, 4)));
+                }
+            }
+        }
+        return result;
     }
 
     /** 逐一確認每個方法包住回傳值後能不能編譯，不能的就不核對結果。 */
@@ -316,6 +350,8 @@ public final class CombinationChecker {
             Tree body = isMethod ? ((MethodTree) tree).getBody() : lambda.getBody();
             Method method = new Method();
             method.name = element.getSimpleName().toString();
+            method.className = task.getElements().getBinaryName((TypeElement) element.getEnclosingElement()).toString();
+            method.single = isMethod && isSingleAction((MethodTree) tree);
             method.packageName = unit.getPackageName() == null ? "" : unit.getPackageName().toString();
             int start = (int) positions.getStartPosition(unit, tree);
             method.line = source.substring(0, start).chars().filter(value -> value == '\n').count() + 1;
@@ -377,6 +413,12 @@ public final class CombinationChecker {
         return value instanceof IdentifierTree
                 || value instanceof MemberSelectTree
                 && ((MemberSelectTree) value).getExpression().toString().equals("this");
+    }
+
+    private static boolean isSingleAction(MethodTree method) {
+        return method.getReturnType() != null && method.getReturnType().toString().equals("void")
+                && method.getBody().getStatements().size() == 1
+                && method.getBody().getStatements().get(0) instanceof ExpressionStatementTree;
     }
 
     /** {@code equals}、{@code hashCode} 與 {@code toString} 逐欄比對或輸出，不是依狀態決定結果的規則。 */

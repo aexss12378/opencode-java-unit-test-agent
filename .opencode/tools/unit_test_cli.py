@@ -59,7 +59,7 @@ GUIDE = """# 用檔案代替工具
 | 原本的工具 | 改成 |
 |---|---|
 | `read_unit_test_brief` | 依序讀 `brief-1.json` 到 `brief-{batches}.json`；每讀一批就先寫完那批的案例 |
-| `read_unit_test_context` | 讀 `context.txt`；要補讀被省略的內容時，寫 `context.json`：`{{"omitted": "類別全名#方法名稱"}}` |
+| `read_unit_test_context` | 讀 `context.txt`；要補讀被省略的內容時，把需要的一次列完，寫 `context.json`：`{{"omitted": ["類別全名", "類別全名#方法名稱"]}}` |
 | `validate_unit_test` | 寫 `validate.json`：`{{"test_cases": [...], "rule_issues": []}}` |
 | `submit_unit_test` | 寫 `submit.json`：`{{"outcome": "passed", "decisions": [], "rules": [], "assumptions": [], "untested": [], "blocked_reason": null, "survivors": []}}` |
 
@@ -195,9 +195,13 @@ def run_round(repo: Path, relative: str) -> dict[str, Any]:
         }
     tool, path = found
     try:
-        text = call(
-            tool, {**read_request(path), "target_class": name, "worktree": relative}
-        )
+        request = {**read_request(path), "target_class": name, "worktree": relative}
+        omitted = request.get("omitted")
+        if tool == "read_unit_test_context" and isinstance(omitted, list):
+            # 每補讀一次就要多一個回合，所以檔案方式可以一次列出多項。
+            text = "\n\n".join(call(tool, {**request, "omitted": item}) for item in omitted)
+        else:
+            text = call(tool, request)
     except (ExchangeError, ToolError) as exc:
         write_json(response, {"status": "invalid-request", "file": path.name, "message": str(exc)})
         return {"status": "invalid-request", "next": "continue", "prompt": reply}

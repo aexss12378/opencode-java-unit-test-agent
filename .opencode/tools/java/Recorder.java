@@ -19,6 +19,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 /**
  * 由 {@code CombinationChecker} 插入受測類別的呼叫，把實際收到的值寫到檔案。
@@ -35,6 +36,8 @@ public final class Recorder {
     private static final int DETAIL_DEPTH = 8;
     /** 這次呼叫出現過的識別碼，依出現順序編號。 */
     private static final ThreadLocal<Map<Object, Integer>> IDENTIFIERS = ThreadLocal.withInitial(HashMap::new);
+    private static final Pattern UUID_TEXT =
+            Pattern.compile("[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}");
     private static final Instant STARTED = Instant.now();
     private static final Set<String> SEEN = new HashSet<>();
     /** 讀取狀態時會呼叫專案的方法，那些呼叫不是測試做的，不能記錄。 */
@@ -72,7 +75,7 @@ public final class Recorder {
         READING.set(true);
         try {
             for (int index = 0; index < names.length; index++) {
-                read(lines, method + "\t" + names[index] + "\t", "", values[index], 1);
+                read(lines, method + "\t" + names[index] + "\t", "", "\t\t", values[index], 1);
             }
             call.append('\t').append(lines.size());
             for (String line : lines) {
@@ -164,8 +167,8 @@ public final class Recorder {
             Collections.sort(items);
             return items.toString();
         }
-        if (value instanceof UUID) {
-            // 測試常用隨機識別碼；只看是不是同一個，不看內容。
+        if (value instanceof UUID || value instanceof String && UUID_TEXT.matcher((String) value).matches()) {
+            // 測試常用隨機識別碼，有些專案存成字串；只看是不是同一個，不看內容。
             Map<Object, Integer> seen = IDENTIFIERS.get();
             seen.putIfAbsent(value, seen.size());
             return "識別碼 " + seen.get(value);
@@ -204,19 +207,21 @@ public final class Recorder {
         return "回傳 " + type.getSimpleName();
     }
 
-    private static void read(List<String> lines, String prefix, String path, Object value, int depth) {
+    /** @param member 物件的類別、宣告這個狀態的類別、欄位或方法名稱，用來判斷受測方法讀不讀得到 */
+    private static void read(
+            List<String> lines, String prefix, String path, String member, Object value, int depth) {
         if (value == null) {
             return;
         }
         if (value instanceof Boolean) {
-            lines.add(prefix + path + "\t" + value + "\tfalse\ttrue");
+            lines.add(prefix + path + "\t" + value + "\t" + member + "\tfalse\ttrue");
             return;
         }
         if (!value.getClass().getName().startsWith(PROJECT)) {
             return;
         }
         if (value instanceof Enum) {
-            StringBuilder line = new StringBuilder(prefix + path + "\t" + text(value));
+            StringBuilder line = new StringBuilder(prefix + path + "\t" + text(value) + "\t" + member);
             for (Object constant : ((Enum<?>) value).getDeclaringClass().getEnumConstants()) {
                 line.append('\t').append(text(constant));
             }
@@ -236,7 +241,9 @@ public final class Recorder {
                 }
                 try {
                     field.setAccessible(true);
-                    read(lines, prefix, inner + field.getName(), field.get(value), depth + 1);
+                    read(lines, prefix, inner + field.getName(),
+                            value.getClass().getName() + "\t" + type.getName() + "\t" + field.getName(),
+                            field.get(value), depth + 1);
                 } catch (IllegalAccessException | RuntimeException exception) {
                     // 讀不到的欄位就不核對。
                     continue;
@@ -252,7 +259,9 @@ public final class Recorder {
                 }
                 try {
                     method.setAccessible(true);
-                    read(lines, prefix, inner + method.getName() + "()", method.invoke(value), depth + 1);
+                    read(lines, prefix, inner + method.getName() + "()",
+                            value.getClass().getName() + "\t" + type.getName() + "\t" + method.getName() + "()",
+                            method.invoke(value), depth + 1);
                 } catch (ReflectiveOperationException | RuntimeException exception) {
                     // 目前的狀態不能呼叫這個方法，就不核對。
                     continue;
