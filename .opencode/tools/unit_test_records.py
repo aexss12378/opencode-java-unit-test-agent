@@ -293,6 +293,19 @@ class BlockedSubmission(TypedDict):
     blocked_reason: str
 
 
+class UnrelatedFieldTest(TypedDict):
+    method: str
+    fields: list[str]
+    source: str
+
+
+class UnrelatedFieldTests(TypedDict):
+    """工具產生的測試：換掉方法用不到的欄位，結果應該不變。"""
+
+    helpers: str
+    tests: list[UnrelatedFieldTest]
+
+
 class PassedSubmission(TypedDict):
     outcome: Literal["passed"]
     decisions: list[Decision]
@@ -302,6 +315,9 @@ class PassedSubmission(TypedDict):
     test_sha256: str
     survivors: list[ExplainedSurvivor]
     commit_sha: str
+    # 產生失敗時只有原因；舊版紀錄兩個都沒有。
+    unrelated_fields: NotRequired[UnrelatedFieldTests]
+    unrelated_fields_problem: NotRequired[str]
 
 
 Submission: TypeAlias = BlockedSubmission | PassedSubmission

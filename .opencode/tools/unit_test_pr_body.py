@@ -62,6 +62,8 @@ class ClassReport:
     survivors: list[ReviewedSurvivor] = field(default_factory=list)
     # 照程式推測、但在測試檔裡找不到宣告而沒有加註解的測試方法。
     unmarked: list[str] = field(default_factory=list)
+    # 沒有加上「無關欄位」測試的原因；沒有適用的方法時不算。
+    unrelated_problem: str | None = None
 
     @property
     def name(self) -> str:
@@ -257,6 +259,26 @@ def mark_lines(included: list[ClassReport]) -> list[str]:
     return lines
 
 
+def unrelated_lines(included: list[ClassReport]) -> list[str]:
+    lines = []
+    for report in included:
+        generated = report.passed.get("unrelated_fields")
+        if report.unrelated_problem is not None:
+            lines.append(f"- {report.name}：沒有加上（{plain(report.unrelated_problem)}）")
+        elif generated is not None and generated["tests"]:
+            names = dict.fromkeys(f"`{test['method']}`" for test in generated["tests"])
+            lines.append(f"- {report.name}：{'、'.join(names)}")
+    if not lines:
+        return []
+    return [
+        "工具另外產生的測試：換掉方法目前用不到的欄位，結果應該不變。"
+        "失敗代表方法多用了某個欄位；如果本來就該用到，代表現在的程式漏了條件。",
+        "",
+        *lines,
+        "",
+    ]
+
+
 def count_lines(tables: list[tuple[str, list[Row]]]) -> list[str]:
     lines = [f"- {name}：{len(rows)} 條" for name, rows in tables if rows]
     return [*(lines or ["無"]), ""]
@@ -338,6 +360,7 @@ def render(
         "",
         *mark_lines(included),
         *assumptions,
+        *unrelated_lines(included),
         "## 4. 突變測試",
         "",
         *mutation_lines(included, excluded),

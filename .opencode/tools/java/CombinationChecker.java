@@ -270,7 +270,7 @@ public final class CombinationChecker {
     }
 
     /** 專案自己的套件開頭，例如 {@code com.example.}；第三方物件的狀態不核對。 */
-    private static String projectPackage(String name) {
+    static String projectPackage(String name) {
         if (name.isEmpty()) {
             return null;
         }
@@ -500,7 +500,7 @@ public final class CombinationChecker {
         }
     }
 
-    private static String read(Path file) throws IOException {
+    static String read(Path file) throws IOException {
         return new String(Files.readAllBytes(file), StandardCharsets.UTF_8);
     }
 
@@ -515,7 +515,7 @@ public final class CombinationChecker {
     }
 
     /** 執行候選測試；全部通過時回傳 {@code true}。 */
-    private static boolean passes(
+    static boolean passes(
             String candidateClass, String classpath, Path runner, Path classes, String... jvmOptions
     ) throws IOException, InterruptedException {
         File discard = new File("/dev/null");
@@ -580,7 +580,7 @@ public final class CombinationChecker {
     }
 
     /** 編譯成功時回傳 {@code null}，失敗時回傳編譯器訊息。 */
-    private static String compile(Path file, String source, String classpath, Path output)
+    static String compile(Path file, String source, String classpath, Path output)
             throws IOException {
         JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
         StringWriter messages = new StringWriter();
@@ -597,7 +597,7 @@ public final class CombinationChecker {
         }
     }
 
-    private static String quote(String value) {
+    static String quote(String value) {
         StringBuilder result = new StringBuilder("\"");
         for (char character : value.toCharArray()) {
             if (character == '"' || character == '\\') {

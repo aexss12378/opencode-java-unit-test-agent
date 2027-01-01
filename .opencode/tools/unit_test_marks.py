@@ -14,7 +14,9 @@ from typing import NamedTuple
 import tree_sitter_java
 from tree_sitter import Language, Node, Parser
 
-from unit_test_records import PassedSubmission
+from unit_test_records import PassedSubmission, UnrelatedFieldTests
+from unit_test_unrelated import remove_block, block_text
+from validate_unit_test import RequestError
 
 LANGUAGE = Language(tree_sitter_java.language())
 
@@ -67,6 +69,31 @@ def find_tests(content: bytes) -> dict[str, list[int]]:
         name: [start for annotated, start in items if annotated] or [start for _, start in items]
         for name, items in found.items()
     }
+
+
+def class_end(content: bytes, class_name: str) -> int | None:
+    """最外層類別右大括號的位置。"""
+    for node in Parser(LANGUAGE).parse(content).root_node.named_children:
+        body = node.child_by_field_name("body")
+        name = node.child_by_field_name("name")
+        if body is not None and name is not None and name.text == class_name.encode():
+            return body.end_byte - 1
+    return None
+
+
+def insert(
+    content: bytes, test_class: str, generated: UnrelatedFieldTests, *, ascii_only: bool
+) -> bytes:
+    """把工具產生的測試放在測試類別的最後面，取代之前產生的那一段。"""
+    text = content.decode("utf-8")
+    newline = "\r\n" if "\r\n" in text else "\n"
+    block = block_text(generated, ascii_only=ascii_only)
+    encoded = remove_block(text.replace("\r\n", "\n")).encode()
+    end = class_end(encoded, test_class)
+    if end is None:
+        raise RequestError("找不到測試類別的結尾")
+    merged = encoded[:end].decode().rstrip(" ") + block + encoded[end:].decode()
+    return merged.replace("\n", newline).encode()
 
 
 def mark_tests(
