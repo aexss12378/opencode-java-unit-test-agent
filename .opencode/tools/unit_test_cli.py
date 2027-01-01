@@ -65,6 +65,8 @@ GUIDE = """# 用檔案代替工具
 
 - 參數和原本的工具相同，但不用寫 `target_class` 和 `worktree`。
 - `test_cases` 每項的欄位：`id`、`scenario`、`expected`、`evidence`、`rule_ids`。`rule_issues` 每項的欄位：`rule_id`、`kind`（`incorrect` 或 `cannot-test`）、`reason`。
+- `submit.json` 的 `tests` 只填 Java 測試方法名稱，例如 `rejectsOneCentOverLimit`，不填 `UT-001` 這種編號。任務單已有的規則不要再列進 `rules` 或 `assumptions`。
+- `reason`、`behavior`、`rule` 與 `summary` 每項最多 200 個字元；`reason` 至少 10 個。
 - 一次只寫一個請求檔。寫好後立刻結束回合，只回覆「等待結果」；協調代理會執行，再請你讀 `response.json`。
 - 重新驗證時，用 Edit 改測試檔和 `validate.json` 有變的部分就好，不必整份重寫；沒有任何變更時不會重新執行。
 """

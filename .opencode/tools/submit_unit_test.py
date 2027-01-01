@@ -334,17 +334,27 @@ def submit(target: Target, data: dict[str, Any]) -> dict[str, Any]:
         return invalid_report(problems)
 
     rules, assumptions = brief_entries(target.worktree, rule_tests)
+    resolved: list[Assumption] = [
+        {
+            "behavior": item["behavior"],
+            "code": resolve_location(target.worktree, item["code"]),
+            "tests": item["tests"],
+        }
+        for item in assumptions + data["assumptions"]
+    ]
+    # 子代理常把任務單的規則換句話再寫一次；依據的位置和測試都相同就是同一條。
+    briefed_rules = {(item["spec"], frozenset(item["tests"])) for item in rules}
+    briefed = resolved[: len(assumptions)]
+    briefed_code = {(item["code"], frozenset(item["tests"])) for item in briefed}
     submission: PassedSubmission = {
         "outcome": "passed",
         "decisions": resolved_decisions(target, data),
-        "rules": rules + data["rules"],
-        "assumptions": [
-            {
-                "behavior": item["behavior"],
-                "code": resolve_location(target.worktree, item["code"]),
-                "tests": item["tests"],
-            }
-            for item in assumptions + data["assumptions"]
+        "rules": rules
+        + [x for x in data["rules"] if (x["spec"], frozenset(x["tests"])) not in briefed_rules],
+        "assumptions": briefed
+        + [
+            x for x in resolved[len(assumptions) :]
+            if (x["code"], frozenset(x["tests"])) not in briefed_code
         ],
         "untested": data["untested"],
         "test_sha256": test_sha256,
