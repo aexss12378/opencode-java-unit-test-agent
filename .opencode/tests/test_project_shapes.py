@@ -17,6 +17,7 @@ from check_unit_test_pull_request import check_pull_request
 from prepare_unit_test_workspaces import RequestError, prepare, repo_root
 from prune_unit_tests import find, remove
 from publish_unit_test import combine
+from pull_request_platforms import PlatformError
 from rank_unit_test_targets import scan
 from unit_test_fixtures import add_upstream
 from unit_test_pr_body import ClassReport
@@ -273,6 +274,10 @@ class ProjectShapesTest(unittest.TestCase):
         self.commit()
         for name in ("user.name", "user.email"):
             self.git("config", name, "t")
+        # 開不了 PR 時，不用等測試跑完就停止。
+        with self.assertRaises(PlatformError):
+            find(self.root, "example.Tier")
+        self.git("config", "opencode.platform", "github")
         found = find(self.root, "example.Tier")
         self.assertEqual(
             {item["test"]: item["kept"] for item in found["candidates"]},
@@ -283,7 +288,10 @@ class ProjectShapesTest(unittest.TestCase):
             for item in found["candidates"]
         ]
         with patch("prune_unit_tests.select_publisher") as publisher:
-            publisher.return_value.create_draft.return_value = "https://example.com/1"
+            # 開 PR 失敗（例如斷線）後，可以用同一份檢查結果重試。
+            publisher.return_value.create_draft.side_effect = [PlatformError("斷線"), "https://example.com/1"]
+            with self.assertRaises(PlatformError):
+                remove(self.root, found["worktree"], decisions)
             result = remove(self.root, found["worktree"], decisions)
         self.assertEqual(result["status"], "draft-pr-created", result)
         self.assertEqual(result["restored"], [])
