@@ -3,11 +3,12 @@
 給 Maven 專案使用的 Claude Code 指令：
 
 - `/unit-test`：AI 先看懂專案、決定要測什麼，再寫單元測試。
+- `/unit-test-prune`：刪掉多餘的舊測試，確認沒有少抓錯誤。
 - `/unit-test-spec`：規格沒寫清楚時，AI 出選擇題請你決定。
 - `/unit-test-why`：改掉規則時，留下原因給下一個接手的人。
 - `/javadoc`：AI 補齊或修正公開 API 的 Javadoc。
 
-`/unit-test` 和 `/javadoc` 都會開 Draft PR，不會改你正在編輯的檔案，也不會自動合併。
+`/unit-test`、`/unit-test-prune` 和 `/javadoc` 都會開 Draft PR，不會改你正在編輯的檔案，也不會自動合併。
 
 AI 說「寫好了」不算數，要通過程式檢查才會開 PR。`/unit-test` 會故意把受測程式改壞，看測試抓不抓得到，避免只有涵蓋率、抓不到錯的測試。
 
@@ -50,6 +51,14 @@ cat "$(git rev-parse --git-common-dir)/opencode-unit-test-plan.md"
 同一個功能的測試會放在同一個 PR。審查時先看 PR 最上方「要工程師決定的事」，例如規格互相矛盾。
 
 專案有規格時，放在根目錄的 `README`、`docs/` 或 `openspec/specs/`，AI 會依規格寫測試。要用 Markdown 這類純文字檔，PDF、Word 和 Excel 讀不到。**沒有規格時，測試只記錄程式現在怎麼做，不代表這樣做是對的。**
+
+### 刪掉多餘的舊測試
+
+```text
+/unit-test-prune com.example.order.OrderPlacementService
+```
+
+只有另一個測試用過同樣的輸入、也抓得到同樣的錯誤時才會刪。刪完會重跑，少抓任何一個錯誤就放回去，再開 Draft PR。PR 會列出刪了哪些、由哪個測試取代和理由。判斷方式和限制見[工具說明](.opencode/README.md#刪掉多餘的舊測試)。
 
 ### 規格沒寫清楚時，先回答問題
 

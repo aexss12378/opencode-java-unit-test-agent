@@ -101,10 +101,13 @@ public final class CombinationChecker {
         Path runnerSource = Paths.get(arguments[4]);
         Path recorderSource = Paths.get(arguments[5]);
 
+        // 有第七個參數時，改為列出每個測試傳入的內容與結果，不核對組合。
+        boolean inputs = arguments.length > 6;
+
         String source = readTarget(sourceFile);
         List<Method> methods = methods(sourceFile, source, classpath);
         if (methods.isEmpty()) {
-            System.out.println("{\"methods\":[],\"crashes\":[]}");
+            System.out.println(inputs ? "{\"inputs\":[]}" : "{\"methods\":[],\"crashes\":[]}");
             return;
         }
 
@@ -135,7 +138,20 @@ public final class CombinationChecker {
         String test = "-D" + RECORDER_PACKAGE + ".test=" + candidateClass;
         String project = projectPackage(methods.get(0).packageName);
         boolean statesRead = error == null && project != null && passes(candidateClass, classpath, runner, classes,
-                output, test, "-D" + RECORDER_PACKAGE + ".project=" + project);
+                output, test, "-D" + RECORDER_PACKAGE + ".project=" + project,
+                "-D" + RECORDER_PACKAGE + ".inputs=" + inputs);
+        if (inputs) {
+            if (!statesRead) {
+                fail("無法記錄每個測試傳入的內容" + (error == null ? "" : "：" + error));
+                return;
+            }
+            List<String> lines = Files.exists(recorded)
+                    ? Files.readAllLines(recorded, StandardCharsets.UTF_8) : new ArrayList<>();
+            System.out.println("{\"inputs\":[" + lines.stream()
+                    .map(line -> array(Arrays.asList(line.split("\t", -1)).subList(1, 4)))
+                    .collect(Collectors.joining(",")) + "]}");
+            return;
+        }
         if (!statesRead) {
             // 讀取狀態會呼叫專案的方法，可能影響測試；這時改成只記錄參數。
             Files.deleteIfExists(recorded);

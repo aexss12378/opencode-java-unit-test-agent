@@ -162,6 +162,7 @@ def test_agents_only_list_tools_the_mcp_server_provides() -> None:
         ".claude/agents/unit-test-spec.md",
         ".claude/agents/unit-test-why.md",
         ".claude/commands/unit-test.md",
+        ".claude/commands/unit-test-prune.md",
     )
     listed = {
         name

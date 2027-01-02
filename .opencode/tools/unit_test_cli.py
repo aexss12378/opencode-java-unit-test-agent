@@ -50,6 +50,8 @@ COORDINATION_TOOLS = (
     "prepare_unit_test_workspaces",
     "review_unit_test_survivors",
     "publish_unit_test",
+    "find_redundant_unit_tests",
+    "remove_redundant_unit_tests",
 )
 MIRROR = "https://maven-central.storage-download.googleapis.com/maven2"
 MIRROR_SETTINGS = f"""<settings>
