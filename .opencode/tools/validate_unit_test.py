@@ -89,6 +89,9 @@ ALLOWED_ENVIRONMENT = {
 }
 EXTRA_ENVIRONMENT_VARIABLE = "UNIT_TEST_ENV_PASSTHROUGH"
 MAXIMUM_ATTEMPTS_VARIABLE = "UNIT_TEST_MAX_ATTEMPTS"
+# target/ 裡只由正式程式產生的內容；generated-sources 改變時 Maven 會重編，所以一起核對。
+COMPILED_OUTPUTS = ("classes", "generated-sources", "maven-status")
+BUILD_RECORD = "opencode-unit-test-build.sha256"
 DEFAULT_MAXIMUM_ATTEMPTS = 10
 OUTPUT_DIRECTORY = "opencode-unit-test-output"
 MAVEN_OUTPUT_TAIL = 2_000
@@ -305,6 +308,39 @@ def clear_maven_outputs(project: Path) -> None:
         shutil.rmtree(target)
 
 
+def compiled_digest(project: Path, java: JavaEnvironment) -> str:
+    digest = hashlib.sha256(str(java.home).encode())
+    for name in COMPILED_OUTPUTS:
+        for path in sorted((project / "target" / name).rglob("*")):
+            if path.is_file():
+                digest.update(f"\0{path.relative_to(project).as_posix()}\0".encode())
+                digest.update(path.read_bytes())
+    return digest.hexdigest()
+
+
+def keep_compiled_outputs(target: Target, java: JavaEnvironment, record: Path | None) -> bool:
+    """沿用上一次編譯好的正式程式，只清掉測試的產物；內容和上次不同時全部清掉重編。
+
+    驗證期間正式程式不能改，不必每次重編。`record` 是上次的摘要，沒有指定就一律重編。
+    """
+    if (
+        record is None
+        or not record.is_file()
+        or not (target.project / "target/classes").is_dir()
+        or record.read_text(encoding="utf-8") != compiled_digest(target.project, java)
+    ):
+        clear_maven_outputs(target.project)
+        return False
+    for path in (target.project / "target").iterdir():
+        if path.name in COMPILED_OUTPUTS:
+            continue
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path)
+        else:
+            path.unlink()
+    return True
+
+
 def run_maven(
     worktree: Path,
     candidate_class: str,
@@ -344,15 +380,29 @@ def run_maven(
 
 
 def run_maven_with_retries(
-    target: Target, java: JavaEnvironment, goals: tuple[str, ...] = ()
+    target: Target,
+    java: JavaEnvironment,
+    goals: tuple[str, ...] = (),
+    build_record: Path | None = None,
 ) -> tuple[dict[str, Any], str | None]:
     """環境問題自動重試；回傳最後一次結果，以及仍未排除的環境問題。"""
+
+    def attempt() -> tuple[dict[str, Any], bool]:
+        result = run_maven(target.worktree, target.candidate_class, java, target.module, goals)
+        return result, result["exit_code"] in (0, 124, 130) or bool(
+            surefire_failures(target.project, target.candidate_class, target.target_class)["failures"]
+        )
+
     for delay in (*ENVIRONMENT_RETRY_DELAYS, None):
-        clear_maven_outputs(target.project)
-        maven = run_maven(target.worktree, target.candidate_class, java, target.module, goals)
-        if maven["exit_code"] in (0, 124, 130) or surefire_failures(
-            target.project, target.candidate_class, target.target_class
-        )["failures"]:
+        reused = keep_compiled_outputs(target, java, build_record)
+        maven, finished = attempt()
+        if reused and not finished and PurePosixPath(target.test_file).name not in maven["maven_errors"]:
+            # 不是測試檔編譯失敗，可能是沿用編譯結果造成的，全部重編再判斷。
+            clear_maven_outputs(target.project)
+            maven, finished = attempt()
+        if build_record is not None and (target.project / "target/classes").is_dir():
+            build_record.write_text(compiled_digest(target.project, java), encoding="utf-8")
+        if finished:
             return maven, None
         problem = environment_problem(maven["output"])
         if problem is None or delay is None:
@@ -843,7 +893,7 @@ def validate(target: Target, data: dict[str, Any]) -> ValidationResult:
             target,
             lint_violations=lint.violations,
         )
-    maven, problem = run_maven_with_retries(target, java)
+    maven, problem = run_maven_with_retries(target, java, build_record=data.get("build_record"))
 
     validation: Validation = {
         "java": java.summary(),
@@ -1111,6 +1161,7 @@ def validate_attempt(target: Target, data: dict[str, Any]) -> ValidationResult:
         **data,
         "brief": brief,
         "brief_sha256": None if brief is None else content_hash(brief_path),
+        "build_record": validation_log(target.worktree).with_name(BUILD_RECORD),
     }
     missing_rules, unknown_rules = rule_problems(brief, data)
     try:

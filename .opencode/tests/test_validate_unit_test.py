@@ -34,6 +34,7 @@ from validate_unit_test import (
     Target,
     child_environment,
     run_maven,
+    run_maven_with_retries,
     MutationRun,
     run_mutation,
     surefire_failures,
@@ -178,6 +179,30 @@ class ValidateUnitTestDiagnosticsTest(unittest.TestCase):
                         ],
                     },
                 )
+
+    def test_compiled_classes_are_reused_only_when_untouched(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            target = Target(root, "unit-test-worktrees/foo", "example.Foo", "example.FooTest", "src/test/java/example/FooTest.java")
+            compiled, old_test = root / "target/classes/example/Foo.class", root / "target/test-classes/Old.class"
+            clean: list[bool] = []
+            errors = ["", "", "", "broken plugin", "", "FooTest.java:[3,1] cannot find symbol"]
+
+            def maven(*_args: object) -> dict[str, object]:
+                clean.append(not compiled.exists())
+                self.assertFalse(old_test.exists())
+                write(compiled, "compiled")
+                write(old_test, "old")
+                error = errors[len(clean) - 1]
+                return {"exit_code": int(bool(error)), "maven_errors": error, "output": ""}
+
+            with patch("validate_unit_test.run_maven", side_effect=maven):
+                for change in (None, None, "tampered", None, None):
+                    if change:
+                        compiled.write_text(change, encoding="utf-8")
+                    run_maven_with_retries(target, JAVA, build_record=root / "build.sha256")
+            # 第一次、被改過、沿用後不明原因失敗時全部重編；測試檔自己編譯失敗不必。
+            self.assertEqual(clean, [True, False, True, False, True, False])
 
     def test_validate_uses_surefire_failures_for_test_failures(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -1361,6 +1386,27 @@ class FooTest {
             missing_outcomes(method, False),
             {"this": ["late = false 時沒有出現過「回傳 true」", "late = true 時沒有出現過「回傳 false」"]},
         )
+
+    def test_states_that_changed_together_are_listed_in_one_line(self) -> None:
+        def call(outcome: str, retired: str, size: str) -> dict[str, Any]:
+            people = ("changedBy", "creator", "voidedBy")
+            states = [["this", f"{name}.retired", retired] for name in people]
+            return {
+                "outcome": outcome,
+                "states": states,
+                "details": [text for target, name, value in states for text in (f"{target}.{name}", value)]
+                + ["this.size", size],
+            }
+
+        method = {"method": "getName", "line": 1, "parameters": [], "objects": ["this"]}
+        calls = [call("回傳 null", "false", "0"), call("回傳值", "false", "1"), call("回傳值", "true", "2")]
+        self.assertEqual(
+            missing_outcomes({**method, "calls": calls}, False),
+            {"this": ["changedBy.retired、creator.retired、voidedBy.retired = true 時沒有出現過「回傳 null」"]},
+        )
+        # 照著一起換一次就補齊，不會再冒出下一個。
+        calls.append(call("回傳 null", "true", "3"))
+        self.assertEqual(missing_outcomes({**method, "calls": calls}, False), {})
 
     def lending(self, body: str) -> list[str]:
         source = """package example;

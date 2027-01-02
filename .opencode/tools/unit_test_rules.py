@@ -132,6 +132,20 @@ def signature(method: dict[str, Any]) -> str:
     return f"第 {method['line']} 行 {method['method']}({', '.join(parameters)})"
 
 
+def together(keys: list[tuple[str, str]], states: dict[tuple[str, str], str]) -> str:
+    """一起變動的狀態寫在同一項；只寫一個的話，補完它才會輪到下一個，每個都多花一次驗證。
+
+    有欄位可寫時省略 isXxx()，它多半是由那些欄位算出來的。
+    """
+    names: dict[str, list[str]] = {}
+    for key in [key for key in keys if not key[1].endswith("()")] or keys:
+        if key in states:
+            names.setdefault(states[key], []).append(key[1])
+    return "，".join(
+        f"{'、'.join(found)} = {value}" if found != [""] else value for value, found in names.items()
+    )
+
+
 def missing_outcomes(method: dict[str, Any], skip_parameters: bool) -> dict[str, list[str]]:
     """每種狀態都要和方法出現過的每種結果一起出現過，回傳各物件還缺的項目。
 
@@ -206,7 +220,7 @@ def missing_outcomes(method: dict[str, Any], skip_parameters: bool) -> dict[str,
                     situation(states) for _, states, details in others if rest(details) in contrasts
                 }
                 if any(situation(states) not in contrasted for _, states, _ in others):
-                    subject = f"{key[1]} = {value}" if key[1] else value
+                    subject = together(candidates, mine[0][1])
                     missing.setdefault(key[0], []).append(f"{subject} 時沒有出現過「{outcome}」")
     return missing
 
