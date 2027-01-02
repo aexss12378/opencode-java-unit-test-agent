@@ -30,6 +30,11 @@ MAVEN_NOISE = re.compile(
     r"|See dump files|-> \[Help \d+\]$"
 )
 STACK_FRAME = re.compile(r"\s*at\s+[\w$.]+\(|\s*\.\.\.\s*\(?\d+ (remaining|more)")
+LOAD_ORDER_HINT = (
+    "類別的靜態初始化失敗，結果可能和載入順序有關。正式執行時通常先用到受測類別，"
+    "所以先讓受測類別在測試碰到其他類別之前載入（例如在 @BeforeAll 先呼叫它），再重新驗證；"
+    "試過仍失敗才能回報 blocked。"
+)
 OUTPUT_NOISE = re.compile(
     r"WARNING: (A Java agent|If a serviceability|Dynamic loading of agents)"
     r"|Mockito is currently self-attaching|Picked up _?JAVA_|OpenJDK .* warning: Sharing"
@@ -124,6 +129,9 @@ def concise_failures(failures: list[dict[str, Any]]) -> dict[str, Any]:
         for name in ("test_source", "target_source"):
             if failure.get(name):
                 item[name] = failure[name]
+        if failure.get("cause"):
+            cause = failure["cause"]
+            item["cause"] = {**cause, "exception": shorten(cause["exception"], MESSAGE_LIMIT)}
         for name in ("system_out", "system_err"):
             output = shorten_output(failure.get(name, ""))
             if output:
@@ -142,6 +150,12 @@ def concise_failures(failures: list[dict[str, Any]]) -> dict[str, Any]:
                 f"（另有 {len(same) - MAXIMUM_ITEMS} 個）",
             ]
     result: dict[str, Any] = {"failures": items[:MAXIMUM_FAILURES]}
+    if any(
+        item.get("exception") == "java.lang.ExceptionInInitializerError"
+        or (item["message"] or "").startswith("Could not initialize class")
+        for item in items
+    ):
+        result["hint"] = LOAD_ORDER_HINT
     if len(items) > MAXIMUM_FAILURES:
         result["omitted_causes"] = len(items) - MAXIMUM_FAILURES
     return result

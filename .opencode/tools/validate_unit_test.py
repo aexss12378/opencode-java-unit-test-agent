@@ -385,6 +385,23 @@ def _source_locations(
     return test_source, target_source
 
 
+def _root_cause(stack: str, project: Path) -> dict[str, Any] | None:
+    """最底層的原因，以及它經過的專案程式；例如靜態初始化失敗時，外層例外沒有寫原因。"""
+    sections = re.split(r"^\s*Caused by: ", stack, flags=re.MULTILINE)[1:]
+    # JUnit 印過的例外只會寫 CIRCULAR REFERENCE，內容在前一段。
+    sections = [section for section in sections if not section.startswith("[CIRCULAR REFERENCE")]
+    if not sections:
+        return None
+    exception, *lines = sections[-1].splitlines()
+    frames = []
+    for line in lines:
+        match = re.match(r"\s*at (?:[^/()]*/)*([\w$.]+)\.[\w$<>]+\([^():]+:\d+\)", line)
+        binary = match and project / "target/classes" / f"{match[1].replace('.', '/')}.class"
+        if binary and binary.is_file():
+            frames.append(line.strip().removeprefix("at "))
+    return {"exception": exception.strip(), "project_frames": list(dict.fromkeys(frames))}
+
+
 def surefire_failures(
     project: Path, candidate_class: str, target_class: str
 ) -> SurefireFailures:
@@ -429,6 +446,9 @@ def surefire_failures(
                     item["exception"] = detail.attrib.get("type", "") or None
                 if target_source is not None:
                     item["target_source"] = target_source
+                cause = _root_cause(stack, project)
+                if cause is not None:
+                    item["cause"] = cause
                 if "system-out" in outputs:
                     item["system_out"] = outputs["system-out"]
                 if "system-err" in outputs:
