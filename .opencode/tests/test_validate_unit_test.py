@@ -146,6 +146,39 @@ class ValidateUnitTestDiagnosticsTest(unittest.TestCase):
             self.assertEqual(result["failures"][2]["system_err"], "setup repository connection=closed\n")
             self.assertNotIn("org.junit.jupiter.api.Assertions", str(result))
 
+    def test_surefire_failure_names_the_root_cause_and_the_project_code_it_passed(self) -> None:
+        outer = """java.lang.ExceptionInInitializerError
+	at example.FooTest.setUp(FooTest.java:9)
+	Suppressed: java.lang.NoClassDefFoundError: Could not initialize class example.Settings"""
+        cause = """Caused by: java.lang.NullPointerException: key can't be null
+	at java.base/java.lang.System.getProperty(System.java:964)
+	at example.Paths.home(Paths.java:7)
+	at org.slf4j.LoggerFactory.getLogger(LoggerFactory.java:363)
+	at example.Settings.&lt;clinit&gt;(Settings.java:4)
+	... 1 more"""
+        circular = "\n\tCaused by: [CIRCULAR REFERENCE: java.lang.NullPointerException: key can't be null]"
+        for stack in (f"{outer}\n{cause}", f"{outer}\n{cause}{circular}"):
+            with self.subTest(stack=stack), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                for name in ("Paths", "Settings"):
+                    write(root / f"target/classes/example/{name}.class", "")
+                write(
+                    root / "target/surefire-reports/TEST-example.FooTest.xml",
+                    '<testsuite><testcase classname="example.FooTest" name="a">'
+                    f'<error type="java.lang.ExceptionInInitializerError">{stack}</error></testcase></testsuite>',
+                )
+                (failure,) = surefire_failures(root, "example.FooTest", "example.Foo")["failures"]
+                self.assertEqual(
+                    failure["cause"],
+                    {
+                        "exception": "java.lang.NullPointerException: key can't be null",
+                        "project_frames": [
+                            "example.Paths.home(Paths.java:7)",
+                            "example.Settings.<clinit>(Settings.java:4)",
+                        ],
+                    },
+                )
+
     def test_validate_uses_surefire_failures_for_test_failures(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

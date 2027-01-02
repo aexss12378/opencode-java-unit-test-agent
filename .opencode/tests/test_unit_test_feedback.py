@@ -119,6 +119,19 @@ class ConciseFailuresTest(unittest.TestCase):
         self.assertIn("省略前面", item["system_out"])
         self.assertLess(len(item["system_out"]), 600)
 
+    def test_root_cause_is_kept(self) -> None:
+        cause = {"exception": "java.lang.NullPointerException: key", "project_frames": ["example.A.b(A.java:1)"]}
+        (item,) = concise_failures([failure("a", message=None, cause=cause)])["failures"]
+        self.assertEqual(item["cause"], cause)
+
+    def test_failed_static_initialization_suggests_loading_the_target_first(self) -> None:
+        first = failure("a", exception="java.lang.ExceptionInInitializerError", message=None)
+        later = failure("b", message="Could not initialize class example.Settings")
+        for found in (first, later):
+            with self.subTest(found=found):
+                self.assertIn("載入順序", concise_failures([found])["hint"])
+        self.assertNotIn("hint", concise_failures([failure("c")]))
+
     def test_omitted_causes_are_counted(self) -> None:
         result = concise_failures([failure(f"t{n}") for n in range(MAXIMUM_FAILURES + 2)])
         self.assertEqual(len(result["failures"]), MAXIMUM_FAILURES)

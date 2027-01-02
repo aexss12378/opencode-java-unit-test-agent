@@ -323,6 +323,16 @@ def resolved_decisions(target: Target, data: dict[str, Any]) -> list[Decision]:
     ]
 
 
+def kept_decisions(returned: PassedSubmission | None, decisions: list[Decision]) -> list[Decision]:
+    """重做的子代理不知道前一次回報過什麼，所以由工具留著；位置相同時以新的說法為準。"""
+    if returned is None:
+        return decisions
+    places = {frozenset(item["locations"]) for item in decisions}
+    return [
+        item for item in returned["decisions"] if frozenset(item["locations"]) not in places
+    ] + decisions
+
+
 def static_analysis(target: Target) -> StaticAnalysis:
     """通過驗證後才分析一次；沿用驗證時編譯好的類別。結果寫進 PR，不回傳給子代理。"""
     reports = surefire_summary(target.project, target.candidate_class)["reports"]
@@ -374,7 +384,7 @@ def submit(target: Target, data: dict[str, Any]) -> dict[str, Any]:
     briefed_code = {(item["code"], frozenset(item["tests"])) for item in briefed}
     submission: PassedSubmission = {
         "outcome": "passed",
-        "decisions": resolved_decisions(target, data),
+        "decisions": kept_decisions(returned, resolved_decisions(target, data)),
         "rules": rules
         + [x for x in data["rules"] if (x["spec"], frozenset(x["tests"])) not in briefed_rules],
         "assumptions": briefed

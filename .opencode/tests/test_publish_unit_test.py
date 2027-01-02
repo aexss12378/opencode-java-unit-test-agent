@@ -746,7 +746,11 @@ class SubmitAndPublishTest(unittest.TestCase):
             {"target_class": name, "specs": [], "rules": [], "unclear": []},
         )
         self.survived(name)
-        self.submit(name, survivors=self.explain("M-01"))
+        found = [
+            {"summary": "載入順序會造成初始化失敗", "locations": ["docs/rules.md:1"]},
+            {"summary": "反過來比較結果不同", "locations": ["docs/rules.md:2"]},
+        ]
+        self.submit(name, survivors=self.explain("M-01"), decisions=found)
         result = self.review(self.verdict(name, verdict="rejected", reason="傳入 b 等於 a 就看得出來"))
         self.assertEqual(result["rejected"], [{"target_class": name, "worktree": self.worktrees[name]}])
         self.assertIn("傳入 b 等於 a", self.publish("gh")["not_included"][0]["reason"])
@@ -761,11 +765,19 @@ class SubmitAndPublishTest(unittest.TestCase):
         result = self.submit(name, survivors=self.explain("M-01"))
         self.assertIn("必須補測試", result["message"])
         self.survived(name, content="補了別的測試")
-        self.assertEqual(self.submit(name, survivors=self.explain("M-01"))["status"], "test-committed")
+        # 重做的子代理沒再提的事要留著，重新說明的以新的為準。
+        again = [{"summary": "反過來比較不對稱", "locations": ["docs/rules.md:2"]}]
+        self.assertEqual(
+            self.submit(name, survivors=self.explain("M-01"), decisions=again)["status"], "test-committed"
+        )
         # 舊的判斷不能沿用到新的測試。
         self.assertEqual(self.publish("gh")["status"], "survivors-not-reviewed")
         self.review(self.verdict(name))
         self.assertEqual(self.publish("gh")["status"], "draft-prs-created")
+        body = self.bodies()[0]
+        self.assertIn("載入順序會造成初始化失敗", body)
+        self.assertIn("反過來比較不對稱", body)
+        self.assertNotIn("反過來比較結果不同", body)
 
     def test_unusable_platform_fails_before_creating_branches(self) -> None:
         for platform, installed, expected in (
