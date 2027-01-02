@@ -157,6 +157,7 @@ def create_worktree(repo: Path, target_class: str) -> tuple[Path, str]:
 def find(repo: Path, target_class: str) -> dict[str, Any]:
     # 開不了 PR 時在這裡就停止。
     remote, base_branch = publish_target(repo)
+    select_publisher(repo, remote, run=run_command)
     worktree, relative = create_worktree(repo, target_class)
     try:
         target = load_target(repo, {"target_class": target_class, "worktree": relative})
@@ -292,6 +293,35 @@ def pull_request_body(
     return "\n".join(lines)
 
 
+def publish(
+    repo: Path,
+    worktree: Path,
+    target: Target,
+    record: dict[str, Any],
+    removed: list[dict[str, Any]],
+    kept: list[dict[str, Any]],
+    restored: set[str],
+) -> tuple[str, str]:
+    name = target.target_class.rpartition(".")[2]
+    branch = f"{BRANCH_PREFIX}/{worktree.name.rpartition('-')[0][:60]}-{uuid.uuid4().hex[:8]}"
+    title = f"test: 刪掉 {name} 多餘的 {len(removed)} 個測試"
+    publisher = select_publisher(repo, record["remote"], run=run_command)
+    git(worktree, "switch", "--quiet", "-c", branch)
+    git(
+        worktree, "-c", "commit.gpgSign=false", "commit", "--quiet", "--only",
+        "-m", title, "--", target.test_file, message="無法提交",
+    )
+    push_branch(worktree, record["remote"], branch)
+    url = publisher.create_draft(
+        worktree=worktree,
+        base=record["base_branch"],
+        head=branch,
+        title=title,
+        body=pull_request_body(record, removed, kept, restored),
+    )
+    return branch, url
+
+
 def remove(repo: Path, relative: str, decisions: list[dict[str, Any]]) -> dict[str, Any]:
     worktree = resolve_worktree(repo, relative)
     record = read_record(git_directory(worktree) / RECORD_NAME)
@@ -299,6 +329,7 @@ def remove(repo: Path, relative: str, decisions: list[dict[str, Any]]) -> dict[s
         raise RequestError("這個工作樹沒有檢查紀錄，請先用 find_redundant_unit_tests")
     target = load_target(repo, {"target_class": record["target_class"], "worktree": relative})
     file = worktree / target.test_file
+    start = git(worktree, "rev-parse", "HEAD").strip()
     if content_hash(file) != record["test_sha256"]:
         raise RequestError("測試檔和檢查時不同，請重新檢查")
     chosen = confirmed(record, decisions)
@@ -316,25 +347,16 @@ def remove(repo: Path, relative: str, decisions: list[dict[str, Any]]) -> dict[s
             "message": "沒有刪除任何測試。",
         }
     removed = [item for name, item in chosen.items() if name in names]
-    name = target.target_class.rpartition(".")[2]
-    branch = f"{BRANCH_PREFIX}/{worktree.name.rpartition('-')[0][:60]}-{uuid.uuid4().hex[:8]}"
-    title = f"test: 刪掉 {name} 多餘的 {len(removed)} 個測試"
-    publisher = select_publisher(repo, record["remote"], run=run_command)
-    git(worktree, "switch", "--quiet", "-c", branch)
-    git(
-        worktree, "-c", "commit.gpgSign=false", "commit", "--quiet", "--only",
-        "-m", title, "--", target.test_file, message="無法提交",
-    )
-    push_branch(worktree, record["remote"], branch)
-    url = publisher.create_draft(
-        worktree=worktree,
-        base=record["base_branch"],
-        head=branch,
-        title=title,
-        body=pull_request_body(
-            record, removed, [item for item in decisions if not item["remove"]], restored
-        ),
-    )
+    try:
+        branch, url = publish(
+            repo, worktree, target, record, removed,
+            [item for item in decisions if not item["remove"]], restored,
+        )
+    except BaseException:
+        # 還原成檢查時的樣子，排除問題後才能用同一份結果重試。
+        git(worktree, "reset", "--quiet", "--hard")
+        git(worktree, "switch", "--quiet", "--detach", start)
+        raise
     return {
         "status": "draft-pr-created",
         "pr_url": url,
