@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 
 from check_unit_test_pull_request import check_pull_request
 from prepare_unit_test_workspaces import RequestError, prepare, repo_root
+from prune_unit_tests import find, remove
 from publish_unit_test import combine
 from rank_unit_test_targets import scan
 from unit_test_fixtures import add_upstream
@@ -42,6 +43,96 @@ class FeeTest {
     @Test // UT-001
     void addsFee() {
         assertEquals(EXPECTED, new Fee().total(10));
+    }
+}
+"""
+TIER = """package example;
+
+import java.time.Instant;
+
+public class Tier {
+    public int fee(int days, boolean member) {
+        if (days < 0) {
+            throw new IllegalArgumentException("days: " + days);
+        }
+        return member ? 0 : days * 5;
+    }
+
+    public boolean late(Instant now, Instant due) {
+        return now.isAfter(due);
+    }
+}
+"""
+# 每個測試名稱寫明該不該刪。
+TIER_TEST = """package example;
+
+import static ASSERTIONS.assertEquals;
+import static ASSERTIONS.assertThrows;
+import static ASSERTIONS.assertTrue;
+
+import IMPORT_TEST;
+import java.time.Duration;
+import java.time.Instant;
+
+public class TierTest {
+    @Test
+    public void keepRejects() {
+        Exception error = assertThrows(IllegalArgumentException.class, () -> new Tier().fee(-1, false));
+        assertEquals("days: -1", error.getMessage());
+    }
+
+    @Test
+    public void keepCharges() {
+        assertEquals(15, new Tier().fee(3, false));
+        assertEquals(0, new Tier().fee(3, true));
+    }
+
+    /** 沒有驗證訊息，上面的測試都驗證了。 */
+    @Test
+    public void dropRejects() {
+        assertThrows(IllegalArgumentException.class, () -> new Tier().fee(-1, false));
+    }
+
+    @Test
+    public void dropCharges() {
+        assertTrue(charge() == 15);
+    }
+
+    private int charge() {
+        return new Tier().fee(3, false);
+    }
+
+    // 抓到的改法和 keepCharges 一樣，但輸入不同。
+    @Test
+    public void keepOtherDays() {
+        assertEquals(20, new Tier().fee(4, false));
+    }
+
+    private static final Instant DUE = Instant.parse("2050-06-01T00:00:00Z");
+
+    @Test
+    public void keepBoundary() {
+        assertEquals(true, new Tier().late(DUE.plusNanos(1), DUE));
+        assertEquals(false, new Tier().late(DUE, DUE));
+    }
+
+    // 寫死的時間差 1 奈秒也算不同。
+    @Test
+    public void keepTwoNanosAfter() {
+        assertEquals(true, new Tier().late(DUE.plusNanos(2), DUE));
+    }
+
+    // 由現在時間算出來的每次都不一樣，只差執行時間的算相同。
+    @Test
+    public void keepRelative() {
+        Instant now = Instant.now();
+        assertEquals(true, new Tier().late(now.plus(Duration.ofDays(5)), now));
+    }
+
+    @Test
+    public void dropRelative() {
+        Instant now = Instant.now();
+        assertEquals(true, new Tier().late(now.plus(Duration.ofDays(5)), now));
     }
 }
 """
@@ -170,6 +261,43 @@ class ProjectShapesTest(unittest.TestCase):
             FEE.replace("base + 5", "base + example.common.Rate.fee()"),
         )
         self.commit()
+
+    def prune(self, library: str, assertions: str, annotation: str) -> None:
+        write(self.root / "pom.xml", pom("tier", test_library=library))
+        write(self.root / "src/main/java/example/Tier.java", TIER)
+        test = "src/test/java/example/TierTest.java"
+        write(
+            self.root / test,
+            TIER_TEST.replace("ASSERTIONS", assertions).replace("IMPORT_TEST", annotation),
+        )
+        self.commit()
+        for name in ("user.name", "user.email"):
+            self.git("config", name, "t")
+        found = find(self.root, "example.Tier")
+        self.assertEqual(
+            {item["test"]: item["kept"] for item in found["candidates"]},
+            {"#dropRejects": "#keepRejects", "#dropCharges": "#keepCharges", "#dropRelative": "#keepRelative"},
+        )
+        decisions = [
+            {"test": item["test"], "remove": True, "rule": "規則", "reason": "理由"}
+            for item in found["candidates"]
+        ]
+        with patch("prune_unit_tests.select_publisher") as publisher:
+            publisher.return_value.create_draft.return_value = "https://example.com/1"
+            result = remove(self.root, found["worktree"], decisions)
+        self.assertEqual(result["status"], "draft-pr-created", result)
+        self.assertEqual(result["restored"], [])
+        content = self.git("show", f"{result['branch']}:{test}")
+        self.assertEqual(content.count("public void keep"), 6)
+        for gone in ("drop", "charge()", "assertTrue", "沒有驗證訊息"):
+            self.assertNotIn(gone, content)
+
+    def test_prunes_only_tests_that_another_test_replaces(self) -> None:
+        self.prune(JUNIT_5, "org.junit.jupiter.api.Assertions", "org.junit.jupiter.api.Test")
+
+    def test_prunes_junit_4(self) -> None:
+        library = "<groupId>junit</groupId><artifactId>junit</artifactId><version>4.13.2</version>"
+        self.prune(library, "org.junit.Assert", "org.junit.Test")
 
     def test_multiple_modules(self) -> None:
         self.create_modules()

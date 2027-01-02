@@ -403,6 +403,35 @@ async def publish_unit_test(
     return await run_backend("publish_unit_test.py", {"run_id": run_id})
 
 
+class PruneDecision(Input):
+    test: Annotated[str, Field(min_length=1, max_length=300, description="照抄 candidates 的 test")]
+    remove: Annotated[bool, Field(description="確認留下的測試也驗證了同一條規則才填 true")]
+    rule: Annotated[
+        str, Field(min_length=5, max_length=200, description="這個測試在驗證的規則，寫出具體的輸入和結果")
+    ]
+    reason: Annotated[
+        str, Field(min_length=10, max_length=200, description="要刪：為什麼多餘；不刪：留下的測試少驗證了什麼")
+    ]
+
+
+@server.tool(structured_output=False)
+async def find_redundant_unit_tests(target_class: TargetClass) -> str:
+    """找出一個類別多餘的舊測試：另一個測試傳過同樣的內容、得到同樣的結果，也抓得到同樣的錯誤。不修改專案。"""
+    return await run_backend("prune_unit_tests.py", {"target_class": target_class})
+
+
+@server.tool(structured_output=False)
+async def remove_redundant_unit_tests(
+    worktree: Worktree,
+    decisions: Annotated[list[PruneDecision], Field(min_length=1, description="candidates 的每一項都要決定")],
+) -> str:
+    """刪掉確認過的多餘測試並重新驗證，少抓錯誤就放回去，再建立 Draft PR；不會轉為 Ready 或合併。"""
+    return await run_backend(
+        "prune_unit_tests.py",
+        {"worktree": worktree, "decisions": [item.model_dump() for item in decisions]},
+    )
+
+
 def ask_engineer(question: Question, remaining: int) -> Elicit[SpecAnswer]:
     item = cast(SpecQuestion, question.model_dump())
     if problems := question_problems(project_root(), item):

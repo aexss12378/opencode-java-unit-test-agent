@@ -2,6 +2,7 @@ package opencodecombinations;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.lang.reflect.Array;
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
 import java.nio.file.Files;
@@ -21,6 +22,7 @@ import java.util.ConcurrentModificationException;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
@@ -43,9 +45,16 @@ public final class Recorder {
     private static final String PROJECT = System.getProperty("opencodecombinations.project");
     /** 候選測試的類別名稱，用來從堆疊找出是哪個測試。 */
     private static final String TEST = System.getProperty("opencodecombinations.test", "");
+    /** 只記錄每個測試傳入的內容與結果，用來找重複的測試；看不出內容的物件一律當成不同。 */
+    private static final boolean INPUTS = Boolean.getBoolean("opencodecombinations.inputs");
     private static final int DETAIL_DEPTH = 8;
+    private static final int MAXIMUM_INPUT_DEPTH = 50;
     /** 這次呼叫出現過的識別碼，依出現順序編號。 */
     private static final ThreadLocal<Map<Object, Integer>> IDENTIFIERS = ThreadLocal.withInitial(HashMap::new);
+    /** 只記錄輸入時，這次看過的物件依序編號；重複出現只寫編號，互相參照時才不會走不完。 */
+    private static final ThreadLocal<Map<Object, Integer>> VISITED = ThreadLocal.withInitial(IdentityHashMap::new);
+    /** 物件太大時不再往內看，當成不同。 */
+    private static final int MAXIMUM_OBJECTS = 20_000;
     private static final Pattern UUID_TEXT =
             Pattern.compile("[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}");
     private static final Instant STARTED = Instant.now();
@@ -58,7 +67,7 @@ public final class Recorder {
 
     /** 記錄方法同時收到的 enum 與 boolean 參數。 */
     public static void record(int method, Object... values) {
-        if (READING.get() != null) {
+        if (INPUTS || READING.get() != null) {
             return;
         }
         StringBuilder line = new StringBuilder("values\t").append(method);
@@ -84,6 +93,16 @@ public final class Recorder {
         StringBuilder call = new StringBuilder();
         READING.set(true);
         try {
+            if (INPUTS) {
+                IDENTIFIERS.get().clear();
+                VISITED.get().clear();
+                for (Object value : values) {
+                    call.append('\t').append(summary(value, 0));
+                }
+                String input = method + "\t" + runningTest() + "\t" + UUID.nameUUIDFromBytes(call.toString().getBytes());
+                write("input\t" + input);
+                return input;
+            }
             for (int index = 0; index < names.length; index++) {
                 read(lines, method + "\t" + names[index] + "\t", "", "\t\t", values[index], 1);
             }
@@ -107,14 +126,14 @@ public final class Recorder {
 
     /** 記錄回傳的結果，並原封不動交回。 */
     public static <T> T returned(Object states, T value) {
-        outcome(states, describe(value));
+        outcome(states, INPUTS ? content(value) : describe(value));
         return value;
     }
 
     /** 記錄拋出例外；不分種類，否則每種輸入檢查都會變成一種結果。 */
     public static void thrown(Object states, Throwable thrown) {
-        outcome(states, "拋出例外");
-        if (READING.get() == null) {
+        outcome(states, INPUTS ? UUID_TEXT.matcher(thrown.toString()).replaceAll("識別碼") : "拋出例外");
+        if (!INPUTS && READING.get() == null) {
             crash(thrown);
         }
     }
@@ -162,6 +181,35 @@ public final class Recorder {
         }
     }
 
+    /** 堆疊最外層屬於測試類別的方法，內部類別寫成 {@code $Inner#method}；不是由測試方法直接執行時是空字串。 */
+    private static String runningTest() {
+        String test = "";
+        for (StackTraceElement caller : new Throwable().getStackTrace()) {
+            String name = caller.getClassName();
+            if (name.equals(TEST) || name.startsWith(TEST + "$")) {
+                // 另開執行緒執行的 lambda 名稱是 lambda$方法$編號。
+                test = name.substring(TEST.length()) + "#"
+                        + caller.getMethodName().replaceFirst("^lambda\\$(.+)\\$\\d+$", "$1");
+            }
+        }
+        return test;
+    }
+
+    /** 結果的完整內容。 */
+    private static String content(Object value) {
+        if (READING.get() != null) {
+            return "";
+        }
+        READING.set(true);
+        IDENTIFIERS.get().clear();
+        VISITED.get().clear();
+        try {
+            return summary(value, 0);
+        } finally {
+            READING.remove();
+        }
+    }
+
     private static boolean isCrash(Throwable thrown) {
         if (thrown instanceof NullPointerException) {
             // Lombok 的 @NonNull 是刻意檢查，但原始碼看不到 throw。
@@ -182,7 +230,9 @@ public final class Recorder {
     private static void outcome(Object states, String outcome) {
         // 同一次呼叫的狀態寫在同一行，才知道哪些狀態一起出現過。
         String call = (String) states;
-        if (!call.isEmpty()) {
+        if (!call.isEmpty() && INPUTS) {
+            write("input\t" + call + " " + UUID.nameUUIDFromBytes(outcome.getBytes()));
+        } else if (!call.isEmpty()) {
             write("call\t" + call.replace("%s", outcome));
         }
     }
@@ -219,8 +269,8 @@ public final class Recorder {
         if (value == null) {
             return "null";
         }
-        if (depth >= DETAIL_DEPTH) {
-            return "太深";
+        if (depth >= (INPUTS ? MAXIMUM_INPUT_DEPTH : DETAIL_DEPTH)) {
+            return INPUTS ? unknown(value) : "太深";
         }
         if (value instanceof Collection) {
             List<String> items = new ArrayList<>();
@@ -249,7 +299,17 @@ public final class Recorder {
         Instant time = time(value);
         if (time != null) {
             // 測試和受測方法常用現在時間；差幾毫秒不算不同，否則每次驗證要求的項目會不一樣。
-            return "時間 " + Math.round(Duration.between(STARTED, time).getSeconds() / 3600.0);
+            long seconds = Duration.between(STARTED, time).getSeconds();
+            if (INPUTS) {
+                // 由現在時間加減天數得到的，和整天只差測試執行的時間；其他是寫死的，差 1 奈秒也可能在測界線。
+                long rest = Math.floorMod(seconds, 86_400L);
+                boolean relative = Math.abs(seconds) < 86_400 || rest < 120 || rest > 86_280;
+                return relative && time.getNano() != 0 ? "時間 " + Math.round(seconds / 60.0) : value.toString();
+            }
+            return "時間 " + Math.round(seconds / 3600.0);
+        }
+        if (INPUTS) {
+            return exact(value, depth);
         }
         String type = value.getClass().getName();
         if (value instanceof Enum || type.startsWith("java.")) {
@@ -261,6 +321,68 @@ public final class Recorder {
         StringBuilder fields = new StringBuilder();
         details(fields, "", value, depth);
         return fields.toString();
+    }
+
+    /** 寫出物件的全部內容，包含第三方的容器與 lambda 用到的值。 */
+    private static String exact(Object value, int depth) {
+        String type = value.getClass().getName();
+        if (value instanceof Enum) {
+            return type + "." + ((Enum<?>) value).name();
+        }
+        Map<Object, Integer> visited = VISITED.get();
+        List<String> items = new ArrayList<>();
+        if (value.getClass().isArray()) {
+            for (int index = 0; index < Array.getLength(value); index++) {
+                items.add(summary(Array.get(value, index), depth + 1));
+            }
+            return type + items;
+        }
+        if (value instanceof Optional) {
+            return type + summary(((Optional<?>) value).orElse(null), depth + 1);
+        }
+        if (type.matches("(java|javax|jdk|sun|com\\.sun)\\..*")) {
+            // 沒有改寫 toString 的物件會帶記憶體位址，因此每個都不同。
+            return type + " " + value;
+        }
+        if (visited.containsKey(value)) {
+            return "#" + visited.get(value);
+        }
+        if (visited.size() >= MAXIMUM_OBJECTS) {
+            return unknown(value);
+        }
+        visited.put(value, visited.size());
+        if (isMock(value)) {
+            return type + stubs(value);
+        }
+        if (value instanceof Iterable && !type.startsWith(PROJECT)) {
+            for (Object item : (Iterable<?>) value) {
+                if (items.size() >= MAXIMUM_OBJECTS) {
+                    return unknown(value);
+                }
+                items.add(summary(item, depth + 1));
+            }
+            if (type.contains("Set") || type.contains("Map")) {
+                Collections.sort(items);
+            }
+            return type + items;
+        }
+        for (Class<?> owner = value.getClass(); owner != null && owner != Object.class; owner = owner.getSuperclass()) {
+            for (Field field : owner.getDeclaredFields()) {
+                if (!Modifier.isStatic(field.getModifiers())) {
+                    try {
+                        field.setAccessible(true);
+                        items.add(field.getName() + "=" + summary(field.get(value), depth + 1));
+                    } catch (IllegalAccessException | RuntimeException exception) {
+                        return unknown(value);
+                    }
+                }
+            }
+        }
+        return type + items;
+    }
+
+    private static String unknown(Object value) {
+        return value.getClass().getName() + "@" + System.identityHashCode(value);
     }
 
     /** 取出由現在時間算出來的值；除了 Instant，整秒的是測試寫死的日期，仍逐字比對。 */
@@ -373,6 +495,23 @@ public final class Recorder {
             return (Boolean) Class.forName("org.mockito.MockingDetails").getMethod("isMock").invoke(details);
         } catch (ReflectiveOperationException | LinkageError exception) {
             return false;
+        }
+    }
+
+    /** 替身設定了哪些回應；只有回應不同的兩個測試不算相同。 */
+    private static String stubs(Object mock) {
+        try {
+            Object details = Class.forName("org.mockito.Mockito")
+                    .getMethod("mockingDetails", Object.class).invoke(null, mock);
+            List<String> stubs = new ArrayList<>();
+            for (Object stub : (Collection<?>) Class.forName("org.mockito.MockingDetails")
+                    .getMethod("getStubbings").invoke(details)) {
+                stubs.add(stub.toString());
+            }
+            Collections.sort(stubs);
+            return stubs.toString();
+        } catch (ReflectiveOperationException | LinkageError exception) {
+            return unknown(mock);
         }
     }
 

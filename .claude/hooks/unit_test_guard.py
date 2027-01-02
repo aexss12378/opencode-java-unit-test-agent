@@ -22,6 +22,8 @@ COORDINATION_TOOLS = {
     f"{MCP_PREFIX}prepare_unit_test_workspaces",
     f"{MCP_PREFIX}review_unit_test_survivors",
     f"{MCP_PREFIX}publish_unit_test",
+    f"{MCP_PREFIX}find_redundant_unit_tests",
+    f"{MCP_PREFIX}remove_redundant_unit_tests",
 }
 WORKER_TOOLS = {
     f"{MCP_PREFIX}read_unit_test_brief",

@@ -1,7 +1,7 @@
 """用 PIT 做突變測試：逐一改壞受測類別的位元組碼，檢查候選測試是否會失敗。
 
 PIT 由受測專案的 Maven 下載，不會改動專案的 pom.xml。PIT 沒有「改變取位方式」和「傳錯參數」
-這兩條規則，由 `pit/` 內的外掛補上。
+這兩條規則，由 `pit/` 內的外掛補上。「改掉文字」只在找多餘的測試時使用：平常要求測試驗證每段文字會太吵。
 """
 
 from __future__ import annotations
@@ -31,12 +31,13 @@ JAVA_8_PIT_VERSION = "1.17.4"
 ENGINE = "org.pitest.mutationtest.engine.gregor"
 # PIT 以 ServiceLoader 載入補充的規則與篩選：服務名稱與實作類別。
 ADDED_SERVICES = {
-    f"{ENGINE}.MethodMutatorFactory": "RoundingModeMutator",
+    f"{ENGINE}.MethodMutatorFactory": "RoundingModeMutator\nStringConstantMutator",
     f"{ENGINE}.config.MutatorGroup": "ArgumentMutator$Group",
     "org.pitest.mutationtest.build.MutationInterceptorFactory": "ArraySizeFilter",
 }
 # 移除建構式呼叫只會讓 `throw new X()` 多出重複的改法。
-MUTATORS = "ALL,-CONSTRUCTOR_CALLS"
+STRICT_MUTATORS = "ALL,-CONSTRUCTOR_CALLS"
+MUTATORS = f"{STRICT_MUTATORS},-STRING_CONSTANT"
 # 移除 Objects.requireNonNull 後，通常仍會在稍後拋出相同例外；lombok 是產生的程式碼。
 # 不用 PIT 的 --avoidCallsTo：它會略過整行，例如 Java 21 的 switch 由編譯器加上 requireNonNull，整行就都測不到。
 IGNORED_CALLS = ("java/util/Objects::requireNonNull", "lombok/")
@@ -82,6 +83,7 @@ OPERATORS = {
     "PrimitiveReturnsMutator": "回傳值",
     "MemberVariableMutator": "欄位值",
     "InlineConstantMutator": "常數",
+    "StringConstantMutator": "常數",
     "SwitchMutator": "分支",
     "RemoveSwitchMutator": "分支",
 }
@@ -111,6 +113,9 @@ class Mutation:
     status: str
     # PIT 用來認出同一個改法的位置與規則。
     key: tuple[str, str]
+    # 執行過與抓到這個改法的測試，只有 `strict` 時才有。
+    covering: tuple[str, ...] = ()
+    killing: tuple[str, ...] = ()
 
 
 def compile_java(
@@ -217,6 +222,9 @@ def read_report(report: Path) -> list[Mutation]:
             return text
         return f"{text}（{constructor(node)}）"
 
+    def tests(node: ET.Element, name: str) -> tuple[str, ...]:
+        return tuple(filter(None, node.findtext(name, "").split("|")))
+
     return [
         Mutation(
             line=int(node.findtext("lineNumber", "0")),
@@ -226,6 +234,8 @@ def read_report(report: Path) -> list[Mutation]:
             method=node.findtext("mutatedMethod", ""),
             status=node.attrib["status"],
             key=(node.findtext("indexes/index", ""), node.findtext("mutator", "")),
+            covering=tests(node, "coveringTests"),
+            killing=tests(node, "killingTests"),
         )
         for node in nodes
     ]
@@ -491,11 +501,10 @@ def summarize(mutations: list[Mutation], source: str) -> tuple[MutationSummary, 
     return summary, survivors
 
 
-def run_mutation_tests(
+def run_pit(
     worktree: Path,
     project: Path,
-    source_file: str,
-    target_class: str,
+    target_classes: list[str],
     candidate_class: str,
     java_home: Path,
     test_classpath: str,
@@ -503,9 +512,10 @@ def run_mutation_tests(
     branching: set[tuple[str, str]],
     run: RunCommand,
     environment: dict[str, str],
-    source_encoding: str = "UTF-8",
-) -> MutationRun:
-    """`worktree` 有 Maven Wrapper；`project` 是受測類別所在的模組。"""
+    *,
+    strict: bool = False,
+) -> tuple[int, list[Mutation]]:
+    """`strict` 會跑完每個測試，才知道一個改法被哪些測試抓到；也會改掉文字。"""
     entries = test_classpath.split(os.pathsep)
     with tempfile.TemporaryDirectory(prefix="opencode-mutation-") as temporary:
         work = Path(temporary).resolve()
@@ -557,10 +567,11 @@ def run_mutation_tests(
                 f"--reportDir={report}",
                 "--includeLaunchClasspath=false",
                 f"--classPathFile={tested}",
-                f"--targetClasses={target_class},{target_class}$*",
+                "--targetClasses=" + ",".join(f"{name},{name}$*" for name in target_classes),
                 f"--targetTests={candidate_class}",
                 "--sourceDirs=src/main/java",
-                f"--mutators={MUTATORS}",
+                f"--mutators={STRICT_MUTATORS if strict else MUTATORS}",
+                *(["--fullMutationMatrix=true"] if strict else []),
                 # FSTATI 會連寫成靜態常數的 lambda 一起略過，業務規則就測不到。
                 "--features=-FSTATI,+EXPORT",
                 "--outputFormats=XML",
@@ -572,8 +583,7 @@ def run_mutation_tests(
             env=environment,
         )
         if result.returncode in (124, 130):
-            nothing: MutationSummary = {"total": 0, "detected": 0, "timed_out": 0, "survived": 0}
-            return MutationRun(result.returncode, nothing, [])
+            return result.returncode, []
         if result.returncode != 0:
             log = (result.stdout + result.stderr).strip()
             if "No mutations found" in log:
@@ -603,9 +613,33 @@ def run_mutation_tests(
         mutations = drop_unchanged_switch_maps(
             mutations, report / "export", java_home, entries, work, run, environment
         )
-        mutations = recheck_static_initializers(mutations, report / "export", passes)
+        return 0, recheck_static_initializers(mutations, report / "export", passes)
+
+
+def run_mutation_tests(
+    worktree: Path,
+    project: Path,
+    source_file: str,
+    target_class: str,
+    candidate_class: str,
+    java_home: Path,
+    test_classpath: str,
+    runner: Path,
+    branching: set[tuple[str, str]],
+    run: RunCommand,
+    environment: dict[str, str],
+    source_encoding: str = "UTF-8",
+) -> MutationRun:
+    """`worktree` 有 Maven Wrapper；`project` 是受測類別所在的模組。"""
+    exit_code, mutations = run_pit(
+        worktree, project, [target_class], candidate_class, java_home, test_classpath,
+        runner, branching, run, environment,
+    )
+    if exit_code != 0:
+        nothing: MutationSummary = {"total": 0, "detected": 0, "timed_out": 0, "survived": 0}
+        return MutationRun(exit_code, nothing, [])
     source = (worktree / source_file).read_text(encoding=source_encoding)
-    if any(Path(entry).name.startswith("lombok-") for entry in entries):
+    if any(Path(entry).name.startswith("lombok-") for entry in test_classpath.split(os.pathsep)):
         mutations = [item for item in mutations if not generated_by_lombok(item, source)]
     mutations = [item for item in mutations if not ignored(item, source)]
     if not mutations:
