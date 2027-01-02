@@ -29,7 +29,7 @@ uv run --script .opencode/tools/unit_test_cli.py run <工具> < 參數.json
 1. 準備工具回傳的每個 `worktrees` 項目都有 `prompt`。用 Agent 派工，`subagent_type` 是 `unit-test`，提示詞照抄 `prompt`，不要增減。
 2. 子代理結束回合後，執行 `uv run --script .opencode/tools/unit_test_cli.py round <worktree>`。它會代為執行子代理要求的驗證或提交，把完整結果寫成檔案，只回傳狀態給你。
 3. 依回傳的 `next` 處理：
-   - `continue`：用 SendMessage 把 `prompt` 原樣傳給同一個子代理，結束後回到步驟 2。沒有 SendMessage 時，重新派一個 `unit-test` 子代理，提示詞是原本的 `prompt` 加上這次的 `prompt`；進度都在檔案裡。
+   - `continue`：用 SendMessage 把 `prompt` 原樣傳給同一個子代理，結束後回到步驟 2。兩個呼叫放在同一則回覆，SendMessage 在前、步驟 2 的指令在後，中間不用等，也不用轉述子代理的回報。沒有 SendMessage 時，重新派一個 `unit-test` 子代理，提示詞是原本的 `prompt` 加上這次的 `prompt`；進度都在檔案裡。
    - `done`：這個型別結束。
    - `stop`：停止這個型別，原樣回報 `message`。
 4. 不要自己打開完整結果，也不要替子代理修改測試或請求檔。
